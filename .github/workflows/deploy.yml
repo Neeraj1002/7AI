@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   check:
-    name: Typecheck, lint and build
+    name: Typecheck, lint, build and studio tests
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -27,11 +27,22 @@ jobs:
           cache: npm
           cache-dependency-path: studio/package-lock.json
 
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
       - run: npm ci
       - run: npx prisma generate
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run build
+      - name: Studio tests
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/sevenai_ci
+          MEDIA_STUB: "1"
+          AI_VISUALS_STUB: "1"
+          STOCK_FOOTAGE_STUB: "1"
+          PREFLIGHT_DISABLED: "1"
+        run: npm test -- --maxWorkers=2 --testTimeout=30000
 
   # Sprint 5 Task 7 R9: the app's unit tests, type-check and lint run on every PR. The app imports the server's
   # router types (studio/src) and its tests run with the server's vitest, so the studio dependencies are installed too.

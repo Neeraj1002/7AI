@@ -571,9 +571,11 @@ export async function generateVideo(params: {
       stills: stills.imagePaths.map((imagePath, i) => ({
         imagePath,
         durationSeconds: Math.max(0.1, (windows[i].endMs - windows[i].startMs) / 1000),
-        framingHint:
-          extractSceneFramingHint(params.plan.sceneMeanings?.scenes[i]) ??
-          (i === 0 && hookLine ? { textMode: 'overlay' } : undefined),
+        framingHint: (() => {
+          const hint = extractSceneFramingHint(params.plan.sceneMeanings?.scenes[i]);
+          if (i === 0 && hookLine) return { ...(hint ?? {}), textMode: 'overlay' as const };
+          return hint;
+        })(),
       })),
       outputPath: stillsVideoPath,
     });

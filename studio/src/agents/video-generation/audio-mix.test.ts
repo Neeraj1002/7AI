@@ -6,6 +6,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { env } from '../../config/env';
 import { buildAudioFilterGraph, buildBedSilenceFilter, computeBedGainDb, measureIntegratedLufs, parseLoudnormJson } from './audio-mix';
+import { parseEbur128Summary } from '../video-intelligence/quality-metrics';
+import { audioTimelineProblem, probeAudioTimeline } from './audio-guards';
 
 const execFileAsync = promisify(execFile);
 
@@ -111,6 +113,14 @@ describe('buildAudioFilterGraph with silenceWindows (Sprint 6 Task 9, R2)', () =
       expect(lufs).not.toBeNull();
       expect(lufs!).toBeGreaterThanOrEqual(-15.5);
       expect(lufs!).toBeLessThanOrEqual(-12.5);
+
+      const { stderr: ebuStderr } = await execFileAsync(env.FFMPEG_PATH, [
+        '-hide_banner', '-nostats', '-i', outPath, '-af', 'ebur128=peak=true', '-f', 'null', '-',
+      ]);
+      const ebu = parseEbur128Summary(ebuStderr);
+      expect(ebu.truePeakDb).not.toBeNull();
+      expect(ebu.truePeakDb!).toBeLessThanOrEqual(-1.0);
+      expect(audioTimelineProblem(await probeAudioTimeline(outPath))).toBeNull();
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

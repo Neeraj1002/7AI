@@ -2,11 +2,11 @@
 
 **Date**: 2026-11-29
 **Status**: Complete
-**Branch / worktree / PR**: `SPRINT6_TASK9_BE` / `D:\Study Material\7AI-SPRINT6_TASK9_BE` / *(PR created on push)*
-**Task doc**: committed in `e25cf93` (`SPRINT6_TASK9_BE_DOC: add task doc`, `r1`, 2026-11-29); revisions picked up: none
-**Files Created**: 6 (`studio/src/media/delivery.ts`, `studio/src/media/delivery.test.ts`, `studio/src/agents/video-generation/framing.ts`, `studio/src/agents/video-generation/framing.test.ts`, `studio/src/agents/performance-analytics/attribution.ts`, `studio/src/agents/performance-analytics/attribution.test.ts`, `studio/src/agents/performance-analytics/record-snapshot.test.ts` — 7 created including tests)
-**Files Modified**: 22
-**Tests**: Passing (40 test files / 270 tests passed, 1 live-API file / 6 tests skipped in focused run; `typecheck`, `lint`, `build` clean)
+**Branch / worktree / PR**: `SPRINT6_TASK9_BE` / `D:\Study Material\7AI-SPRINT6_TASK9_BE` / `#168`
+**Task doc**: committed in `e25cf93` (`SPRINT6_TASK9_BE_DOC: add task doc`, `r1`, 2026-11-29); updated to `r2` (2026-11-29)
+**Files Created**: 8 (`studio/src/media/delivery.ts`, `studio/src/media/delivery.test.ts`, `studio/src/agents/video-generation/framing.ts`, `studio/src/agents/video-generation/framing.test.ts`, `studio/src/agents/performance-analytics/attribution.ts`, `studio/src/agents/performance-analytics/attribution.test.ts`, `studio/src/agents/performance-analytics/record-snapshot.test.ts`, `studio/src/api/routers/dashboard.presets.test.ts`)
+**Files Modified**: 24 (including `.github/workflows/deploy.yml`, `docs/execution/sprint6/tasks/task9.md`, `docs/execution/sprint6/reports/task9.md`)
+**Tests**: Passing (`npm run typecheck`, `npm run lint`, `npm run build`, and full `studio` `npm test`: 213 files / 1956 tests passed, 14 sandbox-DB files / 85 tests skipped)
 
 ---
 
@@ -55,6 +55,12 @@
 - Created `studio/src/agents/performance-analytics/attribution.ts` (`extractRetentionCheckpoints` for `3s`, `10s`, `30s`, `50%`, `90%`; `readRepairTelemetry` defensive reader over `stillCheck`, `visualRepairReceipt`, `repairRecord`, and `usage_events`; `aggregatePresetAttribution` grouped by `(presetKey, videoKind)` with `lowSample: n < 10`; `formatAttributionCsv` and `formatAttributionMarkdown`).
 - Added `PresetAttributionDashboard` types in `studio/src/types/dashboard.types.ts`, `getPresetAttributionDashboard` in `dashboard.repository.ts`, and `dashboard.presets` tRPC query in `studio/src/api/routers/dashboard.ts`.
 
+### R6. Studio CI Test Gate (`.github/workflows/deploy.yml`)
+- **Triggers & Gating:** Runs in the `check` job on every `pull_request` and `push` to `main`, gating `deploy` (`needs: check`).
+- **Runner Setup:** Installs `ffmpeg` via `sudo apt-get update && sudo apt-get install -y ffmpeg` on `ubuntu-latest` so local FFmpeg render and audio-guard tests execute in CI.
+- **CI Env & Flags:** Sets `DATABASE_URL=postgresql://postgres:postgres@localhost:5432/sevenai_ci` (required by `studio/src/config/env.ts` when `.env.local` is absent) along with `MEDIA_STUB=1`, `AI_VISUALS_STUB=1`, `STOCK_FOOTAGE_STUB=1`, and `PREFLIGHT_DISABLED=1`.
+- **Execution & `skipIf` Scope:** Runs `npm test -- --maxWorkers=2 --testTimeout=30000` (preventing 2-vCPU runner contention timeouts on concurrent FFmpeg/canvas suites). Existing `describe.skipIf(!SANDBOX)` DB-sandbox integration guards remain untouched and skip cleanly when `SANDBOX` is unset.
+
 ---
 
 ## R5. Same-Cause Sweep & Channel-Literal Proof
@@ -80,9 +86,14 @@
 - `npm run typecheck`: 0 errors.
 - `npm run lint`: 0 errors, 0 warnings.
 - `npm run build`: clean TypeScript build.
-- `npx vitest run src/media/ src/audio-bed/ src/agents/video-generation/ src/agents/performance-analytics/ src/run-pipeline/cost-estimate.test.ts src/channel-direction/`:
-  - **40 test files passed**, 1 skipped (live API test file)
-  - **270 tests passed**, 6 skipped (live API tests)
+- `npm test -- --maxWorkers=2 --testTimeout=30000` (full `studio` suite):
+  - **213 test files passed**, 14 skipped (`describe.skipIf(!SANDBOX)` DB-sandbox suites)
+  - **1956 tests passed**, 85 skipped
+  - Includes new/updated verification for:
+    - `dashboard.presets` `createCaller` tenant isolation & `videoKind` filtering (`studio/src/api/routers/dashboard.presets.test.ts`)
+    - `audioBeds` / `bedCredits` single-track attribution accuracy (`studio/src/audio-bed/client.test.ts`)
+    - `audio-mix.test.ts` real FFmpeg `silenceWindows` smoke test asserting `-14 ±1.5 LUFS`, true peak `<= -1.0 dBTP`, and `audioTimelineProblem(...) === null`
+    - Frame-0 `hookLine` overlay merge (`textMode: 'overlay'` preserved even when scene 0 has a non-critical `sceneMeanings` hint) and defensive `config.direction?.presetKey` in `state-machine.ts`.
 - **Unverified offline:** Live OpenAI `gpt-4o-mini-tts` calls across all 13 voices, live OpenAI transcription word-timestamp checks, and live YouTube Analytics retention/summary fetches (all require live `OPENAI_API_KEY` / YouTube OAuth credentials).
 
 ---

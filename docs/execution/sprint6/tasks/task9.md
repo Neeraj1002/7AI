@@ -2,12 +2,12 @@
 
 **Read `docs/execution/templates/TASK_TEMPLATE.md` in full before starting, then `docs/decisions/PROMPT_LAYERS.md` in full.** The template defines the Git Workflow, the Hard rules (1 to 9: never push to `main`, own branch, worktree isolation, task doc sync, pull `main` before ready, who owns which doc, close after merge, same-cause sweep), the `STATUS.md` ownership rule, and the report shape. This file states only Task 9's specifics — the template governs everything else, so do not skip it.
 
-**Revision**: r1, 2026-11-29, first issue.
+**Revision**: r2, 2026-11-29, added Studio CI Test Gate (R6) in `.github/workflows/deploy.yml`.
 
-**Objective**: Upgrade 7AI's audio delivery (TTS/ASR lifecycle migration + expressive pacing + music variety/silence cues), fix Shorts/Long Ken Burns framing so clues and overlays are never cropped, and add preset/repair retention attribution (`P21`) so extensive preset tests produce measurable quality and retention signal.
+**Objective**: Upgrade 7AI's audio delivery (TTS/ASR lifecycle migration + expressive pacing + music variety/silence cues), fix Shorts/Long Ken Burns framing so clues and overlays are never cropped, add preset/repair retention attribution (`P21`) so extensive preset tests produce measurable quality and retention signal, and wire the `studio` Vitest test suite into CI (`.github/workflows/deploy.yml`).
 **Duration**: 4 to 6 days (single backend engineer; offline tests + local FFmpeg verification).
 **Depends On**: Task 5 (merged PR #167, `f3e601c` or later `main`). **Designed for parallel execution alongside Tasks 6, 7, and 8** (see *Parallel Execution & Merge-Safety Rules* below).
-**Owning Component**: Media Layer (`studio/src/media/`), Audio Bed (`studio/src/audio-bed/`), Video Generation Renderer (`studio/src/agents/video-generation/`), Performance Analytics & Dashboard (`studio/src/agents/performance-analytics/`, `studio/src/models/repositories/dashboard.repository.ts`, `studio/src/api/routers/dashboard.ts`).
+**Owning Component**: Media Layer (`studio/src/media/`), Audio Bed (`studio/src/audio-bed/`), Video Generation Renderer (`studio/src/agents/video-generation/`), Performance Analytics & Dashboard (`studio/src/agents/performance-analytics/`, `studio/src/models/repositories/dashboard.repository.ts`, `studio/src/api/routers/dashboard.ts`), CI Workflow (`.github/workflows/deploy.yml`).
 **Success Criteria**:
 1. `tts-1-hd` is retired from active default routing (with historical pricing/reading preserved), all enabled catalog voices support spoken delivery `instructions`, and transcription model compatibility is verified against the word-timestamp contract (`TranscriptSegment[]`) with no hardcoded `'whisper-1'` literals in orchestration paths.
 2. Narration supports preset/role-aware pacing pauses (replacing the fixed 250 ms chapter gap) and cache keys (`chunkKey`) include every parameter that alters speech output.
@@ -15,6 +15,7 @@
 4. Shorts `buildKenBurnsVideo` no longer crops into `(0, 0)` top-left; both Shorts and Long-form `zoompan` framing honour scene roles (`clue`, `reveal`, `overlay`, `exactText`) via centered/hold-safe motion without edge-cropping critical details, and `shot-balance.ts` preserves critical scene metadata when splitting chapters.
 5. `PerformanceSnapshot` populates `watchTimeMinutes` and `retentionPct` where YouTube data supplies them, and a read-only attribution query/export (`dashboard.presets`) pairs retention checkpoints (`3s`, `10s`, `30s`, completion) with `presetKey`, `hookShape`, and Task 7/8 repair counts/spend.
 6. Zero channel-specific literals exist in code (`STATUS` rule 4 / Key Principle 11), `npm run typecheck`, `npm run lint`, `npm run build`, and focused + full `studio` test suites pass.
+7. `.github/workflows/deploy.yml` runs the `studio` Vitest test suite (`npm test`) on every `pull_request` and `push` to `main` (gating `deploy`), with `ffmpeg` installed and CI env vars configured cleanly without weakening any test assertions.
 
 ---
 
@@ -55,6 +56,7 @@ Tasks 5–8 address creative direction (`puzzle-reveal`, `explainer`), actionabl
 - [ ] `PerformanceSnapshot` ingestion populates `watchTimeMinutes` and `retentionPct` where Analytics supplies them (never fabricating zeros or estimates), and `dashboard.presets` (plus pure export helper) aggregates retention checkpoints (`3s`, `10s`, `30s`, `end`) by `presetKey`, `videoKind`, `hookShape`, and Task 7/8 repair counts/cost.
 - [ ] No channel-specific literal added to code (`STATUS` rule 4): report includes grep proof across `studio/` and `app/`.
 - [ ] Every prompt/direction addition names its layer per `docs/decisions/PROMPT_LAYERS.md` (Layer 3 preset or Layer 5 voice catalog; no edits to Layers 1, 2, or 4).
+- [ ] `.github/workflows/deploy.yml` installs `ffmpeg`, provides CI-safe `DATABASE_URL` / stub flags, and runs `studio` `npm test` on every `pull_request` and `push` to `main` (gating `deploy`).
 
 ---
 
@@ -299,6 +301,22 @@ Search `studio/` and `app/` for:
 
 ---
 
+### R6. Studio CI Test Gate
+
+#### Where
+- `.github/workflows/deploy.yml`
+
+#### Fix
+- Update the `check` job (which already gates `deploy` on `main` and runs on `pull_request` and `push` to `main`) to:
+  1. Install `ffmpeg` (and `ffprobe`) on `ubuntu-latest` so local FFmpeg render/audio-guard tests execute in CI.
+  2. Run `npm test` (`vitest run`) in `studio/` with `DATABASE_URL` and stub flags (`MEDIA_STUB=1`, `AI_VISUALS_STUB=1`, `STOCK_FOOTAGE_STUB=1`, `PREFLIGHT_DISABLED=1`) configured so `studio/src/config/env.ts` validates cleanly without a local `.env.local` file.
+  3. Keep existing `describe.skipIf(!SANDBOX)` DB-sandbox integration guards intact without deleting or weakening any assertions.
+
+#### Verify
+- Push to PR #168 and confirm the GitHub Actions `check` job runs `typecheck`, `lint`, `build`, and `studio` `npm test` green on `ubuntu-latest`.
+
+---
+
 ## Key Code Patterns to Follow
 
 1. **Pure logic separated from I/O and FFmpeg execution:**
@@ -366,6 +384,7 @@ Write your completion report at: `docs/execution/sprint6/reports/task9.md` (foll
 6. Attribution query shape (`dashboard.presets`) and sample output.
 7. Same-cause sweep table (`tts-1-hd`, `whisper-1`, `zoompan`, `CHAPTER_GAP_SECONDS`) + channel-literal grep proof.
 8. Exact commands run, pass/fail counts, snapshot diffs reviewed, and explicit list of anything unverified offline.
+9. Studio CI Test Gate implementation in `.github/workflows/deploy.yml` (triggers, runner dependencies, CI env vars, `skipIf` scope, and live GitHub Actions check status).
 
 Do **not** edit `docs/STATUS.md`, `docs/execution/sprint6/PLAN.md`, or any other task doc (Hard rule 7).
 
@@ -384,3 +403,4 @@ Do **not** edit `docs/STATUS.md`, `docs/execution/sprint6/PLAN.md`, or any other
 
 ## Revision log
 - r1, 2026-11-29: first issue. Covers TTS/ASR lifecycle migration + beat-aware pacing, Sound Design v1 (multi-track rotation, silence windows, chapter bed dynamics, accurate credits), clue-safe role-aware framing + Shorts `zoompan` fix, and preset/repair outcome attribution (`P21`), structured for parallel execution alongside Tasks 6–8.
+- r2, 2026-11-29: added Studio CI Test Gate (`R6`) in `.github/workflows/deploy.yml` so `studio` Vitest tests run on every `pull_request` and `push` to `main` (gating `deploy`).

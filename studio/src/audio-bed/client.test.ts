@@ -77,4 +77,27 @@ describe('pickTrackByMood', () => {
     const rotated = pickTracksByMood(multi, 'calm', { seed: 'run-2' });
     expect(rotated).toHaveLength(3);
   });
+
+  it('bedsUsed and creditLinesForBeds only credit the track(s) actually selected in audioBeds', async () => {
+    const { bedsUsed, creditLinesForBeds } = await import('../long-form/credits');
+    const manifest: AudioBedTrack[] = [
+      {
+        moodTag: 'calm',
+        filePath: '/fake/a.mp3',
+        label: 'Calm Track A',
+        license: 'CC BY 4.0: cleared for monetised public use; attribution required',
+        attribution: 'Music: Calm Track A by Artist A',
+      },
+      {
+        moodTag: 'calm',
+        filePath: '/fake/b.mp3',
+        label: 'Calm Track B',
+        license: 'CC BY 4.0: cleared for monetised public use; attribution required',
+        attribution: 'Music: Calm Track B by Artist B',
+      },
+    ];
+    const used = bedsUsed({ audioBeds: ['Calm Track B'], plan: { audioLayer: 'calm' } }, manifest);
+    expect(used.map((t) => t.label)).toEqual(['Calm Track B']);
+    expect(creditLinesForBeds(used)).toEqual(['Music: Calm Track B by Artist B']);
+  });
 });
