@@ -57,7 +57,7 @@
 
 ### R6. Studio CI Test Gate (`.github/workflows/deploy.yml`)
 - **Triggers & Gating:** Runs in the `check` job on every `pull_request` and `push` to `main`, gating `deploy` (`needs: check`).
-- **Runner Setup:** Installs `ffmpeg` via `sudo apt-get update && sudo apt-get install -y ffmpeg` on `ubuntu-latest` so local FFmpeg render and audio-guard tests execute in CI.
+- **Runner Setup:** Installs `ffmpeg` via `sudo apt-get update && sudo apt-get install -y ffmpeg` on `ubuntu-latest` so local FFmpeg render and audio-guard tests execute in CI, and runs a `postgres:16` service container (`sevenai_ci`) with `npx prisma migrate deploy` so unit tests that touch unmocked Prisma repositories have a migrated DB.
 - **CI Env & Flags:** Sets `DATABASE_URL=postgresql://postgres:postgres@localhost:5432/sevenai_ci` (required by `studio/src/config/env.ts` when `.env.local` is absent) along with `MEDIA_STUB=1`, `AI_VISUALS_STUB=1`, `STOCK_FOOTAGE_STUB=1`, and `PREFLIGHT_DISABLED=1`.
 - **Execution & `skipIf` Scope:** Runs `npm test -- --maxWorkers=2 --testTimeout=30000` (preventing 2-vCPU runner contention timeouts on concurrent FFmpeg/canvas suites). Existing `describe.skipIf(!SANDBOX)` DB-sandbox integration guards remain untouched and skip cleanly when `SANDBOX` is unset.
 

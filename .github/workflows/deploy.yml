@@ -15,6 +15,20 @@ jobs:
   check:
     name: Typecheck, lint, build and studio tests
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: sevenai_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     defaults:
       run:
         working-directory: studio
@@ -35,6 +49,10 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run build
+      - name: Apply Prisma migrations for tests
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/sevenai_ci
+        run: npx prisma migrate deploy
       - name: Studio tests
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/sevenai_ci
