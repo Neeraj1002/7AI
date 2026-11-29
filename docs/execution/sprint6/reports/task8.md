@@ -2,7 +2,7 @@
 
 **Date**: 2026-11-30
 **Status**: Complete
-**Branch / worktree / PR**: `SPRINT6_TASK8_BE` / `D:\Study Material\7AI\.worktrees\SPRINT6_TASK8_BE`
+**Branch / worktree / PR**: `SPRINT6_TASK8_BE` / `D:\Study Material\7AI\.worktrees\SPRINT6_TASK8_BE` / PR #172 (https://github.com/Neeraj1002/7AI/pull/172)
 **Task doc**: committed in `52d054c` (`SPRINT6_TASK8_BE_DOC: add task doc`)
 **Files Created**: 4
 **Files Modified**: 13
@@ -87,6 +87,9 @@
 
 - `git fetch origin` + `git pull origin main`: up to date (`Already up to date.`, zero conflicts).
 - `git diff --name-only origin/main...HEAD -- docs/`: lists only `docs/execution/sprint6/tasks/task8.md` and `docs/execution/sprint6/reports/task8.md`.
+- GitHub Actions CI on PR #172:
+  - `App typecheck, lint and tests`: **pass** (2m3s)
+  - `Typecheck, lint, build and studio tests` (including `prisma migrate deploy`): **pass** (4m48s)
 
 ## Sign-Off
 
