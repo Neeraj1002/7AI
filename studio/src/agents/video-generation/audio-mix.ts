@@ -40,6 +40,42 @@ function loudnormFilter(measured?: MeasuredLoudness): string {
 // stereo AAC has room to meet the >=160 kbps measured spec where mono VBR doesn't).
 const STEREO = 'aformat=channel_layouts=stereo';
 
+export type AudioSilenceWindow = {
+  startSec: number;
+  endSec: number;
+  fadeSec?: number;
+};
+
+export function buildBedSilenceFilter(
+  windows: AudioSilenceWindow[] | undefined,
+  maxDurationSec?: number,
+): string | undefined {
+  if (!windows || windows.length === 0) return undefined;
+  const terms: string[] = [];
+  for (const w of windows) {
+    const start = Math.max(0, w.startSec);
+    const end = maxDurationSec !== undefined ? Math.min(maxDurationSec, w.endSec) : w.endSec;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end - start <= 0.05) continue;
+    const fade = Math.max(0, Math.min(w.fadeSec ?? 0.35, (end - start) / 2 - 0.01));
+    const s = start.toFixed(3);
+    const e = end.toFixed(3);
+    if (fade <= 0.01) {
+      terms.push(`between(t,${s},${e})`);
+    } else {
+      const sIn = (start + fade).toFixed(3);
+      const eOut = (end - fade).toFixed(3);
+      const f = fade.toFixed(3);
+      terms.push(
+        `if(between(t,${s},${sIn}),(t-${s})/${f},if(between(t,${sIn},${eOut}),1,if(between(t,${eOut},${e}),(${e}-t)/${f},0)))`,
+      );
+    }
+  }
+  if (terms.length === 0) return undefined;
+  const envelope = terms.length === 1 ? terms[0] : `min(1,${terms.join('+')})`;
+  // Attenuate bed by ~24 dB (0.063 linear) during silence windows with smooth linear ramps.
+  return `volume='1-0.937*${envelope}':eval=frame`;
+}
+
 export function buildAudioFilterGraph(params: {
   voiceInputIndex: number;
   bedInputIndex?: number;
@@ -54,6 +90,7 @@ export function buildAudioFilterGraph(params: {
   // it. voiceDurationSeconds is where that fade starts. 0/absent = no tail.
   tailSeconds?: number;
   voiceDurationSeconds?: number;
+  silenceWindows?: AudioSilenceWindow[];
 }): string {
   const out = params.outLabel ?? 'outa';
   const { bed } = QUALITY_SPEC;
@@ -70,9 +107,13 @@ export function buildAudioFilterGraph(params: {
   if (params.bedInputIndex === undefined) {
     return `[${params.voiceInputIndex}:a]${STEREO}${voicePad},${finalStage}[${out}]`;
   }
+  const silenceFilter = buildBedSilenceFilter(params.silenceWindows, params.voiceDurationSeconds);
+  const bedChain = silenceFilter
+    ? `[${params.bedInputIndex}:a]${STEREO},volume=${(params.bedGainDb ?? 0).toFixed(1)}dB,${silenceFilter}[bedq]`
+    : `[${params.bedInputIndex}:a]${STEREO},volume=${(params.bedGainDb ?? 0).toFixed(1)}dB[bedq]`;
   return [
     `[${params.voiceInputIndex}:a]${STEREO}${voicePad},asplit=2[voice][key]`,
-    `[${params.bedInputIndex}:a]${STEREO},volume=${(params.bedGainDb ?? 0).toFixed(1)}dB[bedq]`,
+    bedChain,
     `[bedq][key]sidechaincompress=threshold=${bed.sidechainThreshold}:ratio=${bed.sidechainRatio}:attack=${bed.sidechainAttackMs}:release=${bed.sidechainReleaseMs}[ducked]`,
     ...(bedFade ? [bedFade] : []),
     `[voice][${bedFade ? 'duckedf' : 'ducked'}]amix=inputs=2:duration=first:normalize=0[mix]`,

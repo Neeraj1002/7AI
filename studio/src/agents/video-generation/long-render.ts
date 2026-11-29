@@ -14,11 +14,18 @@ import {
   computeBedGainDb,
   measureIntegratedLufs,
   parseLoudnormJson,
+  type AudioSilenceWindow,
   type MeasuredLoudness,
 } from './audio-mix';
 import type { AudioBedTrack } from '../../audio-bed';
 import type { ChapterTiming } from './long-narration';
 import type { TranscriptSegment } from '../../media';
+import {
+  kenBurnsFilter as sharedKenBurnsFilter,
+  selectFramingMove,
+  type FramingMove,
+  type SceneFramingHint,
+} from './framing';
 
 const execFileAsync = promisify(execFile);
 const FFMPEG_BUFFER = 32 * 1024 * 1024;
@@ -80,7 +87,7 @@ export function allocateFrames(sceneEndSecs: number[], fps: number): number[] {
 // Ken Burns
 // ---------------------------------------------------------------------------------------------
 
-export type KenBurnsMove = 'push-in' | 'pan-right' | 'pan-left';
+export type KenBurnsMove = FramingMove;
 
 // Alternates a push-in and a lateral pan (the pan direction flips each time), so the same move
 // never runs twice in a row.
@@ -89,26 +96,7 @@ export function moveForScene(sceneIndex: number): KenBurnsMove {
   return Math.floor(sceneIndex / 2) % 2 === 0 ? 'pan-right' : 'pan-left';
 }
 
-// One multiplication, as the Sprint 2 regression requires: zoompan's `d` is the number of frames
-// it emits per input frame and the encode is cut with -frames:v, never also looped with -t.
-export function kenBurnsFilter(params: { move: KenBurnsMove; frames: number; profile: RenderProfile }): string {
-  const { move, frames, profile } = params;
-  const w = profile.width;
-  const h = profile.height;
-  // 2x the output: real headroom for the zoom without softening.
-  const pre = `scale=${w * 2}:${h * 2}:force_original_aspect_ratio=increase,crop=${w * 2}:${h * 2}`;
-  const centreY = `y='ih/2-(ih/zoom/2)'`;
-  const common = `d=${frames}:s=${w}x${h}:fps=${profile.fps}`;
-  let zoompan: string;
-  if (move === 'push-in') {
-    zoompan = `zoompan=z='1+0.2*on/${frames}':x='iw/2-(iw/zoom/2)':${centreY}:${common}`;
-  } else if (move === 'pan-right') {
-    zoompan = `zoompan=z='1.2':x='(iw-iw/zoom)*on/${frames}':${centreY}:${common}`;
-  } else {
-    zoompan = `zoompan=z='1.2':x='(iw-iw/zoom)*(1-on/${frames})':${centreY}:${common}`;
-  }
-  return `${pre},${zoompan},format=${QUALITY_SPEC.video.pixFmt}`;
-}
+export const kenBurnsFilter = sharedKenBurnsFilter;
 
 export function videoEncodeArgs(profile: RenderProfile): string[] {
   return [
@@ -155,13 +143,30 @@ async function exists(p: string): Promise<boolean> {
 
 export type ChapterSegmentPlan = {
   chapterIndex: number;
-  scenes: Array<{ sceneIndex: number; imagePath: string; imageSha256?: string; frames: number }>;
+  scenes: Array<{
+    sceneIndex: number;
+    imagePath: string;
+    imageSha256?: string;
+    frames: number;
+    move?: FramingMove;
+    framingHint?: SceneFramingHint;
+  }>;
 };
 
 export function chapterSegmentSignature(chapter: ChapterSegmentPlan, profile: RenderProfile): string {
   return crypto
     .createHash('sha1')
-    .update(JSON.stringify(chapter.scenes.map((s) => [s.sceneIndex, s.imagePath, s.imageSha256, s.frames])) + JSON.stringify(profile))
+    .update(
+      JSON.stringify(
+        chapter.scenes.map((s) => [
+          s.sceneIndex,
+          s.imagePath,
+          s.imageSha256,
+          s.frames,
+          s.move ?? selectFramingMove(s.sceneIndex, s.framingHint),
+        ]),
+      ) + JSON.stringify(profile),
+    )
     .digest('hex')
     .slice(0, 12);
 }
@@ -189,11 +194,14 @@ export async function renderChapterSegments(params: {
       continue;
     }
     const scenePaths: string[] = [];
+    let prevMove: FramingMove | undefined;
     for (const scene of chapter.scenes) {
       const scenePath = path.join(params.workDir, `scene-${scene.sceneIndex}-${signature}.mp4`);
+      const move = scene.move ?? selectFramingMove(scene.sceneIndex, scene.framingHint, prevMove);
+      prevMove = move;
       await ffmpeg([
         '-loop', '1', '-i', scene.imagePath,
-        '-vf', kenBurnsFilter({ move: moveForScene(scene.sceneIndex), frames: scene.frames, profile: params.profile }),
+        '-vf', kenBurnsFilter({ move, frames: scene.frames, profile: params.profile }),
         '-frames:v', String(scene.frames),
         '-an',
         ...videoEncodeArgs(params.profile),
@@ -246,13 +254,32 @@ export function planBedChain(trackLengths: number[], durationSec: number, crossf
   return chain;
 }
 
-async function buildBedAudio(tracks: AudioBedTrack[], durationSec: number, outputPath: string): Promise<{ chain: string[] }> {
+export type ChapterBedSegment = {
+  startSec: number;
+  endSec: number;
+  tracks: AudioBedTrack[];
+};
+
+async function buildBedAudio(
+  tracks: AudioBedTrack[],
+  durationSec: number,
+  outputPath: string,
+): Promise<{ chain: string[]; usedTracks: AudioBedTrack[] }> {
   const lengths = await Promise.all(tracks.map((t) => probeSeconds(t.filePath)));
   const order = planBedChain(lengths, durationSec);
+  const usedTracks: AudioBedTrack[] = [];
+  const seenLabels = new Set<string>();
+  for (const idx of order) {
+    const t = tracks[idx];
+    if (!seenLabels.has(t.label)) {
+      seenLabels.add(t.label);
+      usedTracks.push(t);
+    }
+  }
   const files = order.map((i) => tracks[i].filePath);
   if (files.length === 1) {
     await ffmpeg(['-i', files[0], '-t', durationSec.toFixed(3), '-ar', '48000', '-ac', '2', '-c:a', 'flac', outputPath]);
-    return { chain: files };
+    return { chain: files, usedTracks };
   }
   const prep = files.map((_, i) => `[${i}:a]aresample=48000,aformat=channel_layouts=stereo[b${i}]`);
   const joins: string[] = [];
@@ -267,10 +294,62 @@ async function buildBedAudio(tracks: AudioBedTrack[], durationSec: number, outpu
     '-filter_complex', [...prep, ...joins].join(';'),
     '-map', '[bedall]', '-t', durationSec.toFixed(3), '-c:a', 'flac', outputPath,
   ]);
-  return { chain: files };
+  return { chain: files, usedTracks };
 }
 
-export type MixedAudio = { audioPath: string; durationSeconds: number; bedChain: string[]; bedGainDb?: number; measured?: MeasuredLoudness };
+async function buildChapterBedAudio(
+  segments: ChapterBedSegment[],
+  totalDurationSec: number,
+  workDir: string,
+  outputPath: string,
+): Promise<{ chain: string[]; usedTracks: AudioBedTrack[] }> {
+  if (segments.length === 1) {
+    return buildBedAudio(segments[0].tracks, totalDurationSec, outputPath);
+  }
+  const segPaths: string[] = [];
+  const chain: string[] = [];
+  const usedTracks: AudioBedTrack[] = [];
+  const seenLabels = new Set<string>();
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i];
+    const isLast = i === segments.length - 1;
+    const segDur = Math.max(BED_CROSSFADE_SECONDS + 0.5, seg.endSec - seg.startSec + (isLast ? 0 : BED_CROSSFADE_SECONDS));
+    const segPath = path.join(workDir, `bed-seg-${i}.flac`);
+    const built = await buildBedAudio(seg.tracks, segDur, segPath);
+    segPaths.push(segPath);
+    chain.push(...built.chain);
+    for (const t of built.usedTracks) {
+      if (!seenLabels.has(t.label)) {
+        seenLabels.add(t.label);
+        usedTracks.push(t);
+      }
+    }
+  }
+  const prep = segPaths.map((_, i) => `[${i}:a]aresample=48000,aformat=channel_layouts=stereo[s${i}]`);
+  const joins: string[] = [];
+  let label = 's0';
+  for (let i = 1; i < segPaths.length; i += 1) {
+    const out = i === segPaths.length - 1 ? 'bedall' : `sx${i}`;
+    joins.push(`[${label}][s${i}]acrossfade=d=${BED_CROSSFADE_SECONDS}:c1=tri:c2=tri[${out}]`);
+    label = out;
+  }
+  await ffmpeg([
+    ...segPaths.flatMap((p) => ['-i', p]),
+    '-filter_complex', [...prep, ...joins].join(';'),
+    '-map', '[bedall]', '-t', totalDurationSec.toFixed(3), '-c:a', 'flac', outputPath,
+  ]);
+  await Promise.all(segPaths.map((p) => fs.unlink(p).catch(() => undefined)));
+  return { chain, usedTracks };
+}
+
+export type MixedAudio = {
+  audioPath: string;
+  durationSeconds: number;
+  bedChain: string[];
+  usedTracks: AudioBedTrack[];
+  bedGainDb?: number;
+  measured?: MeasuredLoudness;
+};
 
 // The full mixed, loudness-normalised audio, built BEFORE the picture: the narration plus the end
 // tail, with the chained music bed ducked under it, loudnorm to -14 LUFS (two passes), AAC 192k/48 kHz.
@@ -279,16 +358,27 @@ export async function mixLongAudio(params: {
   voiceDurationSeconds: number;
   tailSeconds: number;
   bedTracks?: AudioBedTrack[];
+  chapterBedTracks?: ChapterBedSegment[];
+  silenceWindows?: AudioSilenceWindow[];
   workDir: string;
   outputPath: string;
 }): Promise<MixedAudio> {
   let bedPath: string | undefined;
   let bedChain: string[] = [];
+  let usedTracks: AudioBedTrack[] = [];
   let bedGainDb: number | undefined;
   const totalSec = params.voiceDurationSeconds + params.tailSeconds;
-  if (params.bedTracks && params.bedTracks.length > 0) {
+  if (params.chapterBedTracks && params.chapterBedTracks.length > 0) {
     bedPath = path.join(params.workDir, 'bed.flac');
-    bedChain = (await buildBedAudio(params.bedTracks, totalSec + 1, bedPath)).chain;
+    const built = await buildChapterBedAudio(params.chapterBedTracks, totalSec + 1, params.workDir, bedPath);
+    bedChain = built.chain;
+    usedTracks = built.usedTracks;
+    bedGainDb = computeBedGainDb(await measureIntegratedLufs(params.voicePath), await measureIntegratedLufs(bedPath));
+  } else if (params.bedTracks && params.bedTracks.length > 0) {
+    bedPath = path.join(params.workDir, 'bed.flac');
+    const built = await buildBedAudio(params.bedTracks, totalSec + 1, bedPath);
+    bedChain = built.chain;
+    usedTracks = built.usedTracks;
     bedGainDb = computeBedGainDb(await measureIntegratedLufs(params.voicePath), await measureIntegratedLufs(bedPath));
   }
   const graphBase = {
@@ -297,6 +387,7 @@ export async function mixLongAudio(params: {
     bedGainDb,
     tailSeconds: params.tailSeconds,
     voiceDurationSeconds: params.voiceDurationSeconds,
+    silenceWindows: params.silenceWindows,
   };
   const inputs = ['-i', params.voicePath, ...(bedPath ? ['-i', bedPath] : [])];
 
@@ -318,7 +409,7 @@ export async function mixLongAudio(params: {
     '-c:a', QUALITY_SPEC.audio.codec, '-b:a', `${QUALITY_SPEC.audio.bitrateKbps}k`, '-ar', String(QUALITY_SPEC.audio.sampleRate),
     params.outputPath,
   ]);
-  return { audioPath: params.outputPath, durationSeconds: await probeSeconds(params.outputPath), bedChain, bedGainDb, measured };
+  return { audioPath: params.outputPath, durationSeconds: await probeSeconds(params.outputPath), bedChain, usedTracks, bedGainDb, measured };
 }
 
 // ---------------------------------------------------------------------------------------------

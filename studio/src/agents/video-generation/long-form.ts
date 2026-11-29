@@ -7,14 +7,17 @@ import { STILL_SIZE_LANDSCAPE } from '../../ai-visuals/sizes';
 import { stillsCacheDir } from '../../ai-visuals/cache';
 import { resolveAiVisualsPurpose, resolveImagePricing } from '../../ai-visuals/registry';
 import { pickAudioBedTracks } from '../../audio-bed';
+import { creditLinesForBeds } from '../../long-form/credits';
+import type { AudioSilenceWindow } from './audio-mix';
 import { env } from '../../config/env';
 import { DATA_DIR } from '../../config/paths';
 import { NonTransientStageError, getStageErrorContext } from '../../run-pipeline/retry-with-backoff';
 import { END_TAIL_SECONDS } from './quality-spec';
 import { buildStyledScenePrompts, type SceneStyle } from './scene-prompts';
 import { LONG_WORDS_PER_MINUTE, countWords, joinChapterTexts, measuredWordsPerMinute, type ScriptChapter } from '../script-generation/long-form';
-import { narrateChapters, type NarrationPaid } from './long-narration';
+import { narrateChapters, type ChapterSceneRoleSummary, type NarrationPaid } from './long-narration';
 import { buildSrtFromScript } from './subtitles-srt';
+import { extractSceneFramingHint, selectFramingMove, type FramingMove } from './framing';
 import { renderProfileFor } from './render-profile';
 import {
   allocateFrames,
@@ -46,6 +49,7 @@ export type LongVideoParams = {
   chapters: ScriptChapter[];
   plan: ProductionPlan;
   voice?: string;
+  presetKey?: string | null;
   sceneStyle?: SceneStyle;
   spend?: VideoSpend;
   onNarrationPaid?: (paid: NarrationPaid) => Promise<void>;
@@ -101,9 +105,23 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
 
   // 1. Narration, chunk by chunk, each booked as it is paid for.
   await guard();
+  const chapterSceneRoles: ChapterSceneRoleSummary[] = params.chapters.map((_, ci) => {
+    const chapterMeanings = (plan.sceneMeanings?.scenes ?? []).filter((m) => m.narrationSpan.chapterIndex === ci);
+    const purposes = chapterMeanings.map((m) => {
+      const raw = m as { purpose?: string; role?: string };
+      return raw.role ?? raw.purpose ?? 'unspecified';
+    });
+    return {
+      hasClue: purposes.some((p) => p === 'clue'),
+      opensReveal: purposes[0] === 'reveal',
+      purposes,
+    };
+  });
   const narration = await narrateChapters({
     chapters: params.chapters,
     voice: params.voice,
+    presetKey: params.presetKey,
+    chapterSceneRoles,
     workDir: path.join(workDir, 'narration'),
     outputPath: path.join(workDir, `narration-${params.attemptNumber}.mp3`),
     onPaid: async (paid) => {
@@ -129,12 +147,21 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
 
   // 2. The mixed audio, before any picture work. A music license that cannot be confirmed fails here,
   //    before the stills are paid for.
-  const bedTracks = plan.audioLayer !== 'none' ? pickAudioBedTracks(plan.audioLayer) : undefined;
+  const bedTracks = plan.audioLayer !== 'none' ? pickAudioBedTracks(plan.audioLayer, { seed: params.pipelineRunId }) : undefined;
+  const silenceWindows: AudioSilenceWindow[] = [];
+  for (let ci = 1; ci < narration.chapterTimings.length; ci += 1) {
+    const prevEnd = narration.chapterTimings[ci - 1].endSec;
+    const nextStart = narration.chapterTimings[ci].startSec;
+    if (nextStart - prevEnd >= 0.8 || chapterSceneRoles[ci]?.opensReveal) {
+      silenceWindows.push({ startSec: Math.max(0, nextStart - 1.4), endSec: nextStart, fadeSec: 0.35 });
+    }
+  }
   const mixed = await mixLongAudio({
     voicePath: narration.audioPath,
     voiceDurationSeconds: narration.durationSeconds,
     tailSeconds: END_TAIL_SECONDS,
     bedTracks,
+    ...(silenceWindows.length > 0 && { silenceWindows }),
     workDir,
     outputPath: path.join(workDir, `mixed-${params.attemptNumber}.m4a`),
   });
@@ -275,12 +302,24 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
   const sceneMappingPath = path.join(outputDir, `${params.attemptNumber}.scene-mapping.json`);
   await fs.writeFile(sceneMappingPath, JSON.stringify(sceneMapping, null, 2), 'utf-8');
   for (const scene of sceneMapping.scenes) if (scene.warning) console.warn(`[video_generation] ${scene.warning}`);
+  let prevMove: FramingMove | undefined;
   const chapterPlans: ChapterSegmentPlan[] = params.chapters.map((_, ci) => ({
     chapterIndex: ci,
     scenes: timeline
       .filter((t) => t.chapterIndex === ci)
-      .map((t) => ({ sceneIndex: t.sceneIndex, imagePath: assets[t.sceneIndex].imagePath,
-        imageSha256: assets[t.sceneIndex].imageSha256, frames: frames[t.sceneIndex] })),
+      .map((t) => {
+        const framingHint = extractSceneFramingHint(activePlan.sceneMeanings?.scenes[t.sceneIndex]);
+        const move = selectFramingMove(t.sceneIndex, framingHint, prevMove);
+        prevMove = move;
+        return {
+          sceneIndex: t.sceneIndex,
+          imagePath: assets[t.sceneIndex].imagePath,
+          imageSha256: assets[t.sceneIndex].imageSha256,
+          frames: frames[t.sceneIndex],
+          move,
+          framingHint,
+        };
+      }),
   }));
   const renderStartedAt = Date.now();
   const chapterPaths = await renderChapterSegments({
@@ -299,6 +338,8 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
   const ttsEntry = resolveMediaPurpose('tts', params.voice);
   const transcriptionEntry = resolveMediaPurpose('transcription');
   const stillsPaidUsd = Number(stills.costUsd);
+  const audioBeds = mixed.usedTracks.map((t) => t.label);
+  const bedCredits = creditLinesForBeds(mixed.usedTracks);
   return {
     output: {
       videoPath,
@@ -315,6 +356,8 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
       scriptWordCount,
       narrationSeconds: Number(narration.durationSeconds.toFixed(2)),
       measuredWordsPerMinute: pace,
+      ...(audioBeds.length > 0 && { audioBeds }),
+      ...(bedCredits.length > 0 && { bedCredits }),
       ...(flaggedStills && flaggedStills.length > 0 && { flaggedStills }),
       ...(stillCheckSummary && { stillCheck: stillCheckSummary }),
     },

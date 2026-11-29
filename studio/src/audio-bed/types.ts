@@ -6,9 +6,11 @@ export const MOOD_TAGS = ['upbeat', 'calm', 'mysterious', 'inspirational', 'tens
 export type MoodTag = (typeof MOOD_TAGS)[number];
 
 export type AudioBedTrack = {
+  id?: string;
   moodTag: MoodTag;
   filePath: string;
   label: string;
+  durationSeconds?: number;
   // Required in practice for every real manifest entry — typed optional
   // specifically so F2's license gate (client.ts's pickTrackByMood) has a
   // real, representable "missing" case to refuse, not just a hypothetical

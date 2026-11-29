@@ -45,11 +45,24 @@ describe('Ken Burns', () => {
     expect(f.match(/zoompan=/g)).toHaveLength(1);
   });
 
-  it('pans use a constant zoom and move x across the frame in either direction', () => {
+  it('pans use a constant zoom and eased x across the frame in either direction', () => {
     const right = kenBurnsFilter({ move: 'pan-right', frames: 100, profile: renderProfileFor('long') });
     const left = kenBurnsFilter({ move: 'pan-left', frames: 100, profile: renderProfileFor('long') });
-    expect(right).toContain("x='(iw-iw/zoom)*on/100'");
-    expect(left).toContain("x='(iw-iw/zoom)*(1-on/100)'");
+    expect(right).toContain("x='(iw-iw/zoom)*(0.5-0.5*cos(PI*on/100))'");
+    expect(left).toContain("x='(iw-iw/zoom)*(1-(0.5-0.5*cos(PI*on/100)))'");
+  });
+
+  it('hold emits non-cropping scale+crop without zoompan and changes chapterSegmentSignature when move changes', async () => {
+    const { chapterSegmentSignature } = await import('./long-render');
+    const prof = renderProfileFor('long');
+    const hold = kenBurnsFilter({ move: 'hold', frames: 90, profile: prof });
+    expect(hold).not.toContain('zoompan=');
+    expect(hold).toContain('scale=1920:1080');
+    expect(hold).toContain('crop=1920:1080');
+
+    const sigPan = chapterSegmentSignature({ chapterIndex: 0, scenes: [{ sceneIndex: 0, imagePath: 'a.png', frames: 90, move: 'pan-right' }] }, prof);
+    const sigHold = chapterSegmentSignature({ chapterIndex: 0, scenes: [{ sceneIndex: 0, imagePath: 'a.png', frames: 90, move: 'hold' }] }, prof);
+    expect(sigPan).not.toBe(sigHold);
   });
 });
 

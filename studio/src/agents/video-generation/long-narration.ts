@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { synthesizeSpeech, transcribe, resolveMediaPurpose, voiceDirection, type TranscriptSegment } from '../../media';
+import { synthesizeSpeech, transcribe, resolveMediaPurpose, resolveNarrationDirection, type TranscriptSegment } from '../../media';
 import { env } from '../../config/env';
 import { NonTransientStageError, TransientStageError } from '../../run-pipeline/retry-with-backoff';
 import type { ScriptChapter } from '../script-generation/long-form';
@@ -17,8 +17,21 @@ const execFileAsync = promisify(execFile);
 // never pays for a finished chunk twice.
 
 export const TTS_CHUNK_MAX_CHARS = 4_000;
-export const CHAPTER_GAP_SECONDS = 0.25;
+export const CHAPTER_GAP_SECONDS = 0.5;
+export const CLUE_REVEAL_GAP_SECONDS = 1.1;
 export const CHUNK_GAP_SECONDS = 0.08;
+
+export function chapterGapSecondsFor(params: {
+  chapterIndex: number;
+  prevChapterHasClue?: boolean;
+  nextChapterIsReveal?: boolean;
+  presetKey?: string | null;
+}): number {
+  if (params.chapterIndex <= 0) return 0;
+  if (params.prevChapterHasClue || params.nextChapterIsReveal) return CLUE_REVEAL_GAP_SECONDS;
+  if (params.presetKey === 'puzzle-reveal') return 0.65;
+  return CHAPTER_GAP_SECONDS;
+}
 // The transcription endpoint rejects uploads over 25 MB.
 export const WHISPER_MAX_BYTES = 25 * 1024 * 1024;
 const CHUNK_MAX_ATTEMPTS = 3;
@@ -105,9 +118,19 @@ export async function probeAudioDurationSeconds(filePath: string): Promise<numbe
 
 type CachedChunk = { characterCount: number; ttsCostUsd: number; words: TranscriptSegment[]; transcriptionSeconds: number; transcriptionCostUsd: number };
 
-// The catalog direction is part of the key: editing a voice's direction changes how it sounds, so cached chunks must not be reused.
-function chunkKey(voice: string | undefined, ttsModel: string, text: string): string {
-  return crypto.createHash('sha256').update([voice ?? '', ttsModel, voiceDirection(voice) ?? '', text].join('\u0000')).digest('hex').slice(0, 32);
+// The effective vocal direction is part of the key: editing a voice's direction or preset
+// changes how it sounds, so cached chunks must not be reused.
+export function chunkKey(
+  voice: string | undefined,
+  ttsModel: string,
+  effectiveDirection: string | null | undefined,
+  text: string,
+): string {
+  return crypto
+    .createHash('sha256')
+    .update([voice ?? '', ttsModel, effectiveDirection ?? '', text].join('\u0000'))
+    .digest('hex')
+    .slice(0, 32);
 }
 
 async function withChunkRetry<T>(label: string, fn: () => Promise<T>): Promise<T> {
@@ -145,9 +168,18 @@ async function joinAudio(inputs: string[], outputPath: string): Promise<void> {
   ], { maxBuffer: 16 * 1024 * 1024 });
 }
 
+export type ChapterSceneRoleSummary = {
+  hasClue?: boolean;
+  opensReveal?: boolean;
+  purposes?: string[];
+};
+
 export async function narrateChapters(params: {
   chapters: ScriptChapter[];
   voice?: string;
+  direction?: string | null;
+  presetKey?: string | null;
+  chapterSceneRoles?: ChapterSceneRoleSummary[];
   // A folder under the run's own video folder; chunk audio and word timings are cached here.
   workDir: string;
   outputPath: string;
@@ -166,10 +198,24 @@ export async function narrateChapters(params: {
   for (let ci = 0; ci < params.chapters.length; ci += 1) {
     const chapter = params.chapters[ci];
     if (ci > 0) {
-      pieces.push(await silenceFile(params.workDir, CHAPTER_GAP_SECONDS));
-      cursor += CHAPTER_GAP_SECONDS;
+      const gapSec = chapterGapSecondsFor({
+        chapterIndex: ci,
+        prevChapterHasClue: params.chapterSceneRoles?.[ci - 1]?.hasClue,
+        nextChapterIsReveal: params.chapterSceneRoles?.[ci]?.opensReveal,
+        presetKey: params.presetKey,
+      });
+      pieces.push(await silenceFile(params.workDir, gapSec));
+      cursor += gapSec;
     }
     const chapterStart = cursor;
+    const effectiveDirection = resolveNarrationDirection({
+      explicitDirection: params.direction,
+      voice: params.voice,
+      presetKey: params.presetKey,
+      chapterIndex: ci,
+      chapterCount: params.chapters.length,
+      scenePurposes: params.chapterSceneRoles?.[ci]?.purposes,
+    });
     const texts = splitIntoChunks(chapter.text);
     if (texts.length === 0) throw new NonTransientStageError(`Chapter ${ci + 1} ("${chapter.title}") has no text to narrate`);
 
@@ -179,7 +225,7 @@ export async function narrateChapters(params: {
         pieces.push(await silenceFile(params.workDir, CHUNK_GAP_SECONDS));
         cursor += CHUNK_GAP_SECONDS;
       }
-      const key = chunkKey(params.voice, ttsModel, text);
+      const key = chunkKey(params.voice, ttsModel, effectiveDirection, text);
       const audioPath = path.join(params.workDir, `${key}.mp3`);
       const metaPath = path.join(params.workDir, `${key}.json`);
       let meta: CachedChunk | undefined;
@@ -203,7 +249,12 @@ export async function narrateChapters(params: {
           ttsMeta = undefined;
         }
         if (!ttsMeta) {
-          const tts = await withChunkRetry(`${label} TTS`, () => synthesizeSpeech(text, { voice: params.voice }));
+          const tts = await withChunkRetry(`${label} TTS`, () =>
+            synthesizeSpeech(text, {
+              voice: params.voice,
+              ...(effectiveDirection ? { direction: effectiveDirection } : {}),
+            }),
+          );
           await fs.copyFile(tts.audioPath, audioPath);
           // MEDIA_STUB keeps the spoken text beside its audio; carry it along so the stub transcription still works.
           await fs.copyFile(`${tts.audioPath}.stub-text.txt`, `${audioPath}.stub-text.txt`).catch(() => undefined);

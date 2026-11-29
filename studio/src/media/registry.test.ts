@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveVoice, TTS_VOICES, TTS_VOICE_KEYS, DEFAULT_TTS_VOICE, resolveMediaPurpose, resolveTtsPricing, assertSupportedVoice } from './registry';
+import { resolveVoice, TTS_VOICES, TTS_VOICE_KEYS, DEFAULT_TTS_VOICE, resolveMediaPurpose, resolveTtsPricing, assertSupportedVoice, TTS_NEWER_MODEL, resolveTranscriptionCapabilities } from './registry';
 
 // Sprint 2 Task 1 (D1/D2) — resolveVoice is the pure, DB-free three-step
 // "creation option resolution" rule (override -> channel default -> hardcoded
@@ -46,24 +46,26 @@ describe('TTS_VOICES', () => {
 });
 
 describe('TTS model per voice', () => {
-  const ORIGINAL_NINE = ['nova', 'shimmer', 'echo', 'onyx', 'fable', 'alloy', 'ash', 'sage', 'coral'];
-
-  it('keeps tts-1-hd for the nine voices it accepts', () => {
-    for (const v of ORIGINAL_NINE) expect(resolveMediaPurpose('tts', v).model).toBe('tts-1-hd');
-    expect(resolveMediaPurpose('tts').model).toBe('tts-1-hd');
-  });
-
-  it('routes every other listed voice to gpt-4o-mini-tts', () => {
-    for (const v of TTS_VOICE_KEYS.filter((k) => !ORIGINAL_NINE.includes(k))) {
-      expect(resolveMediaPurpose('tts', v).model).toBe('gpt-4o-mini-tts');
+  it('routes every enabled catalog voice and default TTS to gpt-4o-mini-tts (tts-1-hd retired)', () => {
+    expect(resolveMediaPurpose('tts').model).toBe(TTS_NEWER_MODEL);
+    for (const v of TTS_VOICE_KEYS) {
+      expect(resolveMediaPurpose('tts', v).model).toBe(TTS_NEWER_MODEL);
     }
-    expect(resolveMediaPurpose('tts', 'ballad').model).toBe('gpt-4o-mini-tts');
+    expect(resolveMediaPurpose('tts', 'ballad').model).toBe(TTS_NEWER_MODEL);
+    expect(resolveMediaPurpose('tts', 'alloy').model).toBe(TTS_NEWER_MODEL);
   });
 
-  it('prices the newer model per minute within the estimate (tts-1-hd rate)', () => {
+  it('retains tts-1-hd pricing for historical decoding while active model is within estimate', () => {
     const perMin = (m: string) => 155 * 6 * resolveTtsPricing(m).perCharacterUsd;
     expect(perMin('gpt-4o-mini-tts')).toBeCloseTo(0.015, 4);
     expect(perMin('gpt-4o-mini-tts')).toBeLessThanOrEqual(perMin('tts-1-hd'));
+  });
+
+  it('tracks transcription word-timestamp capabilities explicitly', () => {
+    expect(resolveMediaPurpose('transcription').model).toBe('whisper-1');
+    expect(resolveTranscriptionCapabilities('whisper-1').supportsWordTimestamps).toBe(true);
+    expect(resolveTranscriptionCapabilities('gpt-4o-transcribe').supportsWordTimestamps).toBe(false);
+    expect(resolveTranscriptionCapabilities('gpt-4o-mini-transcribe').supportsWordTimestamps).toBe(false);
   });
 
   it('rejects an unknown voice before any spend, accepts known and unset', () => {

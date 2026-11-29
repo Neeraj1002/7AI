@@ -8,6 +8,7 @@ import {
   getChannelComparisonDashboard,
   getGateAnalytics,
   getDeviceComparisonDashboard,
+  getPresetAttributionDashboard,
 } from '../../models/repositories/dashboard.repository';
 
 const dashboardInput = z.object({ channelId: z.string().uuid().optional() });
@@ -46,4 +47,13 @@ export const dashboardRouter = router({
   devices: publicProcedure
     .input(z.object({ videoKind: z.enum(['short', 'long']).optional() }).optional())
     .query(async ({ input, ctx }) => getDeviceComparisonDashboard(ctx.tenantId, input?.videoKind)),
+  // Sprint 6 Task 9 (P21): preset, hook & repair outcome attribution.
+  presets: publicProcedure
+    .input(z.object({ channelId: z.string().uuid().optional(), videoKind: z.enum(['short', 'long']).optional() }).optional())
+    .query(async ({ input, ctx }) =>
+      getPresetAttributionDashboard(ctx.tenantId, {
+        channelId: input?.channelId,
+        videoKind: input?.videoKind,
+      }),
+    ),
 });

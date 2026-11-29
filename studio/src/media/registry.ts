@@ -6,20 +6,52 @@ export type RegistryEntry = {
   model: string;
 };
 
+// tts-1-hd is retired from active routing (OpenAI shutdown 2027-01-06); all enabled
+// voices route through gpt-4o-mini-tts, which also supports spoken delivery instructions.
+export const TTS_NEWER_MODEL = 'gpt-4o-mini-tts';
+const NEWER_VOICES: ReadonlySet<string> = new Set(['ballad', 'verse', 'marin', 'cedar']);
+
 // Purpose -> provider+model, mirroring studio/src/llm/registry.ts's shape —
 // even with only one provider today, this keeps a later ElevenLabs (TTS) or
 // self-hosted WhisperX (transcription) swap a config change here, not a
 // call-site rewrite. Both named as future upgrades in
 // docs/execution/week1/reports/task8.md.
 export const MEDIA_REGISTRY: Record<MediaPurpose, RegistryEntry> = {
-  tts: { provider: 'openai', model: 'tts-1-hd' },
+  tts: { provider: 'openai', model: TTS_NEWER_MODEL },
   transcription: { provider: 'openai', model: 'whisper-1' },
 };
 
-// tts-1-hd accepts only the nine original voices; the newer ones are
-// gpt-4o-mini-tts only (OpenAI 400s otherwise).
-export const TTS_NEWER_MODEL = 'gpt-4o-mini-tts';
-const NEWER_VOICES: ReadonlySet<string> = new Set(['ballad', 'verse', 'marin', 'cedar']);
+export type TranscriptionCapabilities = {
+  supportsWordTimestamps: boolean;
+  responseFormat: 'verbose_json' | 'json';
+  notes: string;
+};
+
+export const TRANSCRIPTION_CAPABILITIES: Record<string, TranscriptionCapabilities> = {
+  'whisper-1': {
+    supportsWordTimestamps: true,
+    responseFormat: 'verbose_json',
+    notes: 'Supports verbose_json with timestamp_granularities: [word]. Scheduled for deprecation 2027-02-26; gpt-4o-transcribe / gpt-4o-mini-transcribe only support json without word timestamps in the installed OpenAI SDK.',
+  },
+  'gpt-4o-transcribe': {
+    supportsWordTimestamps: false,
+    responseFormat: 'json',
+    notes: 'Installed OpenAI SDK supports json only; lacks verbose_json word timestamps required by captions-ass and scene-alignment.',
+  },
+  'gpt-4o-mini-transcribe': {
+    supportsWordTimestamps: false,
+    responseFormat: 'json',
+    notes: 'Installed OpenAI SDK supports json only; lacks verbose_json word timestamps required by captions-ass and scene-alignment.',
+  },
+};
+
+export function resolveTranscriptionCapabilities(model: string): TranscriptionCapabilities {
+  return TRANSCRIPTION_CAPABILITIES[model] ?? {
+    supportsWordTimestamps: false,
+    responseFormat: 'json',
+    notes: `Unverified transcription model '${model}'.`,
+  };
+}
 
 // Pass the voice to get the model that can actually speak it.
 export function resolveMediaPurpose(purpose: MediaPurpose, voice?: string | null): RegistryEntry {
@@ -130,6 +162,8 @@ export type TtsPricingEntry = { perCharacterUsd: number; perMinuteUsd?: number }
 export type TranscriptionPricingEntry = { perSecondUsd: number };
 
 export const TTS_PRICING: Record<string, TtsPricingEntry> = {
+  // Retired from active routing in Sprint 6 Task 9 (OpenAI shutdown 2027-01-06);
+  // retained for historical usage decoding and test backward compatibility.
   'tts-1-hd': { perCharacterUsd: 30 / 1_000_000 },
   // OpenAI lists gpt-4o-mini-tts at ~$0.015/minute of audio; expressed per character at the
   // estimate's pace (155 words/min x 6 chars/word) so the same arithmetic applies. About half

@@ -1,7 +1,18 @@
 import fs from 'fs';
+import crypto from 'node:crypto';
 import { NonTransientStageError } from '../run-pipeline/retry-with-backoff';
 import { AUDIO_BED_MANIFEST } from './manifest';
 import type { AudioBedTrack, MoodTag } from './types';
+
+function deterministicIndex(seed: string, length: number): number {
+  if (length <= 1) return 0;
+  return crypto.createHash('sha256').update(seed).digest().readUInt32BE(0) % length;
+}
+
+export type PickTrackOptions = {
+  seed?: string;
+  excludeLabels?: string[];
+};
 
 // F2 — Licensing / Content-ID risk check, deliberately lightweight per the
 // design doc's own framing: this is a manifest-integrity check (does the
@@ -16,11 +27,7 @@ import type { AudioBedTrack, MoodTag } from './types';
 // client.test.ts against both the real AUDIO_BED_MANIFEST and a synthetic
 // fixture manifest missing a license, without needing to actually ship a
 // broken real entry to prove the gate works.
-export function pickTrackByMood(manifest: AudioBedTrack[], moodTag: MoodTag): AudioBedTrack {
-  const track = manifest.find((t) => t.moodTag === moodTag);
-  if (!track) {
-    throw new NonTransientStageError(`No audio-bed track found for mood '${moodTag}' in the manifest`);
-  }
+function validateTrack(track: AudioBedTrack, moodTag: MoodTag): AudioBedTrack {
   if (!track.license) {
     throw new NonTransientStageError(
       `Audio-bed track for mood '${moodTag}' (${track.filePath}) is missing license metadata — refusing to use it. Add a real license value to audio-bed/manifest.ts before this track can be picked.`,
@@ -33,6 +40,22 @@ export function pickTrackByMood(manifest: AudioBedTrack[], moodTag: MoodTag): Au
     throw new NonTransientStageError(`Audio-bed file for mood '${moodTag}' is missing on disk: ${track.filePath}`);
   }
   return track;
+}
+
+export function pickTrackByMood(
+  manifest: AudioBedTrack[],
+  moodTag: MoodTag,
+  options?: PickTrackOptions,
+): AudioBedTrack {
+  const candidates = manifest.filter((t) => t.moodTag === moodTag);
+  if (candidates.length === 0) {
+    throw new NonTransientStageError(`No audio-bed track found for mood '${moodTag}' in the manifest`);
+  }
+  const excluded = options?.excludeLabels?.length ? new Set(options.excludeLabels) : null;
+  const filtered = excluded ? candidates.filter((t) => !excluded.has(t.label)) : candidates;
+  const pool = filtered.length > 0 ? filtered : candidates;
+  const index = options?.seed ? deterministicIndex(`${moodTag}:${options.seed}`, pool.length) : 0;
+  return validateTrack(pool[index], moodTag);
 }
 
 // Sprint 4 Task 9 (R6.4): a long-form video is published publicly and may earn money, so a track's
@@ -58,24 +81,30 @@ export function assertMonetisableLicense(track: AudioBedTrack): void {
   }
 }
 
-// Sprint 4 Task 9 (R6.4): every track of the mood, in manifest order (the fixed chain order for
-// long-form beds). Each one passes the same checks pickTrackByMood applies, plus the monetisation one.
-export function pickTracksByMood(manifest: AudioBedTrack[], moodTag: MoodTag): AudioBedTrack[] {
+// Sprint 4 Task 9 (R6.4): every track of the mood, rotated deterministically when `seed` is given.
+// Each one passes the same checks pickTrackByMood applies, plus the monetisation one.
+export function pickTracksByMood(
+  manifest: AudioBedTrack[],
+  moodTag: MoodTag,
+  options?: { seed?: string },
+): AudioBedTrack[] {
   const tracks = manifest.filter((t) => t.moodTag === moodTag);
   if (tracks.length === 0) {
     throw new NonTransientStageError(`No audio-bed track found for mood '${moodTag}' in the manifest`);
   }
   for (const t of tracks) {
-    pickTrackByMood([t], moodTag);
+    validateTrack(t, moodTag);
     assertMonetisableLicense(t);
   }
-  return tracks;
+  if (!options?.seed || tracks.length <= 1) return tracks;
+  const start = deterministicIndex(`${moodTag}:${options.seed}`, tracks.length);
+  return [...tracks.slice(start), ...tracks.slice(0, start)];
 }
 
-export function pickAudioBedTracks(moodTag: MoodTag): AudioBedTrack[] {
-  return pickTracksByMood(AUDIO_BED_MANIFEST, moodTag);
+export function pickAudioBedTracks(moodTag: MoodTag, options?: { seed?: string }): AudioBedTrack[] {
+  return pickTracksByMood(AUDIO_BED_MANIFEST, moodTag, options);
 }
 
-export function pickAudioBedTrack(moodTag: MoodTag): AudioBedTrack {
-  return pickTrackByMood(AUDIO_BED_MANIFEST, moodTag);
+export function pickAudioBedTrack(moodTag: MoodTag, options?: PickTrackOptions): AudioBedTrack {
+  return pickTrackByMood(AUDIO_BED_MANIFEST, moodTag, options);
 }

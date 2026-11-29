@@ -1100,6 +1100,7 @@ export async function runVideoGenerationStage(
             chapters: sanctionedChapters as ScriptChapter[],
             plan,
             voice: resolvedVoice,
+            presetKey: config.direction?.presetKey,
             sceneStyle,
             spend,
             guard: runLimitGuard,
@@ -1133,7 +1134,7 @@ export async function runVideoGenerationStage(
             // Narration and stills are booked one call at a time, as they are paid for.
             onNarrationPaid: async (paid) => {
               await bookPaidCall({
-                model: paid.transcriptionCostUsd > 0 ? 'whisper-1' : resolveMediaPurpose('tts', resolvedVoice).model,
+                model: paid.transcriptionCostUsd > 0 ? resolveMediaPurpose('transcription').model : resolveMediaPurpose('tts', resolvedVoice).model,
                 costUsd: paid.ttsCostUsd + paid.transcriptionCostUsd,
                 characterCount: paid.ttsCharacters || undefined,
                 audioDurationSeconds: paid.transcriptionSeconds || undefined,
@@ -1152,6 +1153,7 @@ export async function runVideoGenerationStage(
             brandAssets: channel.brandAssets,
             plan,
             voice: resolvedVoice,
+            presetKey: config.direction?.presetKey,
             sceneStyle,
             excludeStockSourceIds: await listStockSourceIdsUsedByRun(runId),
             spend,

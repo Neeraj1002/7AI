@@ -7,7 +7,15 @@ vi.hoisted(() => {
   process.env.MEDIA_STUB = '1';
 });
 
-import { narrateChapters, CHAPTER_GAP_SECONDS, CHUNK_GAP_SECONDS, splitIntoChunks } from './long-narration';
+import {
+  narrateChapters,
+  CHAPTER_GAP_SECONDS,
+  CLUE_REVEAL_GAP_SECONDS,
+  CHUNK_GAP_SECONDS,
+  chapterGapSecondsFor,
+  chunkKey,
+  splitIntoChunks,
+} from './long-narration';
 
 // Real ffmpeg, stubbed TTS/Whisper (MEDIA_STUB): checks the chunking, the gaps, the timings and the
 // per-chunk cache without spending anything.
@@ -78,5 +86,27 @@ describe('narrateChapters (Sprint 4 Task 9, R3)', () => {
     expect(resumed.cachedChunks).toBe(3);
     expect(paid).toHaveBeenCalledTimes(2); // TTS and transcription for the missing chunk.
     expect(paid.mock.calls.every(([p]) => p.chapterIndex === 0 && p.chunkIndex === 0)).toBe(true);
+  }, 120_000);
+
+  it('invalidates chunkKey when effectiveDirection changes', () => {
+    const k1 = chunkKey('coral', 'gpt-4o-mini-tts', null, 'Hello world.');
+    const k2 = chunkKey('coral', 'gpt-4o-mini-tts', 'Measured documentary cadence.', 'Hello world.');
+    expect(k1).not.toBe(k2);
+  });
+
+  it('uses clue/reveal pauses when chapterSceneRoles indicate a clue or reveal transition', async () => {
+    expect(chapterGapSecondsFor({ chapterIndex: 0 })).toBe(0);
+    expect(chapterGapSecondsFor({ chapterIndex: 1 })).toBe(CHAPTER_GAP_SECONDS);
+    expect(chapterGapSecondsFor({ chapterIndex: 1, presetKey: 'puzzle-reveal' })).toBe(0.65);
+    expect(chapterGapSecondsFor({ chapterIndex: 1, prevChapterHasClue: true })).toBe(CLUE_REVEAL_GAP_SECONDS);
+    expect(chapterGapSecondsFor({ chapterIndex: 1, nextChapterIsReveal: true })).toBe(CLUE_REVEAL_GAP_SECONDS);
+
+    const n = await narrateChapters({
+      chapters: chapters.slice(0, 2),
+      chapterSceneRoles: [{ hasClue: true }, { opensReveal: true }],
+      workDir: path.join(dir, 'work-clue'),
+      outputPath: path.join(dir, 'clue.mp3'),
+    });
+    expect(n.chapterTimings[1].startSec - n.chapterTimings[0].endSec).toBeCloseTo(CLUE_REVEAL_GAP_SECONDS, 2);
   }, 120_000);
 });

@@ -1,5 +1,15 @@
 import { describe, it, expect } from 'vitest';
-import { buildAudioFilterGraph, computeBedGainDb, parseLoudnormJson } from './audio-mix';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { env } from '../../config/env';
+import { buildAudioFilterGraph, buildBedSilenceFilter, computeBedGainDb, measureIntegratedLufs, parseLoudnormJson } from './audio-mix';
+import { parseEbur128Summary } from '../video-intelligence/quality-metrics';
+import { audioTimelineProblem, probeAudioTimeline } from './audio-guards';
+
+const execFileAsync = promisify(execFile);
 
 describe('buildAudioFilterGraph (Sprint 4 Task 8, R1)', () => {
   it('always masters: a voice-only render still gets loudnorm to -14 LUFS / -1.5 dBTP and 48 kHz stereo', () => {
@@ -63,4 +73,56 @@ describe('computeBedGainDb', () => {
     expect(computeBedGainDb(null, -30)).toBe(0);
     expect(computeBedGainDb(-25, null)).toBe(0);
   });
+});
+
+describe('buildAudioFilterGraph with silenceWindows (Sprint 6 Task 9, R2)', () => {
+  it('produces the exact same filter graph when silenceWindows is empty or undefined', () => {
+    const base = buildAudioFilterGraph({ voiceInputIndex: 1, bedInputIndex: 2, bedGainDb: -6.0 });
+    expect(buildAudioFilterGraph({ voiceInputIndex: 1, bedInputIndex: 2, bedGainDb: -6.0, silenceWindows: [] })).toBe(base);
+    expect(buildBedSilenceFilter([])).toBeUndefined();
+  });
+
+  it('inserts smooth volume attenuation before sidechaincompress when silenceWindows are provided and passes real FFmpeg loudnorm', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'audio-mix-silence-'));
+    try {
+      const voicePath = path.join(dir, 'voice.wav');
+      const bedPath = path.join(dir, 'bed.wav');
+      const outPath = path.join(dir, 'mixed.m4a');
+
+      await execFileAsync(env.FFMPEG_PATH, ['-y', '-f', 'lavfi', '-i', 'sine=frequency=330:duration=4', '-ar', '24000', voicePath]);
+      await execFileAsync(env.FFMPEG_PATH, ['-y', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=5', '-ar', '48000', '-ac', '2', bedPath]);
+
+      const graph = buildAudioFilterGraph({
+        voiceInputIndex: 0,
+        bedInputIndex: 1,
+        bedGainDb: -15,
+        voiceDurationSeconds: 4,
+        silenceWindows: [{ startSec: 1.5, endSec: 2.8, fadeSec: 0.3 }],
+      });
+      expect(graph).toContain("volume='1-0.937*");
+      expect(graph.indexOf('volume=')).toBeLessThan(graph.indexOf('sidechaincompress'));
+
+      await execFileAsync(env.FFMPEG_PATH, [
+        '-y', '-i', voicePath, '-i', bedPath,
+        '-filter_complex', graph,
+        '-map', '[outa]', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
+        outPath,
+      ]);
+
+      const lufs = await measureIntegratedLufs(outPath);
+      expect(lufs).not.toBeNull();
+      expect(lufs!).toBeGreaterThanOrEqual(-15.5);
+      expect(lufs!).toBeLessThanOrEqual(-12.5);
+
+      const { stderr: ebuStderr } = await execFileAsync(env.FFMPEG_PATH, [
+        '-hide_banner', '-nostats', '-i', outPath, '-af', 'ebur128=peak=true', '-f', 'null', '-',
+      ]);
+      const ebu = parseEbur128Summary(ebuStderr);
+      expect(ebu.truePeakDb).not.toBeNull();
+      expect(ebu.truePeakDb!).toBeLessThanOrEqual(-1.0);
+      expect(audioTimelineProblem(await probeAudioTimeline(outPath))).toBeNull();
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
