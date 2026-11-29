@@ -8,7 +8,7 @@ import { synthesizeSpeech, transcribe, resolveMediaPurpose, resolveNarrationDire
 import { buildStockShotList } from './stock-shotlist';
 import { generateStills } from '../../ai-visuals';
 import { buildStyledScenePrompts, type SceneStyle } from './scene-prompts';
-import { bindSceneAssets, UnresolvedCriticalSceneError } from './scene-mapping';
+import { bindSceneAssets, createShortSceneMapping, UnresolvedCriticalSceneError, type BoundSceneAsset } from './scene-mapping';
 import { composeTextOverlay, verifyComposedOverlay } from './text-overlay';
 import { createStillDispatchHooks, type StillReservationContext } from '../../run-pipeline/spend-reservations';
 import { pickAudioBedTrack } from '../../audio-bed';
@@ -524,6 +524,10 @@ export async function generateVideo(params: {
   let stockVideoPathArtifact: string | undefined;
   let stillImagePaths: string[] | undefined;
   let stillsVideoPathArtifact: string | undefined;
+  let shortWindows: Array<{ startMs: number; endMs: number }>;
+  let shortAssets: BoundSceneAsset[] | undefined;
+  let shortStyledPrompts: string[] | undefined;
+  const shortOverlayBoxes: Array<{ sceneId: string; box: { x: number; y: number; width: number; height: number } }> = [];
 
   if (params.plan.visualSource === 'ai-stills') {
     // R7: frame zero is the brief's one thing to look at, when the script names it; every other still is the planner's.
@@ -543,12 +547,14 @@ export async function generateVideo(params: {
           sceneKeys: scenePrompts.map((_, i) => params.plan.sceneRequirements?.[i]?.sceneId ?? `short:${i}`),
         })
       : undefined;
+    const styledShortPrompts = buildStyledScenePrompts(scenePrompts, params.sceneStyle ?? {}, params.plan.sceneRequirements);
+    shortStyledPrompts = styledShortPrompts;
     let stills: Awaited<ReturnType<typeof generateStills>>;
     try {
       // Sprint 4 Task 3 (R9/R11): style, negative and safety text ride on each scene prompt.
       // Sprint 6 Task 7: pass resolved scene requirements so textMode ('none' | 'generated' | 'overlay') is respected.
       stills = await generateStills({
-        scenePrompts: buildStyledScenePrompts(scenePrompts, params.sceneStyle ?? {}, params.plan.sceneRequirements),
+        scenePrompts: styledShortPrompts,
         idempotencyKeys: stillHooks?.idempotencyKeys,
         onBeforeStillDispatch: stillHooks?.onBeforeStillDispatch,
         onStillGenerated: stillHooks ? (info) => stillHooks.settleStill(info) : undefined,
@@ -604,6 +610,9 @@ export async function generateVideo(params: {
             reason: verified.reason ?? 'overlay verification failed',
           });
         }
+        for (const p of composed.placements) {
+          shortOverlayBoxes.push({ sceneId: req.sceneId, box: p.box });
+        }
         rawPaths[k] = composed.outputPath;
       }
     }
@@ -615,6 +624,7 @@ export async function generateVideo(params: {
       sceneIds: scenePrompts.map((_, i) => params.plan.sceneRequirements?.[i]?.sceneId ?? `short:${i}`),
     });
     const resolvedStillPaths = boundShortAssets.map((a) => a.imagePath);
+    shortAssets = boundShortAssets;
 
     // Sprint 4 Task 8 (R6) — with the faster default pacing there can be more
     // stills than caption cues (e.g. sentence-grouped on a short script).
@@ -625,6 +635,7 @@ export async function generateVideo(params: {
       stillCount: resolvedStillPaths.length,
       totalDurationMs: asr.audioDurationSeconds * 1000,
     });
+    shortWindows = windows;
     const stillsVideoPath = path.join(outputDir, `${params.attemptNumber}-stills.mp4`);
     // Sprint 4 Task 8 (R6) — the still count fed into buildKenBurnsVideo now
     // scales with script length; log wall time and intermediate size so a
@@ -660,6 +671,7 @@ export async function generateVideo(params: {
       stillCount: queries.length,
       totalDurationMs: asr.audioDurationSeconds * 1000,
     });
+    shortWindows = windows;
     const stockVideoPath = path.join(outputDir, `${params.attemptNumber}-stock.mp4`);
     const shots = await buildStockShotList({
       queries,
@@ -814,6 +826,31 @@ export async function generateVideo(params: {
   const audioProblem = audioTimelineProblem(await probeAudioTimeline(videoPath));
   if (audioProblem) throw new NonTransientStageError(audioProblem);
 
+  const shortSceneMapping = {
+    ...createShortSceneMapping({
+      plan: params.plan,
+      windows: shortWindows,
+      assets: shortAssets,
+      styledPrompts: shortStyledPrompts,
+      fps: VIDEO_FPS,
+      cutIdentity: {
+        attemptNumber: params.attemptNumber,
+        videoPath,
+        frameCount: Math.max(1, Math.round(durationSeconds * VIDEO_FPS)),
+        durationSec: durationSeconds,
+        visualSource: params.plan.visualSource,
+        videoKind: 'short',
+      },
+    }),
+    ...(captionsEnabled && captionSegments.length > 0 && {
+      captionCues: captionSegments.map((c) => ({ startMs: c.startMs, endMs: c.endMs, text: c.text })),
+    }),
+    ...(shortOverlayBoxes.length > 0 && { overlayBoxes: shortOverlayBoxes }),
+    audioDurationSeconds: durationSeconds,
+  };
+  const sceneMappingPath = path.join(outputDir, `${params.attemptNumber}.scene-mapping.json`);
+  await fs.writeFile(sceneMappingPath, JSON.stringify(shortSceneMapping, null, 2), 'utf-8');
+
   const ttsEntry = resolveMediaPurpose('tts', params.voice);
   const transcriptionEntry = resolveMediaPurpose('transcription');
   const visualCostUsd = stockFootageMeta ? Number(stockFootageMeta.costUsd) : Number(aiVisualsMeta?.costUsd ?? '0');
@@ -874,6 +911,7 @@ export async function generateVideo(params: {
       transcriptJsonPath,
       ...(hasAss && { captionsPath: path.join(outputDir, assFilename) }),
       planJsonPath,
+      sceneMappingPath,
       ...(stockVideoPathArtifact && { stockVideoPath: stockVideoPathArtifact }),
       ...(stillImagePaths && { stillImagePaths }),
       ...(stillsVideoPathArtifact && { stillsVideoPath: stillsVideoPathArtifact }),

@@ -32,6 +32,7 @@ import { buildStepHistory, POST_HOC_TAGS, runChip, settingTiles, tagLabel, type 
 import { color, font, radius, space, type } from '../../../lib/theme';
 import { VideoChip } from '../../../components/VideoChip';
 import { LongPreview } from '../../../components/LongPreview';
+import { Gate2VideoReviewCard, type Gate2VideoReviewData } from '../../../components/Gate2VideoReviewCard';
 import { SubtitlesCard } from '../../../components/SubtitlesCard';
 import { Gate2Packages } from '../../../components/Gate2Packages';
 import { EditTitleScreen } from '../../../components/EditTitleScreen';
@@ -70,6 +71,10 @@ type ReviewLogRow = RunDetail['reviewLogs'][number];
 type Gate2Input = inferRouterInputs<AppRouter>['runs']['gate2'];
 
 const CANCEL_TIMEOUT_MS = 60_000;
+
+function seekShortPlayer(p: ReturnType<typeof useVideoPlayer>, sec: number) {
+  p.currentTime = sec;
+}
 
 // Task 6/E2 — what was actually sent, phrased for the "Decision sent" card.
 // Derived from the mutation's own arguments at submit time (not from the
@@ -218,6 +223,7 @@ export default function RunDetailScreen() {
   const trpcClient = useTRPCClient();
   const [editingPackage, setEditingPackage] = useState<Gate2Package | null>(null);
   const [askYoutube, setAskYoutube] = useState<{ privacy?: Privacy } | null>(null);
+  const [seekTo, setSeekTo] = useState<{ sec: number; seq: number } | null>(null);
   const checkTitle = useCallback(
     (title: string) => trpcClient.runs.checkPackageTitle.query({ runId: id!, packageId: editingPackage?.id ?? '', title }),
     [trpcClient, id, editingPackage],
@@ -834,25 +840,37 @@ export default function RunDetailScreen() {
         />
       ) : null}
 
-      {isGate2 ? (
-        <Card>
-          <View style={styles.reviewHeader}>
-            <Text style={styles.cardTitle}>Video review</Text>
-            {videoPassed !== undefined ? <StatusChip kind={videoPassed ? 'ok' : 'failed'} label={videoPassed ? 'Passed' : 'Failed'} /> : null}
-          </View>
-          {videoRationale ? (
-            <ClampedText lines={3} style={styles.meta} text={videoRationale} moreLabel="Read full review" lessLabel="Show less" />
-          ) : null}
-          {regensUsed !== undefined ? (
-            <Text style={styles.meta}>Regenerations used: {regensUsed} of {AUTO_REGEN_CAP}</Text>
-          ) : null}
-          {isLong && chapterWarningOf(data) ? (
-            <View style={styles.chapterWarning}>
-              <Text style={styles.chapterWarningText}>Chapters won&apos;t be added to the description: {chapterWarningOf(data)}.</Text>
-            </View>
-          ) : null}
-          <QualityChecksCard embedded qualityMetrics={data.qualityMetrics} />
-        </Card>
+      {isGate2 ||
+      (data as { videoReview?: Gate2VideoReviewData | null }).videoReview?.autoApproved?.isAutoApproved ||
+      (isNeedsAttention && Boolean((data as { videoReview?: Gate2VideoReviewData | null }).videoReview?.remakeOptions.stockToAiStills.available)) ? (
+        <Gate2VideoReviewCard
+          review={(data as { videoReview?: Gate2VideoReviewData | null }).videoReview}
+          cutKey={`${run.id}:${videoAttempts}`}
+          fallbackPassed={videoPassed}
+          fallbackRationale={videoRationale}
+          regensUsed={regensUsed}
+          autoRegenCap={AUTO_REGEN_CAP}
+          chapterWarning={isLong ? chapterWarningOf(data) : null}
+          canSeekPlayer={isGate2 && (isLong ? Boolean(data.previewUrl) : Boolean(videoSource))}
+          pendingAction={gate2Mutation.isPending}
+          actionError={gate2Mutation.error?.message ?? null}
+          onSeek={(sec) => {
+            setTabChoice('video');
+            if (isLong) {
+              setSeekTo((prev) => ({ sec, seq: (prev?.seq ?? 0) + 1 }));
+            } else {
+              try {
+                seekShortPlayer(player, sec);
+              } catch {
+                // Not seekable yet.
+              }
+            }
+          }}
+          onRereview={isGate2 ? (authorizationKey) => gate2Mutation.mutate({ runId: run.id, action: 'rereview', authorizationKey } as never) : undefined}
+          onFullRemake={isGate2 ? (authorizationKey) => gate2Mutation.mutate({ runId: run.id, action: 'revise', notes: 'Creator requested full remake from Gate 2 review', authorizationKey } as never) : undefined}
+          onSwitchToAiStills={isGate2 || isNeedsAttention ? (authorizationKey) => gate2Mutation.mutate({ runId: run.id, action: 'switch_to_ai_stills', authorizationKey } as never) : undefined}
+          embeddedQuality={<QualityChecksCard embedded qualityMetrics={data.qualityMetrics} />}
+        />
       ) : null}
 
       {isGate2 && gate2Kind !== 'none' ? (
@@ -924,7 +942,7 @@ export default function RunDetailScreen() {
           <ScriptVersionsCard versions={scriptVersions} isLong={isLong} reviewLabel={data.scriptReview?.badge} />
         ) : (
           isLong && (isGate2 || data.previewUrl) ? (
-            <LongPreview previewUrl={data.previewUrl} apiUrl={apiUrl} token={token ?? ''} chapters={approvedChapters ?? chapters} lengthLabel={lengthLabel} />
+            <LongPreview previewUrl={data.previewUrl} apiUrl={apiUrl} token={token ?? ''} chapters={approvedChapters ?? chapters} lengthLabel={lengthLabel} seekTo={seekTo} />
           ) : isGate2 ? (
             <View style={styles.videoRow}>
               {videoSource ? (

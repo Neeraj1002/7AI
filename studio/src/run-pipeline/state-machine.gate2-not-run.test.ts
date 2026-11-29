@@ -52,10 +52,12 @@ describe('Gate 2 on a review that did not run', () => {
     expect(mocks.requestGate2Decision).toHaveBeenCalledWith(expect.objectContaining({ verdict: 'not_run', repaired: true }));
   });
 
-  it('still refuses a repaired video whose review failed, or reviewed another file', async () => {
+  it('opens for a repaired video whose verification failed, and still refuses a review of another file', async () => {
     repaired = true;
     review = { verdict: 'fail', videoPath: '/v/1.mp4' };
-    await expect(runGate2Stage(RUN_ID)).rejects.toThrow(/Repaired video/);
+    await runGate2Stage(RUN_ID);
+    expect(mocks.requestGate2Decision).toHaveBeenCalledWith(expect.objectContaining({ verdict: 'fail', repaired: true }));
+    mocks.requestGate2Decision.mockClear();
     review = { verdict: 'not_run', videoPath: '/v/other.mp4' };
     await expect(runGate2Stage(RUN_ID)).rejects.toThrow(/Repaired video/);
     expect(mocks.requestGate2Decision).not.toHaveBeenCalled();

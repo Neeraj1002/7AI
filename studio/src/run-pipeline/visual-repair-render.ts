@@ -36,6 +36,7 @@ export type ExecuteRepairParams = {
   briefRevision?: string;
   presetKey?: string | null;
   operationKey?: string;
+  deferVerificationSettlement?: boolean;
   spendReservation?: {
     store: SpendReservationStore;
     tenantId: string;
@@ -159,8 +160,29 @@ export async function executeVisualRepair(params: ExecuteRepairParams): Promise<
       defectCategory: prepared.receipt.defect.kind,
       repairReason: prepared.receipt.defect.reason,
       operationKey,
+      operationKind: 'targeted_repair',
+      originalCutSha256: prepared.receipt.originalVideoSha256 ?? baseline.videoSha256,
       resolvedTextMode,
       outcome: 'pending',
+      estimatedUsd: sr?.repairUpperBoundUsd ?? null,
+      reservedUsd: sr?.repairUpperBoundUsd ?? null,
+      actualCostUsd: null,
+    });
+    await recordStore?.recordDispatch({
+      pipelineRunId: prepared.receipt.runId,
+      briefRevision: params.briefRevision ?? prepared.receipt.baseline.factualFingerprint,
+      presetKey: params.presetKey ?? null,
+      sceneId: prepared.receipt.sceneId,
+      defectCategory: prepared.receipt.defect.kind,
+      repairReason: `Verification for ${prepared.receipt.defect.reason}`,
+      operationKey: verifyOperationKey,
+      operationKind: 'repair_verification',
+      originalCutSha256: prepared.receipt.originalVideoSha256 ?? baseline.videoSha256,
+      parentOperationKey: operationKey,
+      resolvedTextMode,
+      outcome: 'pending',
+      estimatedUsd: sr?.verificationUpperBoundUsd ?? null,
+      reservedUsd: sr?.verificationUpperBoundUsd ?? null,
       actualCostUsd: null,
     });
     let made: Replacement;
@@ -189,8 +211,10 @@ export async function executeVisualRepair(params: ExecuteRepairParams): Promise<
         provider: made.provider,
         model: made.model,
       });
-      // Release verification reservation if no separate verification call is run in this stage.
-      await sr.store.release(verifyOperationKey, 'Verification handled in subsequent review stage');
+      if (!params.deferVerificationSettlement) {
+        // Release verification reservation if no separate verification call is run in this stage.
+        await sr.store.release(verifyOperationKey, 'Verification handled in subsequent review stage');
+      }
     }
     await recordStore?.settleOutcome({
       pipelineRunId: prepared.receipt.runId,

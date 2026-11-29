@@ -20,6 +20,9 @@ export const VisualDefectSchema = z.object({
   timestampSeconds: z.number().finite().nonnegative().optional(),
   kind: z.enum(['visual_mismatch', 'continuity', 'composition', 'artifact']),
   reason: z.string().min(1).max(500),
+  expectedDetail: z.string().max(300).optional(),
+  observedDetail: z.string().max(300).optional(),
+  uncertain: z.boolean().optional(),
   requiredVisualConstraints: z.array(z.string().min(1).max(300)).max(4).default([]),
 }).strict();
 export type VisualDefect = z.infer<typeof VisualDefectSchema>;
@@ -41,6 +44,9 @@ export type SceneMapping = z.infer<typeof SceneMappingSchema>;
 export const RepairReceiptSchema = z.object({
   version: z.literal(1), runId: z.string().min(1), baselineAttempt: z.number().int().positive(),
   repairAttempt: z.number().int().positive(), sceneId: z.string().min(1), chapterIndex: z.number().int().nonnegative(),
+  defectId: z.string().max(128).optional(),
+  originalVideoSha256: hex.optional(),
+  repairUsed: z.boolean().optional(),
   defect: VisualDefectSchema,
   baseline: z.object({ factualFingerprint: hex, planSha256: hex, mappingSha256: hex,
     voice: z.string(), renderSha256: hex, timingSha256: hex, videoSha256: hex,
@@ -212,9 +218,19 @@ export async function prepareVisualRepair(input: RepairBaselineInput): Promise<P
   const audioSha256 = sha256Bytes(await bytes(audioPath));
   const subtitlesSha256 = sha256Bytes(await bytes(subtitlesPath));
   const transcriptSha256 = sha256Bytes(await bytes(transcriptPath));
+  const defectId = sha256Bytes(JSON.stringify({
+    originalVideoSha256: videoSha256,
+    sceneId: scene.sceneId,
+    kind: defect.kind,
+    timestampSeconds: defect.timestampSeconds ?? null,
+  }));
   const receipt: RepairReceipt = {
     version: 1, runId: input.runId, baselineAttempt: input.baselineAttempt,
-    repairAttempt: input.repairAttempt, sceneId: scene.sceneId, chapterIndex: scene.chapterIndex, defect,
+    repairAttempt: input.repairAttempt, sceneId: scene.sceneId, chapterIndex: scene.chapterIndex,
+    defectId,
+    originalVideoSha256: videoSha256,
+    repairUsed: true,
+    defect,
     baseline: { factualFingerprint: current.fingerprint, planSha256: sha256Bytes(JSON.stringify(plan)),
       mappingSha256: sha256Bytes(await bytes(mappingPath)), voice,
       renderSha256: sha256Bytes(JSON.stringify(profile)), videoSha256,
@@ -226,6 +242,13 @@ export async function prepareVisualRepair(input: RepairBaselineInput): Promise<P
   };
   return { receipt, mapping, outputDir, audioPath, subtitlesPath, transcriptPath, unchangedChapters,
     receiptPath: path.join(outputDir, 'work', `repair-${input.repairAttempt}.json`) };
+}
+
+export function hasUsedLocalRepair(stageOutputs: Array<{ visualRepairReceipt?: unknown } | null | undefined>): boolean {
+  return stageOutputs.some((out) => {
+    const parsed = RepairReceiptSchema.safeParse(out?.visualRepairReceipt);
+    return parsed.success && (parsed.data.repairUsed === true || parsed.data.status === 'rendered' || parsed.data.status === 'replacement-ready');
+  });
 }
 
 export async function saveRepairReceipt(file: string, receipt: RepairReceipt): Promise<void> {

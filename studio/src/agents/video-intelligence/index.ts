@@ -17,7 +17,19 @@ import {
 import { classifyHardFailure, hardFailureReason, measureQualityMetrics, type HardFailureCode } from "./quality-metrics";
 import { VisualDefectSchema, type VisualDefect } from '../../run-pipeline/visual-repair';
 import { buildFrameReviewSystemPrompt as buildSystemPrompt } from '../../prompts/system-prompts';
+import type { Box } from '../video-generation/text-overlay';
+import {
+  deduplicateExtractedFrames,
+  runTechnicalEvidenceChecks,
+  selectEvidenceFrames,
+  type ClueExposureResult,
+  type EvidenceSceneMapping,
+  type TechnicalFinding,
+  type UncertainCheck,
+  type UninspectedMoment,
+} from './evidence';
 export { SAFETY_CHECK_INSTRUCTION, buildFrameReviewSystemPrompt as buildSystemPrompt } from '../../prompts/system-prompts';
+export * from './evidence';
 
 // Video Intelligence agent, own-draft mode — AGENT_FLEET_DESIGN.md Section
 // 4.2. Deterministic checks (ffprobe/FFmpeg, zero LLM cost) run first and
@@ -189,7 +201,7 @@ export async function runDeterministicChecks(
 export const MAX_REVIEW_FRAMES = 12;
 export function locatedVisualDefects(defects: VisualDefect[] | undefined, sampleTimestamps: number[],
   sceneMap?: Array<{ sceneId: string; startSec: number; endSec: number }>): VisualDefect[] {
-  return defects?.filter(defect => defect.sceneId && defect.timestampSeconds !== undefined &&
+  return defects?.filter(defect => !defect.uncertain && defect.sceneId && defect.timestampSeconds !== undefined &&
     sampleTimestamps.some(t => Math.abs(t - defect.timestampSeconds!) <= 0.25) &&
     sceneMap?.some(scene => scene.sceneId === defect.sceneId &&
       scene.startSec <= defect.timestampSeconds! && defect.timestampSeconds! < scene.endSec)) ?? [];
@@ -216,9 +228,9 @@ async function extractSampleFramesBase64(
   videoPath: string,
   durationSeconds: number,
   timestamps?: number[],
-): Promise<string[]> {
-  const frames: string[] = [];
+): Promise<{ framesBase64: string[]; uniqueTimestamps: number[] }> {
   const points = timestamps ?? FRAME_REVIEW_SAMPLE_FRACTIONS.map((f) => durationSeconds * f);
+  const extracted: Array<{ dataBase64: string; timestampSec: number; frameIndex: number; reason: string }> = [];
   for (const [index, point] of points.entries()) {
     const timestamp = Math.max(0, point);
     const framePath = `${videoPath}.frame${index}.jpg`;
@@ -235,15 +247,32 @@ async function extractSampleFramesBase64(
       framePath,
     ]);
     const buffer = await fs.readFile(framePath);
-    frames.push(buffer.toString("base64"));
+    extracted.push({
+      dataBase64: buffer.toString("base64"),
+      timestampSec: timestamp,
+      frameIndex: Math.round(timestamp * 30),
+      reason: `sample_${index}`,
+    });
   }
-  return frames;
+  const { uniqueFrames } = deduplicateExtractedFrames(extracted);
+  return {
+    framesBase64: uniqueFrames.map((f) => f.dataBase64),
+    uniqueTimestamps: uniqueFrames.map((f) => f.timestampSec),
+  };
 }
+
+export const OptionalSuggestionSchema = z.object({
+  sceneId: z.string().max(80).optional(),
+  timestampSeconds: z.number().finite().nonnegative().optional(),
+  message: z.string().min(1).max(300),
+});
+export type OptionalSuggestion = z.infer<typeof OptionalSuggestionSchema>;
 
 export const MultimodalVerdictSchema = z.object({
   verdict: z.enum(["pass", "fail"]),
   notes: z.string().min(1),
-  visualDefects: z.array(VisualDefectSchema).max(1).optional(),
+  visualDefects: z.array(VisualDefectSchema).max(2).optional(),
+  optionalSuggestions: z.array(OptionalSuggestionSchema).max(5).optional(),
 });
 
 // Sprint 2 Task 2 (E3) — the rubric was written and tuned entirely against
@@ -259,8 +288,11 @@ export const MultimodalVerdictSchema = z.object({
 export const REVIEW_VERDICTS = ["pass", "fail", "not_run"] as const;
 export type ReviewVerdict = (typeof REVIEW_VERDICTS)[number];
 
+export type ReviewClassification = 'clean' | 'optional_only' | 'material_defect' | 'review_unavailable';
+
 export type VideoIntelligenceOutcome = {
   verdict: ReviewVerdict;
+  classification: ReviewClassification;
   rationale: string;
   multimodalRan: boolean;
   llm?: LLMResponse;
@@ -272,6 +304,14 @@ export type VideoIntelligenceOutcome = {
   // deterministic fail); undefined only when the failure came before it.
   qualityMetrics?: QualityMetrics;
   visualDefects?: VisualDefect[];
+  multipleDefects?: boolean;
+  optionalSuggestions?: OptionalSuggestion[];
+  technicalFindings?: TechnicalFinding[];
+  uninspectedMoments?: UninspectedMoment[];
+  uncertainChecks?: UncertainCheck[];
+  clueExposureResults?: ClueExposureResult[];
+  limits?: string[];
+  sampledTimestamps?: number[];
   // Sprint 5 Task 8 (R3/R5): why a deterministic check failed, as a stable code. Absent when the
   // verdict came from the multimodal pass.
   reasonCode?: HardFailureCode;
@@ -306,6 +346,11 @@ export async function reviewVideo(params: {
   chapterTimings?: ChapterTiming[];
   narrationSeconds?: number;
   sceneMap?: Array<{ sceneId: string; startSec: number; endSec: number }>;
+  sceneMapping?: EvidenceSceneMapping;
+  captionCues?: Array<{ startMs: number; endMs: number; text: string }>;
+  overlayBoxes?: Array<{ sceneId: string; box: Box }>;
+  audioDurationSeconds?: number;
+  silenceWindows?: Array<{ startSec: number; endSec: number }>;
   // Sprint 5 Task 8 (R6): pictures the pre-render check still flagged after their one regeneration. The
   // sampled frames cannot see them all, so the reviewer is told.
   flaggedStills?: Array<{ sceneId: string; issues: Array<{ kind: string; detail: string }> }>;
@@ -324,6 +369,7 @@ export async function reviewVideo(params: {
   if (!deterministic.passed) {
     return {
       verdict: "fail",
+      classification: "material_defect",
       rationale: deterministic.reason,
       reasonCode: classifyHardFailure(deterministic.reason),
       multimodalRan: false,
@@ -331,22 +377,55 @@ export async function reviewVideo(params: {
     };
   }
 
-  const chapterTimestamps =
-    params.videoKind === "long" &&
-    params.chapterTimings &&
-    params.chapterTimings.length > 0
-      ? chapterSampleTimestamps(
-          params.chapterTimings,
-          deterministic.meta.durationSeconds,
-        )
-      : undefined;
-  const framesBase64 = await extractSampleFramesBase64(
+  const selection = selectEvidenceFrames({
+    durationSeconds: deterministic.meta.durationSeconds,
+    fps: params.sceneMapping?.fps ?? 30,
+    maxFrames: MAX_REVIEW_FRAMES,
+    sceneMapping: params.sceneMapping,
+    chapterTimings: params.videoKind === "long" ? params.chapterTimings : undefined,
+  });
+
+  const technical = runTechnicalEvidenceChecks({
+    sceneMapping: params.sceneMapping,
+    format: params.videoKind === "long" ? "long" : "short",
+    captionsEnabled: params.captionsEnabled ?? true,
+    captionCues: params.captionCues,
+    overlayBoxes: params.overlayBoxes,
+    videoWidth: deterministic.meta.width,
+    videoHeight: deterministic.meta.height,
+    audioDurationSeconds: params.audioDurationSeconds ?? params.narrationSeconds ?? deterministic.meta.durationSeconds,
+    silenceWindows: params.silenceWindows,
+    uninspectedMoments: selection.uninspectedMoments,
+  });
+
+  if (!technical.passed) {
+    return {
+      verdict: "fail",
+      classification: "material_defect",
+      rationale: technical.failures.map((f) => f.message).join("; "),
+      multimodalRan: false,
+      qualityMetrics: deterministic.metrics,
+      technicalFindings: technical.failures,
+      clueExposureResults: technical.clueExposureResults,
+      ...(technical.uncertainChecks.length > 0 && { uncertainChecks: technical.uncertainChecks }),
+      ...(selection.uninspectedMoments.length > 0 && { uninspectedMoments: selection.uninspectedMoments }),
+      ...(selection.limits.length > 0 && { limits: selection.limits }),
+    };
+  }
+
+  const plannedTimestamps = selection.samples.map((s) => s.timestampSec);
+  const { framesBase64, uniqueTimestamps } = await extractSampleFramesBase64(
     params.videoPath,
     deterministic.meta.durationSeconds,
-    chapterTimestamps,
+    plannedTimestamps,
   );
-  const sampleTimestamps = chapterTimestamps ?? FRAME_REVIEW_SAMPLE_FRACTIONS.map(f => deterministic.meta.durationSeconds * f);
-  const sampledSceneMap = params.sceneMap?.filter(s => sampleTimestamps.some(t => s.startSec <= t && t < s.endSec));
+  const sampleTimestamps = uniqueTimestamps;
+  const effectiveSceneMap =
+    params.sceneMap ??
+    params.sceneMapping?.scenes.map((s) => ({ sceneId: s.sceneId, startSec: s.startSec, endSec: s.endSec }));
+  const sampledSceneMap = effectiveSceneMap?.filter((s) =>
+    sampleTimestamps.some((t) => s.startSec <= t && t < s.endSec),
+  );
 
   // B3 fix (KNOWN_ISSUES_AND_BLOCKERS.md §2): only this one call is wrapped,
   // not the whole function — runDeterministicChecks above returns a result
@@ -385,7 +464,12 @@ Sampled frame timestamps: ${JSON.stringify(sampleTimestamps)}` : ''}`,
       ],
     }),
   );
-  return outcomeFromJson(json, deterministic.metrics, sampleTimestamps, sampledSceneMap);
+  return outcomeFromJson(json, deterministic.metrics, sampleTimestamps, sampledSceneMap, {
+    uninspectedMoments: selection.uninspectedMoments,
+    uncertainChecks: technical.uncertainChecks,
+    limits: selection.limits,
+    clueExposureResults: technical.clueExposureResults,
+  });
 }
 
 // The model's reply (or its absence) as an outcome. Pure, so the not_run and re-ask paths are testable without a render.
@@ -394,6 +478,12 @@ export function outcomeFromJson(
   qualityMetrics: QualityMetrics | undefined,
   sampleTimestamps: number[],
   sampledSceneMap?: Array<{ sceneId: string; startSec: number; endSec: number }>,
+  evidenceMeta?: {
+    uninspectedMoments?: UninspectedMoment[];
+    uncertainChecks?: UncertainCheck[];
+    limits?: string[];
+    clueExposureResults?: ClueExposureResult[];
+  },
 ): VideoIntelligenceOutcome {
   const llm = json.calls[json.calls.length - 1];
   // Still unusable after the one re-ask: no throw. The review did not run, and every reader of the verdict
@@ -401,25 +491,55 @@ export function outcomeFromJson(
   if (!json.ok) {
     return {
       verdict: "not_run",
+      classification: "review_unavailable",
       rationale: `Automated review did not run: the reviewer's reply could not be used after one retry (${json.reason}).`,
       multimodalRan: true,
       llm,
       llmCalls: json.calls,
       reviewFailures: json.failures,
       qualityMetrics,
+      sampledTimestamps: sampleTimestamps,
+      ...(evidenceMeta?.uninspectedMoments?.length && { uninspectedMoments: evidenceMeta.uninspectedMoments }),
+      ...(evidenceMeta?.uncertainChecks?.length && { uncertainChecks: evidenceMeta.uncertainChecks }),
+      ...(evidenceMeta?.limits?.length && { limits: evidenceMeta.limits }),
+      ...(evidenceMeta?.clueExposureResults?.length && { clueExposureResults: evidenceMeta.clueExposureResults }),
     };
   }
-  // The provider takes the array bound, but a bound the model overshoots must not cost the review: keep the first.
-  const visualDefects = json.value.visualDefects?.slice(0, 1);
-  const locatedDefects = locatedVisualDefects(visualDefects, sampleTimestamps, sampledSceneMap);
+  const optionalSuggestions = json.value.optionalSuggestions ?? [];
+  const rawDefects = json.value.visualDefects ?? [];
+  const multipleDefects = rawDefects.length > 1;
+  const locatedDefects = locatedVisualDefects(rawDefects.slice(0, 1), sampleTimestamps, sampledSceneMap);
+  const uncertainFromModel: UncertainCheck[] = rawDefects
+    .filter((d) => d.uncertain)
+    .map((d) => ({
+      check: 'vision_review',
+      sceneId: d.sceneId,
+      timestampSeconds: d.timestampSeconds,
+      reason: d.reason,
+    }));
+  const allUncertain = [...(evidenceMeta?.uncertainChecks ?? []), ...uncertainFromModel];
+  const classification: ReviewClassification =
+    json.value.verdict === 'fail'
+      ? 'material_defect'
+      : optionalSuggestions.length > 0
+        ? 'optional_only'
+        : 'clean';
   return {
     verdict: json.value.verdict,
+    classification,
     rationale: json.value.notes,
-    ...(json.value.verdict === 'fail' && locatedDefects?.length && { visualDefects: locatedDefects }),
+    ...(json.value.verdict === 'fail' && locatedDefects.length > 0 && { visualDefects: locatedDefects }),
+    ...(multipleDefects && { multipleDefects: true }),
+    ...(optionalSuggestions.length > 0 && { optionalSuggestions }),
     multimodalRan: true,
     llm,
     llmCalls: json.calls,
     ...(json.failures.length > 0 && { reviewFailures: json.failures }),
     qualityMetrics,
+    sampledTimestamps: sampleTimestamps,
+    ...(evidenceMeta?.uninspectedMoments?.length && { uninspectedMoments: evidenceMeta.uninspectedMoments }),
+    ...(allUncertain.length > 0 && { uncertainChecks: allUncertain }),
+    ...(evidenceMeta?.limits?.length && { limits: evidenceMeta.limits }),
+    ...(evidenceMeta?.clueExposureResults?.length && { clueExposureResults: evidenceMeta.clueExposureResults }),
   };
 }

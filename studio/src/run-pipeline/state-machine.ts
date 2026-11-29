@@ -108,7 +108,7 @@ import { recordSnapshot } from '../agents/performance-analytics';
 import { env } from '../config/env';
 import { DATA_DIR } from '../config/paths';
 import { SceneMappingSchema, RepairReceiptSchema, prepareVisualRepair, inspectImage,
-  type PreparedRepair, type VisualDefect } from './visual-repair';
+  hasUsedLocalRepair, type PreparedRepair, type VisualDefect } from './visual-repair';
 import { executeVisualRepair } from './visual-repair-render';
 import { prismaVisualRepairRecordStore } from '../models/repositories/visual-repair-record.repository';
 import { generateStills } from '../ai-visuals';
@@ -808,6 +808,9 @@ export async function runVideoGenerationStage(
         const completedBaseline = previousAttempt.status === 'completed'
           ? previousAttempt : await findLatestCompletedAttempt(runId, 'video_generation');
         if (!completedBaseline) throw new NonTransientStageError('No completed baseline for visual repair');
+        if (hasUsedLocalRepair([completedBaseline.output as { visualRepairReceipt?: unknown } | null])) {
+          throw new NonTransientStageError('Automatic local repair already used for this cut');
+        }
         if ((previousReview?.input as { videoPath?: string } | null)?.videoPath !==
             (completedBaseline.output as VideoGenerationOutput | null)?.videoPath) {
           throw new NonTransientStageError('Visual defect review does not belong to the completed baseline video');
@@ -1105,6 +1108,7 @@ export async function runVideoGenerationStage(
             repairRecordStore: prismaVisualRepairRecordStore,
             briefRevision: approvedInputRevision,
             presetKey: config.direction?.presetKey ?? null,
+            deferVerificationSettlement: true,
             spendReservation: {
               store: prismaSpendReservationStore,
               tenantId: run.tenantId,
@@ -1431,11 +1435,28 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
   const reviewConfig = await loadResolvedConfig(run);
   const isLongForm = reviewConfig.videoKind === 'long';
   const chapterTimings = isLongForm ? readChapterTimings(videoGenStage.output) : undefined;
-  const sceneMap = isLongForm && visualSource === 'ai-stills'
-    ? await fs.readFile(path.join(DATA_DIR, 'videos', runId, `${videoGenStage.attemptNumber}.scene-mapping.json`), 'utf8')
-        .then(text => SceneMappingSchema.parse(JSON.parse(text)).scenes.map(s => ({ sceneId: s.sceneId,
-          startSec: s.startSec, endSec: s.endSec }))).catch(() => undefined)
-    : undefined;
+  const fullSceneMapping = await fs.readFile(path.join(DATA_DIR, 'videos', runId, `${videoGenStage.attemptNumber}.scene-mapping.json`), 'utf8')
+    .then(text => JSON.parse(text) as ReturnType<typeof SceneMappingSchema.parse> & {
+      outroFadeStartSec?: number | null;
+      contentEndSec?: number;
+      contentEndFrameExclusive?: number;
+      hasRoleMetadata?: boolean;
+      keyMoments?: Array<Record<string, unknown>>;
+      captionCues?: Array<{ startMs: number; endMs: number; text: string }>;
+      overlayBoxes?: Array<{ sceneId: string; box: { x: number; y: number; width: number; height: number } }>;
+      silenceWindows?: Array<{ startSec: number; endSec: number }>;
+      audioDurationSeconds?: number;
+    })
+    .catch(() => undefined);
+  const transcriptCaptionCues =
+    fullSceneMapping?.captionCues ??
+    (await fs.readFile(path.join(DATA_DIR, 'videos', runId, `${videoGenStage.attemptNumber}.transcript.json`), 'utf8')
+      .then((text) => {
+        const parsed = JSON.parse(text) as { segments?: Array<{ startMs: number; endMs: number; text: string }> };
+        return parsed.segments;
+      })
+      .catch(() => undefined));
+  const sceneMap = fullSceneMapping?.scenes?.map(s => ({ sceneId: s.sceneId, startSec: s.startSec, endSec: s.endSec }));
   const longFormReview = isLongForm
     ? {
         videoKind: 'long' as const,
@@ -1465,6 +1486,13 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
       // A Short is checked against the length of its own voiceover (Video Review rejects a cut-off render).
       ...(!isLongForm && typeof videoOutput.narrationSeconds === 'number' && { narrationSeconds: videoOutput.narrationSeconds }),
       ...(sceneMap && { sceneMap }),
+      ...(fullSceneMapping && { sceneMapping: fullSceneMapping as never }),
+      ...(transcriptCaptionCues?.length && { captionCues: transcriptCaptionCues }),
+      ...(fullSceneMapping?.overlayBoxes?.length && { overlayBoxes: fullSceneMapping.overlayBoxes }),
+      ...(fullSceneMapping?.silenceWindows?.length && { silenceWindows: fullSceneMapping.silenceWindows }),
+      ...(typeof ((videoOutput as { durationSeconds?: number }).durationSeconds ?? videoOutput.narrationSeconds) === 'number' && {
+        audioDurationSeconds: fullSceneMapping?.audioDurationSeconds ?? (videoOutput as { durationSeconds?: number }).durationSeconds ?? videoOutput.narrationSeconds,
+      }),
       ...(flaggedStills && flaggedStills.length > 0 && { flaggedStills }),
     });
 
@@ -1498,9 +1526,50 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
       }
     }
 
+    // Sprint 6 Task 8: If this cut came from targeted local repair, settle its reserved verification record.
+    const repairReceipt = RepairReceiptSchema.safeParse(
+      (videoGenStage.output as { visualRepairReceipt?: unknown } | null)?.visualRepairReceipt,
+    );
+    const isRepairedCut = repairReceipt.success;
+    if (isRepairedCut) {
+      const verifyOpKey = [
+        runId,
+        repairReceipt.data.baseline.factualFingerprint,
+        'repair_verification',
+        repairReceipt.data.sceneId,
+        String(repairReceipt.data.repairAttempt),
+      ].join(':');
+      const totalVerifyCost = reviewCalls.reduce((sum, c) => sum + Number(c.costUsd ?? 0), 0);
+      if (outcome.multimodalRan && reviewCalls.length > 0) {
+        await prismaSpendReservationStore.markDispatched(verifyOpKey).catch(() => undefined);
+        await prismaSpendReservationStore.settle(verifyOpKey, {
+          actualUsd: totalVerifyCost,
+          provider: reviewCalls[reviewCalls.length - 1]?.provider ?? null,
+          model: reviewCalls[reviewCalls.length - 1]?.model ?? null,
+        }).catch(() => undefined);
+        await prismaVisualRepairRecordStore.settleOutcome({
+          pipelineRunId: runId,
+          operationKey: verifyOpKey,
+          outcome: outcome.verdict === 'pass' ? 'verified' : outcome.verdict === 'not_run' ? 'uncertain' : 'unresolved',
+          actualCostUsd: totalVerifyCost,
+          provider: reviewCalls[reviewCalls.length - 1]?.provider ?? null,
+          model: reviewCalls[reviewCalls.length - 1]?.model ?? null,
+        }).catch(() => undefined);
+      } else {
+        await prismaSpendReservationStore.release(verifyOpKey, 'Deterministic check completed without vision call').catch(() => undefined);
+        await prismaVisualRepairRecordStore.settleOutcome({
+          pipelineRunId: runId,
+          operationKey: verifyOpKey,
+          outcome: outcome.verdict === 'pass' ? 'verified' : 'unresolved',
+          actualCostUsd: 0,
+        }).catch(() => undefined);
+      }
+    }
+
     // Sprint 3 Task 9 (R2) — only the passing verdict is affected; the regen
     // loop and the regen-cap-to-needs_attention fallback below are
     // unaffected by the toggle. Sprint 6 Task 1: a 'not_run' review never auto-approves, even with Gate 2 off.
+    // Sprint 6 Task 8: a repaired cut whose verification fails or cannot finish ALWAYS pauses at Gate 2.
     const gate2AutoApprove = outcome.verdict === 'pass' && channel.approvalGateConfig.gate2Enabled === false;
     // Same create-before-the-completing-transaction split as every other
     // stage's own createStageAttempt call, and the same reasoning as R2's
@@ -1558,6 +1627,15 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
       );
     }
 
+    const pauseForMultipleOrAmbiguousDefect =
+      !isRepairedCut &&
+      outcome.verdict === 'fail' &&
+      isLongForm &&
+      visualSource === 'ai-stills' &&
+      outcome.multimodalRan &&
+      outcome.classification === 'material_defect' &&
+      (outcome.multipleDefects || outcome.visualDefects?.length !== 1);
+
     const runPatch: Parameters<typeof updatePipelineRun>[1] = overAllowance
       ? {
           status: 'needs_attention',
@@ -1571,6 +1649,8 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
           currentStage: 'video_generation',
           creationOptionsMerge: { visualSource: 'ai-stills', videoFallbackUsed: true },
         }
+      : (isRepairedCut && outcome.verdict !== 'pass') || pauseForMultipleOrAmbiguousDefect
+        ? { status: 'paused_gate2', currentStage: nextStageAfter('video_review') }
       : outcome.verdict !== 'fail'
         ? gate2AutoApproveStage
           ? { status: 'running', currentStage: nextStageAfter('gate2') }
@@ -1607,10 +1687,18 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
         stage.id,
         {
           verdict: outcome.verdict,
+          classification: outcome.classification,
           rationale: outcome.rationale,
           ...(outcome.reasonCode && { reasonCode: outcome.reasonCode }),
           ...(outcome.qualityMetrics && { qualityMetrics: outcome.qualityMetrics }),
           ...(outcome.visualDefects?.length && { visualDefects: outcome.visualDefects }),
+          ...(outcome.optionalSuggestions?.length && { optionalSuggestions: outcome.optionalSuggestions }),
+          ...(outcome.technicalFindings?.length && { technicalFindings: outcome.technicalFindings }),
+          ...(outcome.uninspectedMoments?.length && { uninspectedMoments: outcome.uninspectedMoments }),
+          ...(outcome.uncertainChecks?.length && { uncertainChecks: outcome.uncertainChecks }),
+          ...(outcome.limits?.length && { limits: outcome.limits }),
+          ...(outcome.clueExposureResults?.length && { clueExposureResults: outcome.clueExposureResults }),
+          ...(outcome.sampledTimestamps?.length && { sampledTimestamps: outcome.sampledTimestamps }),
           // Every unusable reply, capped (Sprint 6 Task 1): the evidence behind a 'not_run' verdict.
           ...(outcome.reviewFailures?.length && { reviewFailures: outcome.reviewFailures }),
           ...(longFormArtifacts && longFormArtifacts),
@@ -1717,12 +1805,13 @@ export async function runGate2Stage(runId: string): Promise<PipelineRun> {
     throw new Error(`PipelineRun ${runId}'s video_review output is missing verdict/rationale`);
   }
   const repaired = Boolean((videoGenStage.output as { visualRepairReceipt?: unknown }).visualRepairReceipt);
-  // Sprint 6 Task 1 (founder): a repaired video whose fresh review did not run still opens Gate 2, with the banner
-  // saying the repair is not verified. A failed review of it, or a review of a different file, still does not.
+  // Sprint 6 Task 8: a repaired video whose verification failed or could not finish opens Gate 2
+  // (pauses even when auto-approval is enabled) so the creator sees the available cut, original defect,
+  // scene/time and verification result. A review of a different file still refuses.
   if (repaired &&
-      ((videoReviewStage.input as { videoPath?: string } | null)?.videoPath !== videoPath || reviewOutput.verdict === 'fail' ||
-        (reviewOutput.verdict !== 'pass' && reviewOutput.verdict !== 'not_run'))) {
-    throw new NonTransientStageError('Repaired video must pass a fresh review, or show that the review did not run, before Gate 2');
+      ((videoReviewStage.input as { videoPath?: string } | null)?.videoPath !== videoPath ||
+        !['pass', 'fail', 'not_run'].includes(reviewOutput.verdict ?? ''))) {
+    throw new NonTransientStageError('Repaired video must have a matching review of the repaired file before Gate 2');
   }
 
   // Sprint 4 Task 10 (R4.1): a long run whose chapters do not meet YouTube's rules is published
@@ -1884,6 +1973,34 @@ export async function runGate2Stage(runId: string): Promise<PipelineRun> {
         );
         await completeStage(stage.id, { outcome: 'rereview', ...packagingField }, tx);
         return await updatePipelineRun(runId, { status: 'running', currentStage: 'video_review' }, tx);
+      });
+    }
+
+    if (outcome.type === 'switch_to_ai_stills') {
+      return await prisma.$transaction(async (tx) => {
+        await insertReviewLog(
+          {
+            tenantId: run.tenantId,
+            channelId: run.channelId,
+            pipelineRunId: runId,
+            stageId: stage.id,
+            agent: 'human',
+            approvedByUserId: outcome.approvedByUserId,
+            verdict: 'switch_to_ai_stills',
+            rationale: outcome.notes || 'Authorized switch from stock footage to AI stills',
+          },
+          tx,
+        );
+        await completeStage(stage.id, { outcome: 'switch_to_ai_stills', notes: outcome.notes, ...packagingField }, tx);
+        return await updatePipelineRun(
+          runId,
+          {
+            status: 'running',
+            currentStage: 'video_generation',
+            creationOptionsMerge: { visualSource: 'ai-stills', authorizedSourceSwitch: 'ai-stills' },
+          },
+          tx,
+        );
       });
     }
 

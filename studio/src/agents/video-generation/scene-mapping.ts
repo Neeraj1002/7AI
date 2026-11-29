@@ -142,6 +142,170 @@ export async function bindSceneAssets(params: {
   }));
 }
 
+export type KeyMomentKind =
+  | 'first_frame'
+  | 'content_end'
+  | 'outro_fade_start'
+  | 'hook'
+  | 'clue'
+  | 'disclosure'
+  | 'reveal'
+  | 'before'
+  | 'after'
+  | 'overlay'
+  | 'change';
+
+export type KeyMoment = {
+  kind: KeyMomentKind;
+  sceneId: string;
+  frameIndex: number;
+  timestampSec: number;
+  pairId?: string;
+  label?: string;
+  minDwellMs?: number;
+  disclosureSec?: number;
+  disclosureFrame?: number;
+};
+
+export type CutIdentity = {
+  attemptNumber: number;
+  videoPath: string;
+  frameCount: number;
+  durationSec: number;
+  visualSource: 'ai-stills' | 'stock-footage';
+  videoKind: 'short' | 'long';
+};
+
+function clampFrame(frame: number, totalFrames: number): number {
+  return Math.max(0, Math.min(totalFrames - 1, Math.floor(frame)));
+}
+
+function deriveSceneKeyMoments(params: {
+  scenes: Array<{
+    sceneId: string;
+    startSec: number;
+    endSec: number;
+    frameStart: number;
+    frameEndExclusive: number;
+    textMode?: string;
+    editorialRole?: string;
+    exactText?: Array<{ text: string }>;
+    clueRevealPair?: { pairId: string; role: 'clue' | 'reveal'; minDwellMs?: number; disclosureOffsetMs?: number };
+    purpose?: string;
+  }>;
+  fps: number;
+  outroFadeStartSec?: number | null;
+}): {
+  keyMoments: KeyMoment[];
+  contentEndSec: number;
+  contentEndFrameExclusive: number;
+} {
+  const totalFrames = params.scenes.reduce((acc, s) => Math.max(acc, s.frameEndExclusive), 0);
+  const totalDurationSec = params.scenes[params.scenes.length - 1]?.endSec ?? 0;
+  const contentEndSec =
+    params.outroFadeStartSec !== undefined && params.outroFadeStartSec !== null
+      ? Math.max(0, Math.min(totalDurationSec, params.outroFadeStartSec))
+      : totalDurationSec;
+  const contentEndFrameExclusive = Math.max(1, Math.min(totalFrames, Math.floor(contentEndSec * params.fps)));
+  const lastContentFrame = clampFrame(contentEndFrameExclusive - 1, Math.max(1, totalFrames));
+  const lastContentScene =
+    params.scenes.find((s) => s.frameStart <= lastContentFrame && lastContentFrame < s.frameEndExclusive) ??
+    params.scenes[params.scenes.length - 1];
+
+  const moments: KeyMoment[] = [];
+  if (params.scenes.length > 0) {
+    moments.push({
+      kind: 'first_frame',
+      sceneId: params.scenes[0].sceneId,
+      frameIndex: 0,
+      timestampSec: 0,
+      label: 'First decoded frame',
+    });
+    if (lastContentScene) {
+      moments.push({
+        kind: params.outroFadeStartSec !== undefined && params.outroFadeStartSec !== null ? 'outro_fade_start' : 'content_end',
+        sceneId: lastContentScene.sceneId,
+        frameIndex: lastContentFrame,
+        timestampSec: Number((lastContentFrame / params.fps).toFixed(4)),
+        label:
+          params.outroFadeStartSec !== undefined && params.outroFadeStartSec !== null
+            ? 'Last content frame before outro fade'
+            : 'Last displayed content frame',
+      });
+    }
+  }
+
+  for (const scene of params.scenes) {
+    const midFrame = clampFrame(Math.floor((scene.frameStart + scene.frameEndExclusive) / 2), Math.max(1, totalFrames));
+    const midSec = Number((midFrame / params.fps).toFixed(4));
+    if (scene.clueRevealPair) {
+      const pair = scene.clueRevealPair;
+      if (pair.role === 'clue') {
+        moments.push({
+          kind: 'clue',
+          sceneId: scene.sceneId,
+          frameIndex: scene.frameStart,
+          timestampSec: Number((scene.frameStart / params.fps).toFixed(4)),
+          pairId: pair.pairId,
+          minDwellMs: pair.minDwellMs,
+          label: `Clue (${pair.pairId})`,
+        });
+      } else {
+        const offsetSec = (pair.disclosureOffsetMs ?? 0) / 1000;
+        const disclosureSec = Math.min(scene.endSec, scene.startSec + offsetSec);
+        const disclosureFrame = clampFrame(Math.round(disclosureSec * params.fps), Math.max(1, totalFrames));
+        moments.push({
+          kind: 'disclosure',
+          sceneId: scene.sceneId,
+          frameIndex: disclosureFrame,
+          timestampSec: Number((disclosureFrame / params.fps).toFixed(4)),
+          pairId: pair.pairId,
+          disclosureSec: Number((disclosureFrame / params.fps).toFixed(4)),
+          disclosureFrame,
+          label: `Answer disclosure (${pair.pairId})`,
+        });
+      }
+    } else if (scene.editorialRole === 'clue_and_reveal') {
+      moments.push({
+        kind: 'clue',
+        sceneId: scene.sceneId,
+        frameIndex: scene.frameStart,
+        timestampSec: Number((scene.frameStart / params.fps).toFixed(4)),
+        label: 'Clue start',
+      });
+      moments.push({
+        kind: 'disclosure',
+        sceneId: scene.sceneId,
+        frameIndex: midFrame,
+        timestampSec: midSec,
+        disclosureSec: midSec,
+        disclosureFrame: midFrame,
+        label: 'Reveal disclosure',
+      });
+    }
+    if (scene.textMode === 'overlay' || scene.textMode === 'generated' || (scene.exactText && scene.exactText.length > 0)) {
+      moments.push({
+        kind: 'overlay',
+        sceneId: scene.sceneId,
+        frameIndex: midFrame,
+        timestampSec: midSec,
+        label: scene.exactText?.map((t) => t.text).join(', ') || 'Required text',
+      });
+    }
+    if (scene.purpose === 'before' || scene.purpose === 'after' || scene.purpose === 'change') {
+      moments.push({
+        kind: scene.purpose,
+        sceneId: scene.sceneId,
+        frameIndex: midFrame,
+        timestampSec: midSec,
+        label: `${scene.purpose} state`,
+      });
+    }
+  }
+
+  return { keyMoments: moments, contentEndSec, contentEndFrameExclusive };
+}
+
 export function createSceneMapping(params: {
   plan: ProductionPlan;
   timeline: TimedScene[];
@@ -149,9 +313,11 @@ export function createSceneMapping(params: {
   assets: BoundSceneAsset[];
   styledPrompts: string[];
   fps: number;
+  outroFadeStartSec?: number | null;
+  cutIdentity?: CutIdentity;
 }) {
   let frameStart = 0;
-  return { version: 1 as const, fps: params.fps, scenes: params.timeline.map((scene, i) => {
+  const scenes = params.timeline.map((scene, i) => {
     const planScene = params.plan.longScenes![i];
     const asset = params.assets[i];
     const frameEndExclusive = frameStart + params.frames[i];
@@ -184,5 +350,104 @@ export function createSceneMapping(params: {
     };
     frameStart = frameEndExclusive;
     return row;
-  }) };
+  });
+
+  const { keyMoments, contentEndSec, contentEndFrameExclusive } = deriveSceneKeyMoments({
+    scenes,
+    fps: params.fps,
+    outroFadeStartSec: params.outroFadeStartSec,
+  });
+  const hasRoleMetadata = scenes.some(
+    (s) =>
+      Boolean(s.editorialRole) ||
+      Boolean(s.clueRevealPair) ||
+      Boolean(s.exactText?.length) ||
+      (s.purpose && s.purpose !== 'unspecified'),
+  );
+
+  return {
+    version: 1 as const,
+    fps: params.fps,
+    ...(params.cutIdentity && { cutIdentity: params.cutIdentity }),
+    ...(params.outroFadeStartSec !== undefined && { outroFadeStartSec: params.outroFadeStartSec }),
+    contentEndSec,
+    contentEndFrameExclusive,
+    hasRoleMetadata,
+    keyMoments,
+    scenes,
+  };
+}
+
+export function createShortSceneMapping(params: {
+  plan: ProductionPlan;
+  windows: Array<{ startMs: number; endMs: number }>;
+  assets?: BoundSceneAsset[];
+  styledPrompts?: string[];
+  fps: number;
+  outroFadeStartSec?: number | null;
+  cutIdentity?: CutIdentity;
+}) {
+  let frameStart = 0;
+  const scenes = params.windows.map((w, i) => {
+    const startSec = Number((w.startMs / 1000).toFixed(4));
+    const endSec = Number((w.endMs / 1000).toFixed(4));
+    const frameCount = Math.max(1, Math.round(((w.endMs - w.startMs) / 1000) * params.fps));
+    const frameEndExclusive = frameStart + frameCount;
+    const req = params.plan.sceneRequirements?.[i];
+    const asset = params.assets?.[i];
+    const promptText = params.plan.stillScenePrompts?.[i] ?? params.plan.stockFootageQueries?.[i] ?? `short:${i}`;
+    const row = {
+      sceneId: req?.sceneId ?? asset?.sceneId ?? `short:${i}`,
+      chapterIndex: 0,
+      narrationSpan: null,
+      purpose: params.plan.sceneMeanings?.scenes[i]?.purpose ?? 'unspecified',
+      anchor: promptText.slice(0, 120),
+      promptSha256: sha256(promptText),
+      styledPromptSha256: sha256(params.styledPrompts?.[i] ?? promptText),
+      textMode: req?.textMode ?? 'none',
+      isCritical: asset?.isCritical ?? isCriticalSceneRequirement(req),
+      requirementSha256: requirementFingerprint(req),
+      ...(req?.editorialRole && req.editorialRole !== 'none' && { editorialRole: req.editorialRole }),
+      ...(req?.exactText?.length && { exactText: req.exactText }),
+      ...(req?.clueRevealPair && { clueRevealPair: req.clueRevealPair }),
+      startSec,
+      endSec,
+      matchKind: 'short-window',
+      matchedTranscriptIndex: null,
+      warning: null,
+      imagePath: asset?.imagePath ?? '',
+      imageSha256: asset?.imageSha256 ?? sha256(promptText),
+      sourceSceneId: asset ? (params.plan.sceneRequirements?.[asset.sourceSceneIndex]?.sceneId ?? `short:${asset.sourceSceneIndex}`) : (req?.sceneId ?? `short:${i}`),
+      substituted: asset?.substituted ?? false,
+      frameStart,
+      frameEndExclusive,
+    };
+    frameStart = frameEndExclusive;
+    return row;
+  });
+
+  const { keyMoments, contentEndSec, contentEndFrameExclusive } = deriveSceneKeyMoments({
+    scenes,
+    fps: params.fps,
+    outroFadeStartSec: params.outroFadeStartSec,
+  });
+  const hasRoleMetadata = scenes.some(
+    (s) =>
+      Boolean(s.editorialRole) ||
+      Boolean(s.clueRevealPair) ||
+      Boolean(s.exactText?.length) ||
+      (s.purpose && s.purpose !== 'unspecified'),
+  );
+
+  return {
+    version: 1 as const,
+    fps: params.fps,
+    ...(params.cutIdentity && { cutIdentity: params.cutIdentity }),
+    ...(params.outroFadeStartSec !== undefined && { outroFadeStartSec: params.outroFadeStartSec }),
+    contentEndSec,
+    contentEndFrameExclusive,
+    hasRoleMetadata,
+    keyMoments,
+    scenes,
+  };
 }

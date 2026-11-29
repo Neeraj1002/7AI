@@ -30,6 +30,8 @@ export const ClueRevealPairSchema = z.object({
   pairId: z.string().min(1).max(80),
   role: z.enum(['clue', 'reveal']),
   minDwellMs: z.number().int().positive().optional(),
+  // Optional intra-scene offset (ms from scene start) when a scene reveals its answer before its end.
+  disclosureOffsetMs: z.number().int().nonnegative().optional(),
 });
 export type ClueRevealPair = z.infer<typeof ClueRevealPairSchema>;
 

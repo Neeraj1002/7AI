@@ -1,4 +1,5 @@
 import type { Gate2Package, Gate2Response, Gate2View, ThumbnailResult, TitleCheck } from './gate2-packaging';
+import type { Gate2VideoReviewData } from '../components/Gate2VideoReviewCard';
 
 // Sprint 6 Task 1 (Gate 2 package screens): one fixture per state, typed from the contract, so every screen can be seen
 // without a run (the dev-only screen `dev-gate2`) and tested. Picture links are empty placeholders: the cards draw a blank box.
@@ -116,4 +117,113 @@ export const THUMBNAIL_FIXTURES: Record<string, ThumbnailResult> = {
   'pending': { status: 'pending', reasonText: null, source: 'package', packageId: 'p1', fileUrl: '' },
   'not-set': { status: 'not_set', reasonText: null, source: 'youtube-suggested', packageId: null, fileUrl: null },
   'frame-grab': { status: 'live', reasonText: null, source: 'frame-grab', packageId: null, fileUrl: null },
+};
+
+export const GATE2_VIDEO_REVIEW_FIXTURES: Record<string, Gate2VideoReviewData> = {
+  'clean': {
+    status: 'clean',
+    unavailableTitle: null,
+    rationale: 'All inspected scenes and clue timings passed technical and visual checks.',
+    uncheckedNotes: [],
+    findings: [],
+    optionalSuggestions: [],
+    repairVerification: null,
+    autoApproved: { isAutoApproved: false, decidedAt: null, gate2Enabled: true },
+    remakeOptions: {
+      fullRemake: { available: true, changes: ['Re-generates visual scenes and re-renders the video cut'], reused: ['Approved script', 'Channel profile and packaging settings'], estimatedCostUsd: 0.42, unavailableReason: null },
+      stockToAiStills: { available: false, changes: [], reused: [], estimatedCostUsd: null, unavailableReason: null },
+      manualRereview: { available: true, estimatedCostUsd: 0.02, disclosesCost: true, targetCut: 'saved_cut' },
+    },
+  },
+  'material-seek': {
+    status: 'material_defect',
+    unavailableTitle: null,
+    rationale: 'Clue overlay is obscured by captions before disclosure.',
+    uncheckedNotes: [],
+    findings: [
+      {
+        id: 'tech-0',
+        severity: 'material',
+        summary: 'Clue (pair-1) is obscured by captions at disclosure (14.20s).',
+        sceneId: 'scene-2',
+        timestampSeconds: 12.5,
+        expected: 'Unobscured clue dwell >= 1000ms immediately before disclosure at 14.20s',
+        observed: 'Overlay box overlaps caption zone',
+        canSeek: true,
+      },
+    ],
+    optionalSuggestions: [
+      { id: 'opt-0', summary: 'Consider slightly warmer contrast on the opening frame.', sceneId: 'scene-0', timestampSeconds: 0, canSeek: true },
+    ],
+    repairVerification: null,
+    autoApproved: { isAutoApproved: false, decidedAt: null, gate2Enabled: true },
+    remakeOptions: {
+      fullRemake: { available: true, changes: ['Re-generates visual scenes and re-renders the video cut'], reused: ['Approved script', 'Channel profile and packaging settings'], estimatedCostUsd: 0.25, unavailableReason: null },
+      stockToAiStills: { available: true, changes: ['Switches visual source from stock footage to AI-generated stills'], reused: ['Approved script', 'Narration and caption settings'], estimatedCostUsd: 0.25, unavailableReason: null },
+      manualRereview: { available: true, estimatedCostUsd: 0.02, disclosesCost: true, targetCut: 'saved_cut' },
+    },
+  },
+  'unavailable': {
+    status: 'review_unavailable',
+    unavailableTitle: 'Video review unavailable',
+    rationale: 'Automated review did not run: the reviewer reply could not be parsed.',
+    uncheckedNotes: ['Visual scenes, text legibility, and continuity could not be verified automatically.'],
+    findings: [],
+    optionalSuggestions: [],
+    repairVerification: null,
+    autoApproved: { isAutoApproved: false, decidedAt: null, gate2Enabled: true },
+    remakeOptions: {
+      fullRemake: { available: true, changes: ['Re-generates visual scenes'], reused: ['Approved script'], estimatedCostUsd: 0.42, unavailableReason: null },
+      stockToAiStills: { available: false, changes: [], reused: [], estimatedCostUsd: null, unavailableReason: null },
+      manualRereview: { available: true, estimatedCostUsd: 0.02, disclosesCost: true, targetCut: 'saved_cut' },
+    },
+  },
+  'repair-failed': {
+    status: 'material_defect',
+    unavailableTitle: null,
+    rationale: 'Targeted repair verification failed: defect persists on scene-3.',
+    uncheckedNotes: [],
+    findings: [
+      {
+        id: 'vis-0',
+        severity: 'material',
+        summary: 'Extra fingers remain visible on the hand holding the key.',
+        sceneId: 'scene-3',
+        timestampSeconds: 28.4,
+        expected: 'Clean hand holding brass key',
+        observed: 'Distorted fingers on right hand',
+        canSeek: true,
+      },
+    ],
+    optionalSuggestions: [],
+    repairVerification: {
+      repaired: true,
+      originalDefect: 'Distorted hand holding brass key',
+      sceneId: 'scene-3',
+      timestampSeconds: 28.4,
+      verificationStatus: 'failed',
+      verificationDetail: 'Verification still detected artifact on scene-3 at 0:28.',
+    },
+    autoApproved: { isAutoApproved: false, decidedAt: null, gate2Enabled: false },
+    remakeOptions: {
+      fullRemake: { available: false, changes: ['Re-generates visual scenes'], reused: ['Approved script'], estimatedCostUsd: 0.42, unavailableReason: 'Manual revision limit reached (2 of 2).' },
+      stockToAiStills: { available: false, changes: [], reused: [], estimatedCostUsd: null, unavailableReason: null },
+      manualRereview: { available: true, estimatedCostUsd: 0.02, disclosesCost: true, targetCut: 'saved_cut' },
+    },
+  },
+  'legacy-auto': {
+    status: 'clean',
+    unavailableTitle: null,
+    rationale: 'Structural samples passed.',
+    uncheckedNotes: ['Legacy cut without scene role metadata; structural samples used. Clue/reveal timing and scene-specific requirements could not be verified.'],
+    findings: [],
+    optionalSuggestions: [],
+    repairVerification: null,
+    autoApproved: { isAutoApproved: true, decidedAt: '2026-11-29T12:00:00.000Z', gate2Enabled: false },
+    remakeOptions: {
+      fullRemake: { available: false, changes: [], reused: [], estimatedCostUsd: null, unavailableReason: 'Cannot estimate remake cost reliably for this run.' },
+      stockToAiStills: { available: false, changes: [], reused: [], estimatedCostUsd: null, unavailableReason: null },
+      manualRereview: { available: false, estimatedCostUsd: 0.02, disclosesCost: true, targetCut: 'saved_cut' },
+    },
+  },
 };
