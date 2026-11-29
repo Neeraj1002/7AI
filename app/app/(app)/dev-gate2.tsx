@@ -5,7 +5,8 @@ import { Screen } from '../../components/Screen';
 import { Gate2Packages } from '../../components/Gate2Packages';
 import { EditTitleScreen } from '../../components/EditTitleScreen';
 import { Gate2Thumbnail } from '../../components/Gate2Thumbnail';
-import { GATE2_FIXTURES, THUMBNAIL_FIXTURES, TITLE_CHECK_FIXTURES } from '../../lib/gate2-fixtures';
+import { Gate2VideoReviewCard } from '../../components/Gate2VideoReviewCard';
+import { GATE2_FIXTURES, GATE2_VIDEO_REVIEW_FIXTURES, THUMBNAIL_FIXTURES, TITLE_CHECK_FIXTURES } from '../../lib/gate2-fixtures';
 import { statusLine, canChoose, type Gate2Package, type Gate2Response, type TitleCheck } from '../../lib/gate2-packaging';
 import { color, font, radius, space } from '../../lib/theme';
 
@@ -21,12 +22,15 @@ function Fixtures() {
   const [key, setKey] = useState('ready-3');
   const [local, setLocal] = useState<Gate2Response>(GATE2_FIXTURES['ready-3']);
   const [thumb, setThumb] = useState<string | null>(null);
+  const [reviewKey, setReviewKey] = useState<string | null>(null);
+  const [lastSeek, setLastSeek] = useState<number | null>(null);
   const [editing, setEditing] = useState<Gate2Package | null>(null);
   const [titleKey, setTitleKey] = useState('clean');
 
   const pick = (k: string) => {
     setKey(k);
     setThumb(null);
+    setReviewKey(null);
     setLocal(GATE2_FIXTURES[k]);
   };
   const choose = (packageId: string) => {
@@ -50,10 +54,24 @@ function Fixtures() {
   return (
     <Screen title="Gate 2 fixtures" subtitle="Development only" variant="stack">
       <ScrollView contentContainerStyle={styles.content}>
-        <Chips label="Packages" keys={Object.keys(GATE2_FIXTURES)} active={thumb ? '' : key} onPick={pick} />
-        <Chips label="After publishing" keys={Object.keys(THUMBNAIL_FIXTURES)} active={thumb ?? ''} onPick={setThumb} />
+        <Chips label="Packages" keys={Object.keys(GATE2_FIXTURES)} active={thumb || reviewKey ? '' : key} onPick={pick} />
+        <Chips label="After publishing" keys={Object.keys(THUMBNAIL_FIXTURES)} active={thumb ?? ''} onPick={(k) => { setReviewKey(null); setThumb(k); }} />
+        <Chips label="Video review" keys={Object.keys(GATE2_VIDEO_REVIEW_FIXTURES)} active={reviewKey ?? ''} onPick={(k) => { setThumb(null); setReviewKey(k); }} />
         <Chips label="Edit title check (sample)" keys={Object.keys(TITLE_CHECK_FIXTURES)} active={titleKey} onPick={setTitleKey} />
-        {t ? (
+        {reviewKey ? (
+          <View style={{ gap: 8 }}>
+            {lastSeek !== null ? <Text style={{ color: color.ink }}>Seeked to {lastSeek}s</Text> : null}
+            <Gate2VideoReviewCard
+              review={GATE2_VIDEO_REVIEW_FIXTURES[reviewKey]}
+              autoRegenCap={2}
+              canSeekPlayer
+              onSeek={(s) => setLastSeek(s)}
+              onRereview={() => undefined}
+              onFullRemake={() => undefined}
+              onSwitchToAiStills={() => undefined}
+            />
+          </View>
+        ) : t ? (
           <Gate2Thumbnail thumbnail={t} apiUrl={null} token="" pictureUrl={null} />
         ) : (
           <Gate2Packages

@@ -22,6 +22,7 @@ export function LongPreview({
   token,
   chapters,
   lengthLabel,
+  seekTo,
 }: {
   previewUrl: string | undefined;
   apiUrl: string | null;
@@ -29,6 +30,7 @@ export function LongPreview({
   chapters: Chapter[] | undefined;
   /** "10:02", when the response says how long the video is. */
   lengthLabel?: string | null;
+  seekTo?: { sec: number; seq: number } | null;
 }) {
   const link = mediaLink(previewUrl, apiUrl);
   const [attempt, setAttempt] = useState(0);
@@ -75,6 +77,13 @@ export function LongPreview({
       // Not seekable yet.
     }
   };
+
+  useEffect(() => {
+    if (seekTo && typeof seekTo.sec === 'number') {
+      seek(seekTo.sec);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seekTo?.seq]);
 
   return (
     <View style={styles.wrap}>

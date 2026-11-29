@@ -21,7 +21,9 @@ export type Gate2Decision =
   | { type: 'reject'; reason: string }
   | { type: 'revise'; notes: string }
   // Sprint 6 Task 1: only meaningful when the automated review did not run; the run goes back to Video Review.
-  | { type: 'rereview' };
+  | { type: 'rereview' }
+  // Sprint 6 Task 8: explicit creator authorization to switch from stock-footage to AI stills.
+  | { type: 'switch_to_ai_stills'; notes?: string };
 // Sprint 4 Task 4: plus the real user who resolved it (null for the ops/script path).
 export type Gate2Outcome = Gate2Decision & { approvedByUserId: string | null };
 
@@ -41,6 +43,7 @@ export type Gate2Outcome = Gate2Decision & { approvedByUserId: string | null };
 const APPROVE_WITH_PRIVACY = /^approve\s+(public|unlisted|private)$/i;
 
 export const RERUN_REVIEW_COMMAND = 'run review again';
+export const SWITCH_TO_AI_STILLS_COMMAND = 'switch to ai stills';
 
 export function parseGate2Reply(reply: string): Gate2Decision {
   const trimmed = reply.trim();
@@ -55,6 +58,11 @@ export function parseGate2Reply(reply: string): Gate2Decision {
   }
 
   if (trimmed.toLowerCase() === RERUN_REVIEW_COMMAND) return { type: 'rereview' };
+
+  const switchMatch = trimmed.match(/^switch to ai stills(?:\s*:\s*(.*))?$/is);
+  if (switchMatch) {
+    return { type: 'switch_to_ai_stills', ...(switchMatch[1]?.trim() ? { notes: switchMatch[1].trim() } : {}) };
+  }
 
   const rejectMatch = trimmed.match(/^reject\b\s*(.*)$/is);
   if (rejectMatch) {

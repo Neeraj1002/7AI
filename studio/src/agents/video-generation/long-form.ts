@@ -539,7 +539,23 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
   await guard();
   await params.weeklyGate?.();
   const frames = allocateFrames(timeline.map((t) => t.endSec), profile.fps);
-  const sceneMapping = createSceneMapping({ plan: activePlan, timeline, frames, assets, styledPrompts: styled, fps: profile.fps });
+  const totalFramesPlanned = frames.reduce((a, b) => a + b, 0);
+  const sceneMapping = createSceneMapping({
+    plan: activePlan,
+    timeline,
+    frames,
+    assets,
+    styledPrompts: styled,
+    fps: profile.fps,
+    cutIdentity: {
+      attemptNumber: params.attemptNumber,
+      videoPath,
+      frameCount: totalFramesPlanned,
+      durationSec: totalSec,
+      visualSource: 'ai-stills',
+      videoKind: 'long',
+    },
+  });
   const sceneMappingPath = path.join(outputDir, `${params.attemptNumber}.scene-mapping.json`);
   await fs.writeFile(sceneMappingPath, JSON.stringify(sceneMapping, null, 2), 'utf-8');
   for (const scene of sceneMapping.scenes) if (scene.warning) console.warn(`[video_generation] ${scene.warning}`);

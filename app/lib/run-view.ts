@@ -299,7 +299,14 @@ export function buildStepHistory(args: {
         else if (outcome === 'unavailable') note = 'Review unavailable';
         else if (typeof score === 'number' && rows.length === 1) note = `Historical score ${score}/10`;
       } else if (def.key === 'video_review') {
-        if (rows.length === 1) note = 'Passed';
+        const verdict = latest.output?.verdict;
+        const classification = latest.output?.classification;
+        if (verdict === 'not_run' || classification === 'review_unavailable') {
+          note = 'Video review unavailable';
+          warnNote = true;
+        } else if (rows.length === 1) {
+          note = 'Passed';
+        }
       } else if (def.key === 'gate1' || def.key === 'gate2') {
         note = gateWords(def.key === 'gate1' ? 1 : 2, args.gateDecisions, args.lastGateDecision);
       } else if (def.key === 'publish') note = 'Uploaded to YouTube';

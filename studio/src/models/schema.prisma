@@ -597,22 +597,27 @@ model SpendReservation {
 // Persists the resolved text mode ('none' | 'generated' | 'overlay') at dispatch time,
 // links to the operation reservation and UsageEvent, and keeps unknown cost (null) distinct from 0.
 model VisualRepairRecord {
-  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  pipelineRunId    String   @db.Uuid
-  briefRevision    String   @db.VarChar(128)
-  presetKey        String?  @db.VarChar(64)
-  sceneId          String   @db.VarChar(80)
-  provider         String?  @db.VarChar(50)
-  model            String?  @db.VarChar(100)
-  defectCategory   String   @db.VarChar(64)
-  repairReason     String   @db.Text
-  operationKey     String   @db.VarChar(255)
-  resolvedTextMode String   @db.VarChar(20)
-  outcome          String   @db.VarChar(32)
-  actualCostUsd    Decimal? @db.Decimal(10, 6)
-  usageEventId     String?  @db.Uuid
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  pipelineRunId      String   @db.Uuid
+  briefRevision      String   @db.VarChar(128)
+  presetKey          String?  @db.VarChar(64)
+  sceneId            String   @db.VarChar(80)
+  provider           String?  @db.VarChar(50)
+  model              String?  @db.VarChar(100)
+  defectCategory     String   @db.VarChar(64)
+  repairReason       String   @db.Text
+  operationKey       String   @db.VarChar(255)
+  operationKind      String   @default("targeted_repair") @db.VarChar(40)
+  originalCutSha256  String?  @db.VarChar(64)
+  parentOperationKey String?  @db.VarChar(255)
+  resolvedTextMode   String   @db.VarChar(20)
+  outcome            String   @db.VarChar(32)
+  estimatedUsd       Decimal? @db.Decimal(10, 6)
+  reservedUsd        Decimal? @db.Decimal(10, 6)
+  actualCostUsd      Decimal? @db.Decimal(10, 6)
+  usageEventId       String?  @db.Uuid
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
   pipelineRun PipelineRun @relation(fields: [pipelineRunId], references: [id])
   usageEvent  UsageEvent? @relation(fields: [usageEventId], references: [id])

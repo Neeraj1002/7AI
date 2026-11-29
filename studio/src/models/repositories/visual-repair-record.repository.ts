@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../prisma-client';
 
-export type ResolvedTextMode = 'none' | 'generated' | 'overlay';
-export type VisualRepairOutcome = 'pending' | 'repaired' | 'unresolved' | 'failed' | 'uncertain';
+export type ResolvedTextMode = 'none' | 'generated' | 'overlay' | 'unknown';
+export type VisualRepairOperationKind = 'targeted_repair' | 'repair_verification' | 'pre_render_repair';
+export type VisualRepairOutcome = 'pending' | 'repaired' | 'verified' | 'unresolved' | 'failed' | 'uncertain';
 
 export type VisualRepairRecordInput = {
   pipelineRunId: string;
@@ -15,8 +16,13 @@ export type VisualRepairRecordInput = {
   defectCategory: string;
   repairReason: string;
   operationKey: string;
-  resolvedTextMode: ResolvedTextMode;
+  operationKind?: VisualRepairOperationKind;
+  originalCutSha256?: string | null;
+  parentOperationKey?: string | null;
+  resolvedTextMode?: ResolvedTextMode | null;
   outcome: VisualRepairOutcome;
+  estimatedUsd?: number | null;
+  reservedUsd?: number | null;
   actualCostUsd?: number | null;
   usageEventId?: string | null;
 };
@@ -32,8 +38,13 @@ export type VisualRepairRecordDto = {
   defectCategory: string;
   repairReason: string;
   operationKey: string;
+  operationKind: VisualRepairOperationKind;
+  originalCutSha256: string | null;
+  parentOperationKey: string | null;
   resolvedTextMode: ResolvedTextMode;
   outcome: VisualRepairOutcome;
+  estimatedUsd: number | null;
+  reservedUsd: number | null;
   actualCostUsd: number | null;
   usageEventId: string | null;
   createdAt: Date;
@@ -65,17 +76,30 @@ function toDto(row: {
   defectCategory: string;
   repairReason: string;
   operationKey: string;
+  operationKind?: string;
+  originalCutSha256?: string | null;
+  parentOperationKey?: string | null;
   resolvedTextMode: string;
   outcome: string;
+  estimatedUsd?: Prisma.Decimal | null;
+  reservedUsd?: Prisma.Decimal | null;
   actualCostUsd: Prisma.Decimal | null;
   usageEventId: string | null;
   createdAt: Date;
   updatedAt: Date;
 }): VisualRepairRecordDto {
+  const mode = row.resolvedTextMode;
+  const resolvedTextMode: ResolvedTextMode =
+    mode === 'none' || mode === 'generated' || mode === 'overlay' ? mode : 'unknown';
   return {
     ...row,
-    resolvedTextMode: row.resolvedTextMode as ResolvedTextMode,
+    operationKind: (row.operationKind as VisualRepairOperationKind | undefined) ?? 'targeted_repair',
+    originalCutSha256: row.originalCutSha256 ?? null,
+    parentOperationKey: row.parentOperationKey ?? null,
+    resolvedTextMode,
     outcome: row.outcome as VisualRepairOutcome,
+    estimatedUsd: row.estimatedUsd !== undefined && row.estimatedUsd !== null ? Number(row.estimatedUsd) : null,
+    reservedUsd: row.reservedUsd !== undefined && row.reservedUsd !== null ? Number(row.reservedUsd) : null,
     actualCostUsd: row.actualCostUsd !== null ? Number(row.actualCostUsd) : null,
   };
 }
@@ -103,8 +127,13 @@ export class InMemoryVisualRepairRecordStore implements VisualRepairRecordStore 
       defectCategory: input.defectCategory,
       repairReason: input.repairReason,
       operationKey: input.operationKey,
-      resolvedTextMode: input.resolvedTextMode,
+      operationKind: input.operationKind ?? 'targeted_repair',
+      originalCutSha256: input.originalCutSha256 ?? null,
+      parentOperationKey: input.parentOperationKey ?? null,
+      resolvedTextMode: input.resolvedTextMode ?? 'unknown',
       outcome: input.outcome,
+      estimatedUsd: input.estimatedUsd ?? null,
+      reservedUsd: input.reservedUsd ?? null,
       actualCostUsd: input.actualCostUsd ?? null,
       usageEventId: input.usageEventId ?? null,
       createdAt: now,
@@ -157,8 +186,13 @@ export const prismaVisualRepairRecordStore: VisualRepairRecordStore = {
         defectCategory: input.defectCategory,
         repairReason: input.repairReason,
         operationKey: input.operationKey,
-        resolvedTextMode: input.resolvedTextMode,
+        operationKind: input.operationKind ?? 'targeted_repair',
+        originalCutSha256: input.originalCutSha256 ?? null,
+        parentOperationKey: input.parentOperationKey ?? null,
+        resolvedTextMode: input.resolvedTextMode ?? 'unknown',
         outcome: input.outcome,
+        estimatedUsd: input.estimatedUsd !== undefined && input.estimatedUsd !== null ? input.estimatedUsd.toFixed(6) : null,
+        reservedUsd: input.reservedUsd !== undefined && input.reservedUsd !== null ? input.reservedUsd.toFixed(6) : null,
         actualCostUsd: input.actualCostUsd !== undefined && input.actualCostUsd !== null ? input.actualCostUsd.toFixed(6) : null,
         usageEventId: input.usageEventId ?? null,
       },
