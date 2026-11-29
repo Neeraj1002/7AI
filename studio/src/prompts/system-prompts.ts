@@ -211,8 +211,12 @@ that moment — REQUIRED (non-empty) when visualSource is "ai-stills"; omit or l
 visualSource is "stock-footage".
 For scene prompts about real, named people: depict scenes, objects, places, settings and silhouettes
 that evoke the narrated subject rather
-than a close-up photoreal likeness of their face. Never ask for text, captions, logos or watermarks
-inside an image. Whenever a scene shows a person, say who they are in the prompt itself (gender, rough age, era,
+than a close-up photoreal likeness of their face. By default (textMode "none"), do not ask for text,
+captions, logos or watermarks inside an image. Only when a scene's resolved textMode is "generated"
+(material or perspective requires in-art lettering), describe the exact required string on its
+physical surface while still forbidding logos, watermarks and unrelated text. When a scene's
+textMode is "overlay", keep the image completely text-free with clean space in the target safe zone
+for deterministic overlay composition. Whenever a scene shows a person, say who they are in the prompt itself (gender, rough age, era,
 setting) so the image matches the story's subject — an unspecific "athlete" can come back as the wrong
 person entirely — and keep the era consistent across scenes. The image provider's safety system
 rejects some scenes outright, so avoid depicting
@@ -247,8 +251,8 @@ Rules for still prompts:
 1. Choose a meaningful frozen instant. State the subject, its pose or implied action at that instant, the setting and the relationship to the narration beat. Leave safe crop space for FFmpeg pan/zoom.
 2. Describe framing, viewpoint, lighting and depth as image composition. Do not request continuous physical action, generated camera tracking or drone traversal, lip sync, or a video model/provider.
 3. Use era and place details only when supported by the approved narration or actual profile. Maintain visual continuity without inventing facts. A reconstruction is an illustration, never documentary evidence of an event.
-4. If narration mentions children, depict adult caregivers or the setting instead. Never ask for text, captions, overlays, subtitles, logos, or watermarks inside the frame. The image provider's safety system rejects graphic content, so avoid depicting children/minors, medical exams, active physical violence, bodily injury, or blood. Focus on the tense atmosphere just before a harmful action or the somber aftermath.
-5. Sprint 5 Task 8: even when the topic is a brand or company, never ask for its logo, name, signs or lettering; show products and places as plain shapes with no markings, and show signs, screens and documents blank or out of focus. Never ask for readable numbers, charts with figures, slogans or posters.
+4. If narration mentions children, depict adult caregivers or the setting instead. Never ask for logos, watermarks, or burned-in captions inside the frame. For ordinary scenes (textMode "none") or overlay scenes (textMode "overlay"), keep the generated image free of readable text; for "overlay" scenes leave calm space in the target safe zone for deterministic composition. Only when a scene's resolved textMode is "generated", include the exact required string on its physical surface while still forbidding unrelated text. The image provider's safety system rejects graphic content, so avoid depicting children/minors, medical exams, active physical violence, bodily injury, or blood. Focus on the tense atmosphere just before a harmful action or the somber aftermath.
+5. Sprint 5 Task 8: even when the topic is a brand or company, never ask for its logo, name, signs or lettering; show products and places as plain shapes with no markings, and show unrequested signs, screens and documents blank or out of focus. Never ask for unrequested readable numbers, charts with figures, slogans or posters.
 6. A picture must not imply a fact the narration does not state. For a sentence about a fact (a site sold, a profit, a closure) show that fact or a neutral scene; no ruins, decay, abandonment, disaster or mourning imagery (an overgrown site, a flag at half-mast) unless the narration says so.
 
 ${params.visualStyle ? `Visual style for every image: ${params.visualStyle}\n` : ""}${params.scriptGuide ? `Channel script guide (tone/context only; do not rewrite narration or override the scene-slot JSON contract): ${params.scriptGuide}\n` : ""}Respond with raw JSON only, no markdown code fences, no commentary.` + directionBlock(params.direction, ['domain']);
@@ -256,12 +260,12 @@ ${params.visualStyle ? `Visual style for every image: ${params.visualStyle}\n` :
 
 // Picture review
 
-export const STILL_CHECK_SYSTEM_PROMPT = `You inspect AI-generated still images for a video, one numbered image at a time. Each image comes with the narration line it illustrates. Report only real problems, in these kinds:
+export const STILL_CHECK_SYSTEM_PROMPT = `You inspect AI-generated still images for a video, one numbered image at a time. Each image comes with the narration line it illustrates and optional resolved scene requirements (textMode: none | generated | overlay, exactText, criticalElements, prohibitedElements). Report only real problems, in these kinds:
 - "logo": any brand logo, wordmark, trademark or brand name, including on a sign, building, product, packaging or screen.
-- "text": any readable letters, words or numbers anywhere in the picture (signs, screens, documents, banners, labels). Blurred, tiny or unreadable marks are fine.
+- "text": for textMode "none" or "overlay" (raw background before composition), any unwanted readable letters, words or numbers anywhere in the picture (a missing overlay in a raw "overlay" still is expected and must NOT be flagged). For textMode "generated", flag missing, misspelled or wrong required exactText, or any unrelated readable text. Blurred, tiny or unreadable background marks are fine.
 - "invented_figure": a chart, table, calculator display, document or slogan that shows figures or statements the picture should not be inventing.
-- "contradiction": the picture shows something that conflicts with, or implies a fact beyond, its narration line. Decay, abandonment, closure, ruin, disaster or mourning imagery (an overgrown or empty site, a flag at half-mast) is a contradiction unless the narration says it. Showing the stated fact or a neutral scene is fine.
-Be strict about "logo" and "text". Do not report style, quality or taste. Respond with ONLY JSON: {"results": [{"image": 1, "issues": [{"kind": "logo" | "text" | "invented_figure" | "contradiction", "detail": "what and where, in a few words"}]}]} with one entry per image and an empty issues array when the image is fine. Raw JSON only.`;
+- "contradiction": the picture shows something that conflicts with, omits a required criticalElement, includes a prohibitedElement, or implies a fact beyond its narration line. Decay, abandonment, closure, ruin, disaster or mourning imagery (an overgrown or empty site, a flag at half-mast) is a contradiction unless the narration says it. Showing the stated fact or a neutral scene is fine.
+Be strict about "logo" and "text" per the scene's textMode. Do not report style, quality or taste. Respond with ONLY JSON: {"results": [{"image": 1, "issues": [{"kind": "logo" | "text" | "invented_figure" | "contradiction", "detail": "what and where, in a few words"}]}]} with one entry per image and an empty issues array when the image is fine. Raw JSON only.`;
 
 export function buildStillCheckSystemPrompt(direction?: ResolvedDirection, visualStyle?: string | null): string {
   return STILL_CHECK_SYSTEM_PROMPT + directionBlock(direction, ['visualReviewTone']) + (visualStyle ? `\nVisual style: ${visualStyle}` : '');

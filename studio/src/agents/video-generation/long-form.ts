@@ -29,10 +29,19 @@ import {
   type ChapterSegmentPlan,
 } from './long-render';
 import type { ProductionPlan } from './plan';
-import { bindSceneAssets, createSceneMapping, validateScenePlan } from './scene-mapping';
+import { bindSceneAssets, createSceneMapping, UnresolvedCriticalSceneError, validateScenePlan } from './scene-mapping';
 import type { VideoSpend } from './spend';
 import { addScenesToChapters, rebalanceShotLengths } from './shot-balance';
 import { checkStills, strongerPrompt, type StillIssue } from './still-check';
+import { isCriticalSceneRequirement } from './text-policy';
+import { composeTextOverlay, verifyComposedOverlay } from './text-overlay';
+import {
+  buildOperationKey,
+  createStillDispatchHooks,
+  UncertainSpendError,
+  type StillReservationContext,
+} from '../../run-pipeline/spend-reservations';
+import type { VisualRepairRecordStore } from '../../models/repositories/visual-repair-record.repository';
 import type { LLMResponse, RetryGuard } from '../../llm';
 import type { VideoGenerationResult } from './index';
 
@@ -76,6 +85,9 @@ export type LongVideoParams = {
     onCall?: (llm: LLMResponse, info: { batchSize: number }) => Promise<void>;
     retryGuard?: RetryGuard;
   };
+  // Sprint 6 Task 7: durable pre-dispatch spend reservations & pre-render repair telemetry.
+  spendReservation?: StillReservationContext;
+  repairRecordStore?: VisualRepairRecordStore;
 };
 
 export async function generateLongVideo(params: LongVideoParams): Promise<VideoGenerationResult> {
@@ -200,17 +212,31 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
   const finalScenes = activePlan.longScenes!;
 
   // 4. Stills: landscape, cached on disk by prompt hash, each booked as it is generated.
-  const stillPriceUsd = resolveImagePricing(resolveAiVisualsPurpose('still-generation').model).perImageUsd;
+  const stillModel = resolveAiVisualsPurpose('still-generation').model;
+  const stillPriceUsd = resolveImagePricing(stillModel).perImageUsd;
   await guard(stillPriceUsd);
   await params.weeklyGate?.();
-  const styled = buildStyledScenePrompts(finalScenes.map((s) => s.prompt), params.sceneStyle ?? {});
+  const styled = buildStyledScenePrompts(
+    finalScenes.map((s) => s.prompt),
+    params.sceneStyle ?? {},
+    activePlan.sceneRequirements,
+  );
+  const stillHooks = params.spendReservation
+    ? createStillDispatchHooks({
+        ctx: params.spendReservation,
+        operationKind: 'still_generation',
+        sceneKeys: timeline.map((t) => t.sceneId),
+        model: stillModel,
+      })
+    : undefined;
   let stills: Awaited<ReturnType<typeof generateStills>>;
-  const onStillGenerated = async (info: { index: number; costUsd: number; model: string }) => {
+  const onStillGenerated = async (info: { index: number; costUsd: number; model: string; requestId?: string }) => {
     if (spend) {
       spend.stillsModel = info.model;
       spend.stillsCount += 1;
       spend.stillsCostUsd += info.costUsd;
     }
+    await stillHooks?.settleStill(info);
     await params.onStillPaid?.(info);
     // The next picture is about to be paid for: stop here if it would pass the limit.
     await guard(stillPriceUsd);
@@ -220,10 +246,13 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
       scenePrompts: styled,
       size: STILL_SIZE_LANDSCAPE,
       cacheDir: stillsCacheDir(params.pipelineRunId),
+      idempotencyKeys: stillHooks?.idempotencyKeys,
+      onBeforeStillDispatch: stillHooks?.onBeforeStillDispatch,
       onProgress: params.onStillsProgress,
       onStillGenerated,
     });
   } catch (error) {
+    await stillHooks?.markPendingUncertain(error);
     // A stop between two stills keeps every finished one in the cache; nothing to unwind here.
     const ctx = getStageErrorContext(error);
     if (spend && ctx && typeof ctx.model === 'string') spend.stillsModel = ctx.model;
@@ -248,7 +277,11 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
         topic: params.stillCheck!.topic,
         direction: params.stillCheck!.direction,
         visualStyle: params.stillCheck!.visualStyle,
-        stills: items.map((it) => ({ ...it, narration: narrationFor(it.sceneIndex) })),
+        stills: items.map((it) => ({
+          ...it,
+          narration: narrationFor(it.sceneIndex),
+          requirement: activePlan.sceneRequirements?.[it.sceneIndex],
+        })),
         cacheDir,
         retryGuard: params.stillCheck!.retryGuard,
         beforeCall: async () => { await guard(); await params.stillCheck!.beforeCall?.(); },
@@ -260,12 +293,135 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
     let finalIssues = new Map(failing.map((r) => [r.sceneIndex, r.issues]));
     if (failing.length > 0) {
       await guard(stillPriceUsd);
-      const retry = await generateStills({
-        scenePrompts: failing.map((r) => strongerPrompt(styled[r.sceneIndex], r.issues)),
-        size: STILL_SIZE_LANDSCAPE,
-        cacheDir,
-        onStillGenerated,
+      const sr = params.spendReservation;
+      const verifyEstUsd = sr?.verificationUpperBoundUsd ?? 0.01;
+      const repairOpKeys = failing.map((r) =>
+        buildOperationKey({
+          runId: params.pipelineRunId,
+          approvedInputRevision: sr?.approvedInputRevision ?? String(params.attemptNumber),
+          operationKind: 'still_repair',
+          sceneKey: timeline[r.sceneIndex]?.sceneId ?? `scene_${r.sceneIndex}`,
+          authorizedAttempt: params.attemptNumber,
+        }),
+      );
+      const verifyOpKey = buildOperationKey({
+        runId: params.pipelineRunId,
+        approvedInputRevision: sr?.approvedInputRevision ?? String(params.attemptNumber),
+        operationKind: 'repair_verification',
+        sceneKey: `batch_${failing.map((f) => f.sceneIndex).join('_')}`,
+        authorizedAttempt: params.attemptNumber,
       });
+
+      if (sr) {
+        // Reserve replacement stills AND verification together atomically before buying either.
+        const bundleRes = await sr.store.reserveAtomic(
+          [
+            ...failing.map((r, fi) => ({
+              operationKey: repairOpKeys[fi],
+              tenantId: sr.tenantId,
+              channelId: sr.channelId,
+              pipelineRunId: params.pipelineRunId,
+              approvedInputRevision: sr.approvedInputRevision,
+              operationKind: 'still_repair' as const,
+              sceneKey: timeline[r.sceneIndex]?.sceneId ?? `scene_${r.sceneIndex}`,
+              authorizedAttempt: params.attemptNumber,
+              reservedUsd: stillPriceUsd,
+              provider: 'openai',
+              model: stillModel,
+            })),
+            {
+              operationKey: verifyOpKey,
+              tenantId: sr.tenantId,
+              channelId: sr.channelId,
+              pipelineRunId: params.pipelineRunId,
+              approvedInputRevision: sr.approvedInputRevision,
+              operationKind: 'repair_verification' as const,
+              sceneKey: `batch_${failing.map((f) => f.sceneIndex).join('_')}`,
+              authorizedAttempt: params.attemptNumber,
+              reservedUsd: verifyEstUsd,
+            },
+          ],
+          { ...sr.limits, isRetryOrRepair: true },
+        );
+        if (!bundleRes.ok) {
+          if (bundleRes.kind === 'uncertain' || bundleRes.kind === 'already_dispatched') {
+            throw new UncertainSpendError(repairOpKeys[0], bundleRes.reason);
+          }
+          throw new NonTransientStageError(`Pre-render still repair stopped: ${bundleRes.reason}`, undefined, { recoveryKind: 'spend_limit' });
+        }
+      }
+
+      if (params.repairRecordStore) {
+        for (let fi = 0; fi < failing.length; fi += 1) {
+          const f = failing[fi];
+          const sceneId = timeline[f.sceneIndex]?.sceneId ?? activePlan.sceneMeanings?.scenes[f.sceneIndex]?.sceneId ?? `scene_${f.sceneIndex}`;
+          const req = activePlan.sceneRequirements?.[f.sceneIndex];
+          await params.repairRecordStore.recordDispatch({
+            pipelineRunId: params.pipelineRunId,
+            briefRevision: sr?.approvedInputRevision ?? String(params.attemptNumber),
+            presetKey: params.presetKey ?? null,
+            sceneId,
+            defectCategory: f.issues[0]?.kind ?? 'unknown',
+            repairReason: f.issues.map((i) => `${i.kind}: ${i.detail}`).join('; '),
+            operationKey: repairOpKeys[fi],
+            resolvedTextMode: req?.textMode ?? 'none',
+            outcome: 'pending',
+            actualCostUsd: null,
+          });
+        }
+      }
+
+      const settledRepairCosts = new Map<number, { costUsd: number; model: string }>();
+      let retry: Awaited<ReturnType<typeof generateStills>>;
+      try {
+        retry = await generateStills({
+          scenePrompts: failing.map((r) => strongerPrompt(styled[r.sceneIndex], r.issues, activePlan.sceneRequirements?.[r.sceneIndex])),
+          size: STILL_SIZE_LANDSCAPE,
+          cacheDir,
+          idempotencyKeys: repairOpKeys,
+          onBeforeStillDispatch: async ({ index, idempotencyKey }) => {
+            const key = idempotencyKey ?? repairOpKeys[index];
+            if (sr && key) await sr.store.markDispatched(key, { provider: 'openai', model: stillModel, providerRequestId: key });
+          },
+          onStillGenerated: async (info) => {
+            const key = repairOpKeys[info.index];
+            settledRepairCosts.set(info.index, { costUsd: info.costUsd, model: info.model });
+            if (sr && key) {
+              await sr.store.settle(key, {
+                actualUsd: info.costUsd,
+                provider: 'openai',
+                model: info.model,
+                providerRequestId: info.requestId ?? key,
+              });
+            }
+            await onStillGenerated(info);
+          },
+        });
+      } catch (error) {
+        const isUncertain = error instanceof UncertainSpendError;
+        if (sr) {
+          for (let fi = 0; fi < failing.length; fi += 1) {
+            if (!settledRepairCosts.has(fi)) {
+              await sr.store.markUncertain(repairOpKeys[fi], error instanceof Error ? error.message : String(error)).catch(() => undefined);
+            }
+          }
+          await sr.store.release(verifyOpKey, 'Replacement failed before verification').catch(() => undefined);
+        }
+        if (params.repairRecordStore) {
+          for (let fi = 0; fi < failing.length; fi += 1) {
+            if (!settledRepairCosts.has(fi)) {
+              await params.repairRecordStore.settleOutcome({
+                pipelineRunId: params.pipelineRunId,
+                operationKey: repairOpKeys[fi],
+                outcome: isUncertain ? 'uncertain' : 'failed',
+                actualCostUsd: null,
+              }).catch(() => undefined);
+            }
+          }
+        }
+        throw error;
+      }
+
       const retryIndexes = retry.promptIndexes ?? retry.imagePaths.map((_, k) => k);
       const replaced: Array<{ sceneIndex: number; imagePath: string }> = [];
       retryIndexes.forEach((fi, k) => {
@@ -275,10 +431,46 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
         replaced.push({ sceneIndex, imagePath: retry.imagePaths[k] });
       });
       regenerated = replaced.length;
-      const second = await runCheck(replaced);
+      if (sr) await sr.store.markDispatched(verifyOpKey);
+      let verifyCostUsd = 0;
+      const second = await checkStills({
+        topic: params.stillCheck!.topic,
+        direction: params.stillCheck!.direction,
+        visualStyle: params.stillCheck!.visualStyle,
+        stills: replaced.map((it) => ({
+          ...it,
+          narration: narrationFor(it.sceneIndex),
+          requirement: activePlan.sceneRequirements?.[it.sceneIndex],
+        })),
+        cacheDir,
+        retryGuard: params.stillCheck!.retryGuard,
+        beforeCall: async () => { await guard(); await params.stillCheck!.beforeCall?.(); },
+        onCall: async (llm, info) => {
+          verifyCostUsd += Number(llm.costUsd ?? 0);
+          await params.stillCheck!.onCall?.(llm, info);
+          await guard();
+        },
+      });
+      if (sr) await sr.store.settle(verifyOpKey, { actualUsd: verifyCostUsd });
       // A picture the provider refused to remake keeps its first image and its first issues.
       for (const r of second) finalIssues.set(r.sceneIndex, r.issues);
       finalIssues = new Map([...finalIssues].filter(([, issues]) => issues.length > 0));
+
+      if (params.repairRecordStore) {
+        for (let fi = 0; fi < failing.length; fi += 1) {
+          const f = failing[fi];
+          const paid = settledRepairCosts.get(fi);
+          const remaining = finalIssues.get(f.sceneIndex);
+          await params.repairRecordStore.settleOutcome({
+            pipelineRunId: params.pipelineRunId,
+            operationKey: repairOpKeys[fi],
+            outcome: remaining && remaining.length > 0 ? 'unresolved' : 'repaired',
+            actualCostUsd: paid ? paid.costUsd : 0,
+            provider: 'openai',
+            model: paid?.model ?? stillModel,
+          });
+        }
+      }
     }
     flaggedStills = [...finalIssues].map(([sceneIndex, issues]) => ({ sceneIndex, sceneId: activePlan.sceneMeanings?.scenes[sceneIndex]?.sceneId ?? `${finalScenes[sceneIndex].chapterIndex}:${sceneIndex}`, issues }));
     stillCheckSummary = {
@@ -289,10 +481,59 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
       stillFlagged: flaggedStills.length,
     };
     console.log(`[video_generation] run ${params.pipelineRunId} attempt ${params.attemptNumber}: picture check ${JSON.stringify(stillCheckSummary)}`);
+    // For critical scenes, a remaining material failure after the allowed pre-render repair pauses before render.
+    const unresolvedCritical = flaggedStills.find((f) => isCriticalSceneRequirement(activePlan.sceneRequirements?.[f.sceneIndex]));
+    if (unresolvedCritical) {
+      throw new UnresolvedCriticalSceneError({
+        sceneId: unresolvedCritical.sceneId,
+        sceneIndex: unresolvedCritical.sceneIndex,
+        reason: `remaining material check failure after repair: ${unresolvedCritical.issues.map((i) => `${i.kind}: ${i.detail}`).join('; ')}`,
+      });
+    }
   }
 
-  // Bind actual image bytes to each slot, recording any moderation substitution.
-  const assets = await bindSceneAssets({ sceneCount: finalScenes.length, imagePaths: stills.imagePaths, promptIndexes: stills.promptIndexes });
+  // Deterministic overlay composition for scenes with textMode === 'overlay' (after raw background check).
+  const overlayDir = path.join(workDir, 'overlays');
+  for (let k = 0; k < stills.imagePaths.length; k += 1) {
+    const sceneIdx = (stills.promptIndexes ?? stills.imagePaths.map((_, idx) => idx))[k];
+    const req = activePlan.sceneRequirements?.[sceneIdx];
+    if (req?.textMode === 'overlay' && req.exactText.length > 0) {
+      const composedPath = path.join(overlayDir, `attempt-${params.attemptNumber}-scene-${sceneIdx}.png`);
+      const composed = await composeTextOverlay({
+        inputImagePath: stills.imagePaths[k],
+        outputImagePath: composedPath,
+        requirement: req,
+        format: 'long',
+        captionsEnabled: false,
+      });
+      const verified = await verifyComposedOverlay({
+        composedImagePath: composed.outputPath,
+        expectedWidth: composed.width,
+        expectedHeight: composed.height,
+        requirement: req,
+        format: 'long',
+        captionsEnabled: false,
+        placements: composed.placements,
+      });
+      if (!verified.ok) {
+        throw new UnresolvedCriticalSceneError({
+          sceneId: req.sceneId,
+          sceneIndex: sceneIdx,
+          reason: verified.reason ?? 'overlay verification failed',
+        });
+      }
+      stills.imagePaths[k] = composed.outputPath;
+    }
+  }
+
+  // Bind actual image bytes to each slot, recording any moderation substitution (prohibited for critical scenes).
+  const assets = await bindSceneAssets({
+    sceneCount: finalScenes.length,
+    imagePaths: stills.imagePaths,
+    promptIndexes: stills.promptIndexes,
+    sceneRequirements: activePlan.sceneRequirements,
+    sceneIds: timeline.map((t) => t.sceneId),
+  });
 
   // 5. The picture: one silent segment per chapter, resumable, then joined with the finished audio.
   await guard();

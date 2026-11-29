@@ -3,7 +3,25 @@ import fs from 'node:fs/promises';
 import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
 import { chapterSceneSlots } from './plan-long';
 import { ProductionPlanSchema, type ProductionPlan } from './plan';
+import { isCriticalSceneRequirement, requirementFingerprint, type SceneRequirement } from './text-policy';
 import type { TimedScene } from './long-render';
+
+export class UnresolvedCriticalSceneError extends NonTransientStageError {
+  readonly sceneId: string;
+  readonly sceneIndex: number;
+  readonly reason: string;
+  constructor(params: { sceneId: string; sceneIndex: number; reason: string }) {
+    super(
+      `Unresolved critical scene ${params.sceneId} (index ${params.sceneIndex}): ${params.reason}. Completed work preserved; final render paused.`,
+      undefined,
+      { recoveryKind: 'unresolved_scene', sceneId: params.sceneId, sceneIndex: params.sceneIndex, reason: params.reason },
+    );
+    this.name = 'UnresolvedCriticalSceneError';
+    this.sceneId = params.sceneId;
+    this.sceneIndex = params.sceneIndex;
+    this.reason = params.reason;
+  }
+}
 
 export const sha256 = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 
@@ -39,16 +57,20 @@ export function validateScenePlan(plan: ProductionPlan, chapters: Array<{ text: 
 
 export type BoundSceneAsset = {
   sceneIndex: number;
+  sceneId: string;
   imagePath: string;
   imageSha256: string;
   sourceSceneIndex: number;
   substituted: boolean;
+  isCritical: boolean;
 };
 
 export async function bindSceneAssets(params: {
   sceneCount: number;
   imagePaths: string[];
   promptIndexes?: number[];
+  sceneRequirements?: Array<SceneRequirement | undefined>;
+  sceneIds?: string[];
 }): Promise<BoundSceneAsset[]> {
   const source = new Array<number | undefined>(params.sceneCount).fill(undefined);
   const paths = new Array<string | undefined>(params.sceneCount).fill(undefined);
@@ -61,15 +83,62 @@ export async function bindSceneAssets(params: {
     paths[index] = params.imagePaths[k];
     source[index] = index;
   });
-  for (let i = 1; i < paths.length; i++) if (!paths[i]) { paths[i] = paths[i - 1]; source[i] = source[i - 1]; }
-  for (let i = paths.length - 2; i >= 0; i--) if (!paths[i]) { paths[i] = paths[i + 1]; source[i] = source[i + 1]; }
+
+  // Sprint 6 Task 7: Check critical scenes BEFORE neighbour fallback.
+  // Every scene with an editorial role or required exact text is critical: prohibit neighbour substitution
+  // and mark unresolved before final render if its intended asset or authorized replacement is absent/invalid.
+  const criticalFlags = Array.from({ length: params.sceneCount }, (_, i) =>
+    isCriticalSceneRequirement(params.sceneRequirements?.[i]),
+  );
+  const idFor = (i: number) => params.sceneIds?.[i] ?? params.sceneRequirements?.[i]?.sceneId ?? `scene_${i}`;
+
+  for (let i = 0; i < params.sceneCount; i += 1) {
+    if (!criticalFlags[i]) continue;
+    const p = paths[i];
+    if (!p) {
+      throw new UnresolvedCriticalSceneError({
+        sceneId: idFor(i),
+        sceneIndex: i,
+        reason: 'intended asset is absent (neighbour substitution is prohibited for critical scenes)',
+      });
+    }
+    try {
+      const data = await fs.readFile(p);
+      if (!data.length) {
+        throw new UnresolvedCriticalSceneError({
+          sceneId: idFor(i),
+          sceneIndex: i,
+          reason: 'intended asset file is empty',
+        });
+      }
+    } catch (err) {
+      if (err instanceof UnresolvedCriticalSceneError) throw err;
+      throw new UnresolvedCriticalSceneError({
+        sceneId: idFor(i),
+        sceneIndex: i,
+        reason: 'intended asset file cannot be read or is missing on disk',
+      });
+    }
+  }
+
+  // Ordinary (non-critical) scenes retain neighbour fallback behavior.
+  for (let i = 1; i < paths.length; i++) if (!paths[i] && !criticalFlags[i]) { paths[i] = paths[i - 1]; source[i] = source[i - 1]; }
+  for (let i = paths.length - 2; i >= 0; i--) if (!paths[i] && !criticalFlags[i]) { paths[i] = paths[i + 1]; source[i] = source[i + 1]; }
   if (paths.some(p => !p)) throw new NonTransientStageError('No usable generated still exists for the long-form plan');
   const hashes = new Map<string, string>();
   return Promise.all(paths.map(async (p, i) => {
     const imagePath = p!;
     let imageSha256 = hashes.get(imagePath);
     if (!imageSha256) { imageSha256 = sha256(await fs.readFile(imagePath)); hashes.set(imagePath, imageSha256); }
-    return { sceneIndex: i, imagePath, imageSha256, sourceSceneIndex: source[i]!, substituted: source[i] !== i };
+    return {
+      sceneIndex: i,
+      sceneId: idFor(i),
+      imagePath,
+      imageSha256,
+      sourceSceneIndex: source[i]!,
+      substituted: source[i] !== i,
+      isCritical: criticalFlags[i],
+    };
   }));
 }
 
@@ -86,6 +155,7 @@ export function createSceneMapping(params: {
     const planScene = params.plan.longScenes![i];
     const asset = params.assets[i];
     const frameEndExclusive = frameStart + params.frames[i];
+    const req = params.plan.sceneRequirements?.[i];
     const row = {
       sceneId: scene.sceneId,
       chapterIndex: scene.chapterIndex,
@@ -94,6 +164,12 @@ export function createSceneMapping(params: {
       anchor: planScene.words,
       promptSha256: sha256(planScene.prompt),
       styledPromptSha256: sha256(params.styledPrompts[i]),
+      textMode: req?.textMode ?? 'none',
+      isCritical: asset.isCritical,
+      requirementSha256: requirementFingerprint(req),
+      ...(req?.editorialRole && req.editorialRole !== 'none' && { editorialRole: req.editorialRole }),
+      ...(req?.exactText?.length && { exactText: req.exactText }),
+      ...(req?.clueRevealPair && { clueRevealPair: req.clueRevealPair }),
       startSec: scene.startSec,
       endSec: scene.endSec,
       matchKind: scene.matchKind,

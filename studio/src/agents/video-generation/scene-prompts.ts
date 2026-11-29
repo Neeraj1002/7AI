@@ -3,8 +3,13 @@
 // (when the platform flag is on) the fixed safety clause, after the profile's own
 // negative rather than replacing it, then the no-marks rule (always, unless the brief asks otherwise).
 
+import type { SceneRequirement } from './text-policy';
+
 export const SAFETY_NEGATIVE_CLAUSE =
   'no logos or trademarks, no text or lettering in the image, no photorealistic depiction of an identifiable real person, no gore or graphic content';
+
+export const SAFETY_NEGATIVE_CLAUSE_GENERATED_TEXT =
+  'no logos or trademarks, no unrelated text or lettering in the image, no photorealistic depiction of an identifiable real person, no gore or graphic content';
 
 // Sprint 5 Task 8 (R6): the rule that goes on EVERY picture prompt, for every style and provider, whether or
 // not the platform safety flag is on. The image model draws brand logos and invented lettering on its own
@@ -12,6 +17,9 @@ export const SAFETY_NEGATIVE_CLAUSE =
 // a sentence about selling a site. Switched off only when the brief itself asks for logos or text on screen.
 export const NO_MARKS_CLAUSE =
   'no text, letters, numbers, signs, logos, brand names, trademarks, watermarks or readable writing anywhere in the image (show signs, screens, documents and labels blank or out of focus); no recognisable branded packaging or products; no ruins, decay, closure or mourning imagery unless the story states it';
+
+export const NO_UNRELATED_MARKS_CLAUSE =
+  'no unrelated text, letters, numbers, signs, logos, brand names, trademarks, watermarks or unrequested readable writing anywhere in the image; no recognisable branded packaging or products; no ruins, decay, closure or mourning imagery unless the story states it';
 
 // True only when the brief asks for brand marks or on-screen text and does not also forbid them.
 export function briefAllowsBrandMarks(brief: string | null | undefined): boolean {
@@ -29,12 +37,50 @@ export type SceneStyle = {
   allowBrandMarks?: boolean;
 };
 
-export function buildStyledScenePrompts(scenes: string[], style: SceneStyle): string[] {
-  return scenes.map((scene) => {
-    const parts = [scene];
-    if (style.stylePrompt) parts.push(`Style: ${style.stylePrompt}`);
-    const avoid = [style.negativePrompt, style.safetyNegatives ? SAFETY_NEGATIVE_CLAUSE : null, style.allowBrandMarks ? null : NO_MARKS_CLAUSE].filter(Boolean);
-    if (avoid.length > 0) parts.push(`Avoid: ${avoid.join('; ')}`);
-    return parts.join('. ');
-  });
+export function buildScenePromptForRequirement(
+  scene: string,
+  style: SceneStyle,
+  requirement?: SceneRequirement | null,
+): string {
+  const parts = [scene];
+  const mode = requirement?.textMode ?? 'none';
+
+  if (requirement) {
+    if (requirement.criticalElements.length > 0) {
+      parts.push(`Required visual elements: ${requirement.criticalElements.join(', ')}`);
+    }
+    if (mode === 'generated' && requirement.exactText.length > 0) {
+      const specs = requirement.exactText
+        .map((t) => `"${t.text}"${t.surfaceMaterial ? ` on ${t.surfaceMaterial}` : ''}${t.placement ? ` (${t.placement})` : ''}`)
+        .join(', ');
+      parts.push(`Exact in-art lettering required: ${specs}`);
+    } else if (mode === 'overlay') {
+      const zones = [...new Set(requirement.exactText.map((t) => t.placement ?? 'center'))].join(', ');
+      parts.push(`Clean text-free background; leave calm uncluttered space (${zones || 'center'}) for deterministic overlay composition`);
+    }
+  }
+
+  if (style.stylePrompt) parts.push(`Style: ${style.stylePrompt}`);
+
+  const safetyClause = style.safetyNegatives
+    ? (mode === 'generated' ? SAFETY_NEGATIVE_CLAUSE_GENERATED_TEXT : SAFETY_NEGATIVE_CLAUSE)
+    : null;
+  const marksClause = style.allowBrandMarks
+    ? null
+    : (mode === 'generated' ? NO_UNRELATED_MARKS_CLAUSE : NO_MARKS_CLAUSE);
+  const prohibited = requirement?.prohibitedElements?.length
+    ? requirement.prohibitedElements.join('; ')
+    : null;
+
+  const avoid = [style.negativePrompt, safetyClause, marksClause, prohibited].filter(Boolean);
+  if (avoid.length > 0) parts.push(`Avoid: ${avoid.join('; ')}`);
+  return parts.join('. ');
+}
+
+export function buildStyledScenePrompts(
+  scenes: string[],
+  style: SceneStyle,
+  requirements?: Array<SceneRequirement | undefined>,
+): string[] {
+  return scenes.map((scene, i) => buildScenePromptForRequirement(scene, style, requirements?.[i]));
 }

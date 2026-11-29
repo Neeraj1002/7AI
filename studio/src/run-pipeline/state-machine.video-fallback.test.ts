@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   completeStage: vi.fn(),
   insertReviewLog: vi.fn(),
   insertUsageEvent: vi.fn(),
+  sumUsageCostForRun: vi.fn(),
   checkBudget: vi.fn(),
 }));
 
@@ -41,6 +42,7 @@ vi.mock('../models/repositories/review-log.repository', async (orig) => ({
 vi.mock('../models/repositories/usage-event.repository', async (orig) => ({
   ...(await orig<object>()),
   insertUsageEvent: mocks.insertUsageEvent,
+  sumUsageCostForRun: mocks.sumUsageCostForRun,
 }));
 vi.mock('./budget-gate', async (orig) => ({ ...(await orig<object>()), checkBudget: mocks.checkBudget }));
 
@@ -67,6 +69,7 @@ beforeEach(() => {
   mocks.createStageAttempt.mockResolvedValue({ id: 'vr' });
   mocks.updatePipelineRun.mockImplementation(async (_id: string, patch: object) => ({ id: RUN_ID, ...patch }));
   mocks.checkBudget.mockResolvedValue({ ok: true });
+  mocks.sumUsageCostForRun.mockResolvedValue(0.10);
   mocks.reviewVideo.mockResolvedValue({ verdict: 'fail', rationale: 'generic analytics footage', multimodalRan: false });
   vi.spyOn(console, 'log').mockImplementation(() => undefined);
 });
@@ -74,8 +77,19 @@ beforeEach(() => {
 const lastPatch = () => mocks.updatePipelineRun.mock.calls.at(-1)![1];
 
 describe('runVideoReviewStage stock-footage fallback', () => {
-  it('at the cap a stock run gets exactly one ai-stills attempt, marked, with a visible log row', async () => {
+  it('at the cap without creator authorization, a stock run pauses in needs_attention instead of auto-switching', async () => {
     mocks.findPipelineRunById.mockResolvedValue(baseRun());
+    stages({ visualSource: 'stock-footage', attempt: 3 });
+    await runVideoReviewStage(RUN_ID);
+    expect(lastPatch()).toMatchObject({
+      status: 'needs_attention',
+      lastError: expect.stringContaining('creator authorization required'),
+    });
+    expect(lastPatch().creationOptionsMerge).toBeUndefined();
+  });
+
+  it('at the cap with explicit creator authorization and headroom, a stock run gets exactly one ai-stills attempt', async () => {
+    mocks.findPipelineRunById.mockResolvedValue(baseRun({ authorizedSourceSwitch: 'ai-stills' }));
     stages({ visualSource: 'stock-footage', attempt: 3 });
     await runVideoReviewStage(RUN_ID);
     expect(lastPatch()).toEqual({
@@ -87,6 +101,16 @@ describe('runVideoReviewStage stock-footage fallback', () => {
       expect.objectContaining({ agent: 'system', rationale: 'Switched to AI stills after stock footage failed review' }),
       expect.anything(),
     );
+  });
+
+  it('at the cap with explicit authorization but exhausted retryAllowanceUsd, pauses instead of bypassing allowance', async () => {
+    mocks.findPipelineRunById.mockResolvedValue(baseRun({ authorizedSourceSwitch: 'ai-stills', retryAllowanceUsd: 0.05 }));
+    // Default sumUsageCostForRun is mocked or 0; mock via prisma usageEvent aggregate if needed, or test with retryAllowanceUsd: 0
+    mocks.findPipelineRunById.mockResolvedValue(baseRun({ authorizedSourceSwitch: 'ai-stills', retryAllowanceUsd: 0 }));
+    stages({ visualSource: 'stock-footage', attempt: 3 });
+    await runVideoReviewStage(RUN_ID);
+    expect(lastPatch()).toMatchObject({ status: 'needs_attention' });
+    expect(lastPatch().creationOptionsMerge).toBeUndefined();
   });
 
   it('does not fall back below the cap (normal regeneration)', async () => {

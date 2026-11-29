@@ -38,6 +38,7 @@ model Tenant {
   // sprint3/BUSINESS_LOGIC.md for the full rationale.
   users                User[]
   notifications        Notification[]
+  spendReservations    SpendReservation[]
 
   @@map("tenants")
 }
@@ -172,6 +173,7 @@ model Channel {
   performanceSnapshots PerformanceSnapshot[]
   notifications        Notification[]
   agentCredential      AgentCredential?
+  spendReservations    SpendReservation[]
 
   // Sprint 4 Task 1: null (every existing channel) means "no profile": resolve
   // from legacy fields and platform defaults. See channel-profile/resolve.ts.
@@ -299,6 +301,8 @@ model PipelineRun {
   reviewLogs           ReviewLog[]
   usageEvents          UsageEvent[]
   performanceSnapshots PerformanceSnapshot[]
+  spendReservations    SpendReservation[]
+  visualRepairRecords  VisualRepairRecord[]
 
   @@index([tenantId, channelId], map: "idx_runs_tenant_channel")
   @@index([status], map: "idx_runs_status")
@@ -402,6 +406,8 @@ model UsageEvent {
   channel     Channel        @relation(fields: [channelId], references: [id])
   pipelineRun PipelineRun?   @relation(fields: [pipelineRunId], references: [id])
   stage       PipelineStage? @relation(fields: [stageId], references: [id])
+  spendReservations   SpendReservation[]
+  visualRepairRecords VisualRepairRecord[]
 
   @@index([tenantId, createdAt], map: "idx_usage_tenant_platform_time")
   @@index([pipelineRunId], map: "idx_usage_run")
@@ -547,4 +553,71 @@ model ChannelProfileVersion {
   @@unique([channelId, version])
   @@index([channelId], map: "idx_channel_profile_versions_channel")
   @@map("channel_profile_versions")
+}
+
+// Sprint 6 Task 7: durable pre-dispatch spend reservation & idempotency ledger.
+// Holds outstanding reservations ('reserved' | 'dispatched' | 'uncertain') so
+// concurrent workers and restarts cannot double-spend or bypass budgets/allowances.
+// Actual settled cost lives in UsageEvent (single source of actual cost).
+model SpendReservation {
+  id                    String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  operationKey          String    @unique @db.VarChar(255)
+  tenantId              String    @db.Uuid
+  channelId             String    @db.Uuid
+  pipelineRunId         String    @db.Uuid
+  approvedInputRevision String    @db.VarChar(128)
+  operationKind         String    @db.VarChar(64)
+  sceneKey              String?   @db.VarChar(80)
+  authorizedAttempt     Int
+  status                String    @db.VarChar(32)
+  reservedUsd           Decimal   @db.Decimal(10, 6)
+  actualUsd             Decimal?  @db.Decimal(10, 6)
+  provider              String?   @db.VarChar(50)
+  model                 String?   @db.VarChar(100)
+  providerRequestId     String?   @db.VarChar(255)
+  usageEventId          String?   @db.Uuid
+  errorMessage          String?   @db.Text
+  dispatchedAt          DateTime?
+  settledAt             DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  tenant      Tenant      @relation(fields: [tenantId], references: [id])
+  channel     Channel     @relation(fields: [channelId], references: [id])
+  pipelineRun PipelineRun @relation(fields: [pipelineRunId], references: [id])
+  usageEvent  UsageEvent? @relation(fields: [usageEventId], references: [id])
+
+  @@index([pipelineRunId, status], map: "idx_spend_reservations_run_status")
+  @@index([tenantId, status, createdAt], map: "idx_spend_reservations_tenant_status")
+  @@index([channelId, status, createdAt], map: "idx_spend_reservations_channel_status")
+  @@map("spend_reservations")
+}
+
+// Sprint 6 Task 7 (and Task 8): durable visual repair telemetry record.
+// Persists the resolved text mode ('none' | 'generated' | 'overlay') at dispatch time,
+// links to the operation reservation and UsageEvent, and keeps unknown cost (null) distinct from 0.
+model VisualRepairRecord {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  pipelineRunId    String   @db.Uuid
+  briefRevision    String   @db.VarChar(128)
+  presetKey        String?  @db.VarChar(64)
+  sceneId          String   @db.VarChar(80)
+  provider         String?  @db.VarChar(50)
+  model            String?  @db.VarChar(100)
+  defectCategory   String   @db.VarChar(64)
+  repairReason     String   @db.Text
+  operationKey     String   @db.VarChar(255)
+  resolvedTextMode String   @db.VarChar(20)
+  outcome          String   @db.VarChar(32)
+  actualCostUsd    Decimal? @db.Decimal(10, 6)
+  usageEventId     String?  @db.Uuid
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  pipelineRun PipelineRun @relation(fields: [pipelineRunId], references: [id])
+  usageEvent  UsageEvent? @relation(fields: [usageEventId], references: [id])
+
+  @@unique([pipelineRunId, operationKey], map: "idx_visual_repair_run_op")
+  @@index([pipelineRunId, createdAt], map: "idx_visual_repair_run_created")
+  @@map("visual_repair_records")
 }

@@ -73,16 +73,19 @@ export function rateLimitWaitMs(message: string): number {
   return Math.ceil((m[2].toLowerCase() === 'ms' ? value : value * 1000) + 1000);
 }
 
-async function generateOneStill(model: string, prompt: string, size: StillSize): Promise<OpenAI.Images.ImagesResponse> {
+async function generateOneStill(model: string, prompt: string, size: StillSize, idempotencyKey?: string): Promise<OpenAI.Images.ImagesResponse> {
+  const body = {
+    model,
+    prompt,
+    size,
+    quality: STILL_QUALITY,
+    n: 1 as const,
+  };
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return (await getClient().images.generate({
-        model,
-        prompt,
-        size,
-        quality: STILL_QUALITY,
-        n: 1,
-      })) as OpenAI.Images.ImagesResponse;
+      return (await (idempotencyKey
+        ? getClient().images.generate(body, { idempotencyKey })
+        : getClient().images.generate(body))) as OpenAI.Images.ImagesResponse;
     } catch (error) {
       if (error instanceof OpenAI.APIError && error.status === 429 && error.code !== 'insufficient_quota' && attempt < RATE_LIMIT_MAX_ATTEMPTS) {
         const waitMs = rateLimitWaitMs(error.message);
@@ -134,9 +137,11 @@ export async function generateStillsViaProvider(
         params.onProgress?.({ done: finished, total });
         continue;
       }
+      const idempotencyKey = params.idempotencyKeys?.[index];
+      await params.onBeforeStillDispatch?.({ index, prompt, idempotencyKey });
       let response: OpenAI.Images.ImagesResponse;
       try {
-        response = await generateOneStill(params.model, prompt, size);
+        response = await generateOneStill(params.model, prompt, size, idempotencyKey);
       } catch (error) {
         // A provider safety refusal of one scene (e.g. a minor in a medical
         // setting) is a property of that prompt, not an outage: skip the still
@@ -178,7 +183,13 @@ export async function generateStillsViaProvider(
       totalCostUsd += stillCostUsd;
       finished += 1;
       params.onProgress?.({ done: finished, total });
-      await params.onStillGenerated?.({ index, costUsd: stillCostUsd, model: params.model });
+      const requestId = (response as { _request_id?: string | null })._request_id ?? idempotencyKey;
+      await params.onStillGenerated?.({
+        index,
+        costUsd: stillCostUsd,
+        model: params.model,
+        ...(requestId !== undefined && { requestId }),
+      });
     }
 
     if (imagePaths.length === 0) {
