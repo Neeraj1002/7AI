@@ -1,3 +1,4 @@
+import { cleanGate1Notification } from '../../agents/script-review/presentation';
 import { z } from 'zod';
 import { router, publicProcedure } from '../trpc';
 import { listNotificationPageForUser, listNotificationsForUser } from '../../models/repositories/notification.repository';
@@ -18,7 +19,7 @@ export const notificationsRouter = router({
       // silently-wrong "someone's" inbox.
       return [];
     }
-    return listNotificationsForUser(ctx.userId);
+    return (await listNotificationsForUser(ctx.userId)).map(row => ({ ...row, message: cleanGate1Notification(row.message) }));
   }),
 
   // Sprint 5 Task 8 (R12): list returns only the newest 50 rows, which is about 7 or 8 runs once each run has
@@ -28,7 +29,8 @@ export const notificationsRouter = router({
     .input(z.object({ limit: z.number().int().min(1).max(500).optional(), cursor: z.string().uuid().optional() }).optional())
     .query(async ({ input, ctx }) => {
       if (!ctx.userId) return { items: [], nextCursor: null, total: 0 };
-      return listNotificationPageForUser(ctx.userId, input ?? {});
+      const page = await listNotificationPageForUser(ctx.userId, input ?? {});
+      return { ...page, items: page.items.map(row => ({ ...row, message: cleanGate1Notification(row.message) })) };
     }),
 
   // POST /notifications/register-push-token — Sprint 3 Task 7 (O1). The app

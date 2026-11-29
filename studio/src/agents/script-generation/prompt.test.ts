@@ -14,7 +14,7 @@ describe('script-generation prompt', () => {
   });
 
   it('brief-only adds the authoritative-facts rule', () => {
-    expect(buildSystemPrompt('brief-only')).toContain('Facts and figures stated in the brief are authoritative');
+    expect(buildSystemPrompt('brief-only')).toContain('Assess specific added factual claims against the supplied text');
   });
 
   it('passes the raw brief alongside topic and constraints', () => {

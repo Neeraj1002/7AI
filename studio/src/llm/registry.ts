@@ -32,13 +32,11 @@ export type RegistryEntry = {
 // `docs/execution/KNOWN_ISSUES_AND_BLOCKERS.md`). Changing a purpose's model or provider is a one-line
 // edit here, never a call-site change.
 //
-// `still-check` and `hard-cap-confirmation` have their own entries so that tuning the frame review
-// (`video-intelligence-own-draft`) or the script review (`script-review`) cannot change them. Each starts
-// as a copy of the entry it used to borrow.
+// `still-check` has its own entry so tuning `video-intelligence-own-draft` cannot change it.
 //
 // Output limits (LLM Registry task, R1): 16,000 for script generation, video planning and script
 // review; 4,000 for the small structured replies. Every one sits well above that stage's real peak,
-// and a cut-off retries once at double the limit with reasoning off (llm/index.ts). Reasoning stays
+// and, except for single-call script review, a cut-off retries once at double the limit with reasoning off (llm/index.ts). Reasoning stays
 // off everywhere; turning it on for one purpose is one line here.
 export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
   "intake-parsing": {
@@ -80,15 +78,6 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     model: "claude-haiku-4-5",
     label: "Still check",
     maxOutputTokens: 4_000,
-    reasoning: "off",
-  },
-
-  // Same model, limit and reasoning as `script-review` had when the hard-cap confirmation borrowed it.
-  "hard-cap-confirmation": {
-    provider: "anthropic",
-    model: "claude-sonnet-5-5",
-    label: "Hard-cap confirmation",
-    maxOutputTokens: 16_000,
     reasoning: "off",
   },
 
@@ -195,23 +184,7 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     reasoning: "off",
   },
 
-  // Sprint 6 Task 3 (Part B). The cold reader answers six short fields about a whole script, so it gets more room than
-  // a pair pick; the match check reads a few lines.
-  "story-cold-reader": {
-    provider: "anthropic",
-    model: "claude-sonnet-5-5",
-    label: "Story cold reader",
-    maxOutputTokens: 2_000,
-    reasoning: "off",
-  },
 
-  "story-promise-match": {
-    provider: "anthropic",
-    model: "claude-sonnet-5-5",
-    label: "Story promise match",
-    maxOutputTokens: 600,
-    reasoning: "off",
-  },
 };
 
 export function resolvePurpose(purpose: Purpose): RegistryEntry {

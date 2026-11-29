@@ -107,13 +107,14 @@ function ago(date: Date | null): string {
   return date ? relativeTime(date).replace(/ ago$/, '') : '';
 }
 
-function RunCard({ card, channel, needsYou }: { card: InboxCard; channel: { name: string; dot: string } | null; needsYou?: boolean }) {
-  const open = () => router.push({ pathname: '/run/[id]', params: { id: card.runId! } });
+export function RunCard({ card, channel, needsYou, onOpen }: { card: InboxCard; channel: { name: string; dot: string } | null; needsYou?: boolean; onOpen?: () => void }) {
+  const open = onOpen ?? (() => router.push({ pathname: '/run/[id]', params: { id: card.runId! } }));
   return (
     <View style={[styles.card, needsYou && styles.cardNeedsYou]}>
       <Text style={styles.title} numberOfLines={3}>
         {card.title}
       </Text>
+      {card.summary ? <Text style={styles.channel}>{card.summary}</Text> : null}
       <VideoChip videoKind={card.video?.videoKind} targetSeconds={card.video?.targetSeconds} />
       {channel ? (
         <View style={styles.channelLine}>

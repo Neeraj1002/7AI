@@ -1,3 +1,4 @@
+import { renderScriptContext, type ScriptContext } from '../../content-evidence/script-context';
 import type { ResolvedDirection } from '../../channel-profile/resolve';
 import { z } from 'zod';
 import { buildJsonRepairMessages, callLLM, CallLedger, describeJsonError, extractJsonObjectText, LLMCutOffError, spendLimitBeforeRetryError, type LLMMessage, type LLMResponse, type RetryGuard } from '../../llm';
@@ -67,6 +68,7 @@ export function longPace(params: Pick<GenerateScriptParams, 'briefText' | 'words
 }
 
 export type GenerateScriptParams = {
+  scriptContext?: ScriptContext;
   direction?: ResolvedDirection;
   hashtagsBase?: string[];
   topic: string;
@@ -116,6 +118,7 @@ export function buildUserMessage(params: GenerateScriptParams): string {
     throw new NonTransientStageError('Long-form evidence must use the effective brief-only policy');
   }
   const lines = [`Topic: ${params.topic}`];
+  if (params.scriptContext) lines.push(renderScriptContext(params.scriptContext));
   const isLong = params.videoKind === 'long';
   // R4: the raw brief as explicit extra context alongside topic/constraints,
   // not a replacement for them, so facts in it survive into the script.

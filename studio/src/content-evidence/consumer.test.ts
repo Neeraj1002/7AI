@@ -10,9 +10,7 @@ const packet = buildEvidencePacket({ briefText: 'The date may be 1812, according
   factPolicy: 'brief-only', sources: ['https://example.test/unfetched'] });
 const response = (text: string) => ({ text, usage: { inputTokens: 20, outputTokens: 20 },
   stopReason: 'stop', costUsd: '0.000001', provider: 'anthropic', model: 'mock' });
-const review = JSON.stringify({ scoreAudit: {rubricSubscores:['chapter-order','open-loop','factual-causality','brief-brand','hook-promise'].map(criterion=>({criterion,score:10,finding:null})),findings:[]}, score: 8, notes: 'ok', hookScore: 8, hookNotes: 'ok',
-  videoGenFit: { fitsLengthLimit: true, pacingRealistic: true, visualsProducible: true, flags: [] },
-  factualConcerns: [], styleGuideViolations: [] });
+const review = JSON.stringify({ findings: [] });
 beforeEach(() => mocks.callLLM.mockReset());
 
 it.each(['short', 'long'] as const)('gives %s writer and reviewer the identical factual block', videoKind => {
@@ -31,7 +29,7 @@ it.each(['short', 'long'] as const)('gives %s writer and reviewer the identical 
   }
 });
 
-it('validates before either paid call and retains the existing reviewer result shape', async () => {
+it('validates before either paid call and returns the actionable review contract', async () => {
   await expect(generateScript({ topic: 'bridge', constraints: [], evidence: { ...packet, briefText: 'tampered' } })).rejects.toThrow(/hash/);
   await expect(reviewScript({ scriptText: 's', captions: '', nicheDescription: 'n', evidence: packet, briefText: 'conflict' })).rejects.toThrow(/brief conflicts/);
   expect(mocks.callLLM).not.toHaveBeenCalled();
@@ -46,6 +44,6 @@ it('validates before either paid call and retains the existing reviewer result s
   expect(mocks.callLLM.mock.calls).toHaveLength(2);
   expect(mocks.callLLM.mock.calls[0][0].messages[0].content).toContain(renderEvidenceBlock(packet));
   expect(mocks.callLLM.mock.calls[1][0].messages[0].content).toContain(renderEvidenceBlock(packet));
-  expect(result.output).toMatchObject({ score: 10, factualConcerns: [], styleGuideViolations: [] });
-  expect(Object.keys(result).sort()).toEqual(['llm', 'output']);
+  expect(result.output).toMatchObject({ outcome: 'ready', findings: [] });
+  expect(Object.keys(result).sort()).toEqual(['calls', 'llm', 'output']);
 });

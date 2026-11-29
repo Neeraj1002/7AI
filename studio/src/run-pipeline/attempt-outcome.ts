@@ -1,3 +1,5 @@
+import { readReviewResult } from '../agents/script-review/review-result';
+import { presentScriptReview } from '../agents/script-review/presentation';
 import type { PipelineStage } from '../types';
 import { SCRIPT_REVIEW_AUTO_REJECT_THRESHOLD } from '../agents/script-review';
 
@@ -88,6 +90,10 @@ export function describeStageOutcome(stage: StageInfoInput): StageOutcomeInfo {
           ...(typeof output.reasonCode === 'string' && { reasonCode: output.reasonCode }),
           reason: typeof output.rationale === 'string' ? output.rationale : 'The video did not pass review',
         };
+      }
+      if (stage.stageName === 'script_review' && readReviewResult(output)) {
+        const review = presentScriptReview(output);
+        return { outcome: review.outcome === 'needs_attention' ? 'failed_review' : 'completed', reason: review.headline };
       }
       if (stage.stageName === 'script_review' && typeof output.score === 'number' && output.score < SCRIPT_REVIEW_AUTO_REJECT_THRESHOLD) {
         return {

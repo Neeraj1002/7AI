@@ -1,4 +1,3 @@
-import { scriptRetryFeedback } from '../agents/script-review/rules';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -10,7 +9,7 @@ import { planCheckpointHash, reusableLongPlan } from './long-plan-checkpoint';
 import { prisma } from '../models/prisma-client';
 import { buildPipelineTags } from '../story-tests/learning';
 import { resolveCommit } from '../api/system-info';
-import { runAngleStepForRun, notifyAngleWaiting, runScriptCheckForRun } from './story-tests-stage';
+import { runAngleStepForRun, notifyAngleWaiting } from './story-tests-stage';
 import {
   createPipelineRun,
   findPipelineRunById,
@@ -43,15 +42,11 @@ import { isInvalidGrant, noteYoutubeAuthFailure, YOUTUBE_RECONNECT_MESSAGE } fro
 import { failedCallMetadata, failureOutputFromError, failureUsageEvents, llmUsageRows, type FailureUsageFields } from './stage-failure';
 import { chosenAngleOf } from '../story-tests/view';
 import { generateScript, constraintsWithAngle, ScriptGenerationStoredSchema, type ScriptGenerationOutput } from '../agents/script-generation';
-import { evidenceRef, factualBaseline, type EvidenceRef } from '../content-evidence/packet';
+import { evidenceRef, factualBaseline } from '../content-evidence/packet';
 import { generationEvidenceSnapshot, reviewEvidenceSnapshot } from '../content-evidence/stage-snapshot';
 import { joinChapterTexts, parseChapterSheet } from '../agents/script-generation/long-form';
-import {
-  reviewScript,
-  SCRIPT_REVIEW_AUTO_REJECT_THRESHOLD,
-  MAX_SCRIPT_REVIEW_AUTO_RETRY_ATTEMPTS,
-  type ScriptReviewOutput,
-} from '../agents/script-review';
+export { runScriptReviewStage } from './script-review-stage';
+import { ScriptContextSchema } from '../content-evidence/script-context';
 import { requestGate1Decision } from '../agents/gate1';
 import { loadResolvedConfig } from './resolved-config';
 import { resolveChannelConfig } from '../channel-profile';
@@ -340,19 +335,7 @@ export async function runScriptGenerationStage(runId: string): Promise<PipelineR
   const previousAttempt = await findLatestAttempt(runId, 'script_generation');
   const attemptNumber = previousAttempt ? previousAttempt.attemptNumber + 1 : 1;
 
-  // Bugs Task 6 (R1) — same live-lookup shape as runVideoGenerationStage's
-  // own fixNotes resolution (not persisted via creationOptions): on a retry
-  // (attemptNumber > 1), find the most recent auto-reject ReviewLog Bugs
-  // Task 3/R3 already writes and forward its rationale. undefined on a
-  // genuine first attempt — no review exists yet to have rejected anything.
-  let fixNotes: string | undefined;
-  if (attemptNumber > 1) {
-    const reviewLogs = await listReviewLogsForRun(runId);
-    const latestAutoReject = [...reviewLogs]
-      .reverse()
-      .find((log) => log.agent === 'script-review' && log.verdict === 'auto-reject');
-    fixNotes = latestAutoReject?.rationale;
-  }
+  const fixNotes: string | undefined = undefined;
 
   // Sprint 4 Task 2: guide, length, fact policy and banned lists come from the
   // resolved config of the profile this run was created against.
@@ -367,6 +350,12 @@ export async function runScriptGenerationStage(runId: string): Promise<PipelineR
   const stageInput = {
     topic: run.intakeParsed.topic,
     constraints: constraintsWithAngle(run.intakeParsed.constraints, chosenAngle),
+    // Store null as well as a chosen angle: a later review must not infer a
+    // selection from the current intake when this draft had none.
+    chosenAngle,
+    scriptContext: ScriptContextSchema.parse({ version: 1, direction: config.direction, styleGuide: config.scriptGuide,
+      requirements: run.intakeParsed.constraints, chosenAngle, factPolicy: evidenceSelection.factPolicy ?? config.factPolicy,
+      permittedInvention: null, audienceGuidance: null }),
     styleGuide: config.scriptGuide,
     direction: config.direction,
     // Run override (Sprint 3 Task 9), else profile, else the platform default 45.
@@ -461,6 +450,7 @@ export async function runScriptGenerationStage(runId: string): Promise<PipelineR
     try {
       const { output, calls } = await generateScript({
         retryGuard: makeLlmRetryGuard(run),
+        scriptContext: stageInput.scriptContext,
         topic: stageInput.topic,
         constraints: stageInput.constraints,
         styleGuide: stageInput.styleGuide,
@@ -499,244 +489,6 @@ export async function runScriptGenerationStage(runId: string): Promise<PipelineR
         },
         tx,
       );
-    });
-  } catch (error) {
-    return await failStageAndEscalate(stage.id, runId, error);
-  }
-}
-
-// Runs (or re-runs, on resume, or on a Bugs Task 3 auto-retry loop-back) the
-// script_review stage — Week 2 Task 5, score-gated by Bugs Task 3 (R3). A
-// genuine technical failure (LLM error, malformed output) still routes to
-// needs_attention; a low *score* is a review outcome, not a stage failure,
-// but it now loops back into a fresh script_generation attempt instead of
-// reaching Gate 1 — see the runPatch computation below.
-// See docs/execution/week2/BUSINESS_LOGIC.md Section 3.
-export async function runScriptReviewStage(runId: string): Promise<PipelineRun> {
-  const run = await findPipelineRunById(runId);
-  if (!run) {
-    throw new Error(`PipelineRun ${runId} not found`);
-  }
-
-  const channel = await findChannelById(run.channelId);
-  if (!channel) {
-    throw new Error(`Channel ${run.channelId} not found`);
-  }
-
-  const scriptGenStage = await findLatestAttempt(runId, 'script_generation');
-  if (!scriptGenStage || scriptGenStage.status !== 'completed' || !scriptGenStage.output) {
-    throw new Error(
-      `PipelineRun ${runId} has no completed script_generation output — run script_generation before script_review`,
-    );
-  }
-  const scriptOutput: ScriptGenerationOutput = ScriptGenerationStoredSchema.parse(scriptGenStage.output);
-  const reviewEvidence = reviewEvidenceSnapshot(scriptGenStage.input, scriptGenStage.output);
-
-  await updatePipelineRun(runId, {
-    status: 'running',
-    currentStage: 'script_review',
-  });
-
-  const previousAttempt = await findLatestAttempt(runId, 'script_review');
-  const attemptNumber = previousAttempt ? previousAttempt.attemptNumber + 1 : 1;
-  const config = await loadResolvedConfig(run);
-  const stageInput = {
-    scriptText: scriptOutput.scriptText,
-    captions: scriptOutput.captions,
-    nicheDescription: channel.nicheDescription,
-    styleGuide: config.scriptGuide,
-    direction: config.direction,
-    ...(reviewEvidence.briefText !== undefined && { briefText: reviewEvidence.briefText }),
-    ...(reviewEvidence.evidence && { evidence: reviewEvidence.evidence }),
-    evidenceProvenance: reviewEvidence.provenance,
-    targetSeconds: config.targetSeconds,
-    bannedOpeners: config.bannedOpeners,
-    bannedEndings: config.bannedEndings,
-    // Sprint 4 Task 10 (R1): the long-form rubric inputs; a Short's stage input is unchanged.
-    ...(config.videoKind === 'long' && {
-      videoKind: 'long' as const,
-      chapterTitles: (scriptOutput.chapters ?? []).map((c) => c.title),
-      ...((scriptOutput as { lengthOutOfRange?: boolean }).lengthOutOfRange && { lengthOutOfRange: true }),
-    }),
-  };
-
-  const stage = await createStageAttempt({
-    pipelineRunId: runId,
-    stageName: 'script_review',
-    attemptNumber,
-    input: stageInput,
-  });
-
-  // Same per-attempt metering pattern as Script Generation — every real LLM
-  // call, including retries, writes its own UsageEvent row.
-  const attemptOnce = async (): Promise<ScriptReviewOutput & { evidenceRef?: EvidenceRef }> => {
-    try {
-      const { output, llm, calls } = await reviewScript({ ...stageInput, retryGuard: makeLlmRetryGuard(run) });
-      for (const reviewedCall of (calls ?? [llm]).flatMap(llmUsageRows)) await insertUsageEvent({
-        tenantId: run.tenantId,
-        channelId: run.channelId,
-        pipelineRunId: runId,
-        stageId: stage.id,
-        agent: 'script-review',
-        provider: reviewedCall.provider,
-        model: reviewedCall.model,
-        inputTokens: reviewedCall.inputTokens,
-        outputTokens: reviewedCall.outputTokens,
-        costUsd: reviewedCall.costUsd,
-        ...(reviewedCall.metadata ? { metadata: reviewedCall.metadata } : {}),
-      });
-      return stageInput.evidence ? { ...output, evidenceRef: evidenceRef(stageInput.evidence) } : output;
-    } catch (error) {
-      for (const usage of failureUsageEvents(error)) await insertUsageEvent({
-        tenantId: run.tenantId,
-        channelId: run.channelId,
-        pipelineRunId: runId,
-        stageId: stage.id,
-        agent: 'script-review',
-        ...usage,
-      });
-      throw error;
-    }
-  };
-
-  try {
-    const output = await withRetryAndCircuitBreaker(attemptOnce);
-
-    // Bugs Task 3 (R3) — same attemptNumber-based cap idiom
-    // runVideoReviewStage's own regen-cap decision already uses (below):
-    // computed once, up front, so every branch inside the transaction
-    // applies the exact same patch it would have applied outside one. Unlike
-    // the video-review cap (which escalates to needs_attention), exceeding
-    // this cap still reaches a human at Gate 1 — a genuinely hard brief
-    // shouldn't fail silently, per the founder's own instruction for this
-    // fix.
-    const belowThreshold = output.score < SCRIPT_REVIEW_AUTO_REJECT_THRESHOLD;
-    const autoRejectAndRetry = belowThreshold && attemptNumber <= MAX_SCRIPT_REVIEW_AUTO_RETRY_ATTEMPTS;
-    // Sprint 6 Task 3 (Part B): the cold reader reads the script that is going to Gate 1 (not one about to be rewritten),
-    // after Script Review has finished. Advisory and separate from the score; null when the feature is off.
-    const storyTest = autoRejectAndRetry
-      ? null
-      : await runScriptCheckForRun({ run, stageId: stage.id, scriptText: scriptOutput.scriptText, format: config.videoKind, persona: config.readerPersona });
-    const autoRetryCapReached = belowThreshold && !autoRejectAndRetry;
-
-    // Sprint 3 Task 9 (R2) — only the passing-score outcome is affected by
-    // the toggle; the below-threshold retry loop and the cap-reached-to-Gate-1
-    // fallback (autoRetryCapReached, above) are deliberately untouched — a
-    // channel that disabled Gate 1 still gets a human look at a script that
-    // never managed to clear the review bar.
-    const gate1AutoApprove = !belowThreshold && channel.approvalGateConfig.gate1Enabled === false;
-    // Created here (not inside the completing transaction below), mirroring
-    // every other stage's own createStageAttempt-then-complete split — only
-    // the completion + ReviewLog + run-advance need to commit atomically.
-    // Shaped exactly like runGate1Stage's own approve-outcome gate1 row, so
-    // runVideoReviewStage/runPublishingStage's later reads of it can't tell
-    // an auto-approve apart from a human one.
-    const gate1AutoApproveStage = gate1AutoApprove
-      ? await createStageAttempt({
-          pipelineRunId: runId,
-          stageName: 'gate1',
-          attemptNumber: ((await findLatestAttempt(runId, 'gate1'))?.attemptNumber ?? 0) + 1,
-          input: { scriptText: scriptOutput.scriptText, reviewScore: String(output.score) },
-        })
-      : null;
-
-    const runPatch: Parameters<typeof updatePipelineRun>[1] = autoRejectAndRetry
-      ? { status: 'running', currentStage: 'script_generation' }
-      : gate1AutoApproveStage
-        ? { status: 'running', currentStage: nextStageAfter('gate1') }
-        : { status: 'paused_gate1', currentStage: nextStageAfter('script_review') };
-
-    // The stage always completes once a well-formed review comes back,
-    // regardless of score — a low score is a review outcome, not a stage
-    // failure. Stage completion, the ReviewLog entry/entries, and the run's
-    // next transition all commit as one transaction (B1 fix) — a crash
-    // between them used to risk a completed stage with no ReviewLog row,
-    // which gate1 depends on to find the review score/notes.
-    return await prisma.$transaction(async (tx) => {
-      await completeStage(stage.id, storyTest ? { ...output, storyTest } : output, tx);
-
-      const flagsNote =
-        output.videoGenFit.flags.length > 0
-          ? ` Video-gen-fit flags: ${output.videoGenFit.flags.join('; ')}.`
-          : '';
-      // Sprint 4 Task 2: factualConcerns and styleGuideViolations are no longer
-      // folded into this rationale. Gate 1 renders them as their own labelled
-      // blocks from the stage output, and runs.get returns them as
-      // `scriptReview`; keeping them here too would show each twice.
-      // G3 (Sprint 2 Task 4): same reasoning — the hook score/notes reach
-      // the founder at Gate 1 in the same rationale text, not just the raw
-      // stage output only a direct DB query would surface.
-      const hookNote = ` Hook (first 1-2s) score: ${output.hookScore}/10 — ${output.hookNotes}`;
-      // R3: when the auto-retry cap is reached, this is the ReviewLog whose
-      // rationale runGate1Stage reads as reviewNotes — flag it here so the
-      // founder sees why a low-scoring script still reached Gate 1.
-      const autoRetryCapNote = autoRetryCapReached
-        ? ` [Auto-retry limit reached (${MAX_SCRIPT_REVIEW_AUTO_RETRY_ATTEMPTS}) — sent to Gate 1 despite low score.]`
-        : '';
-      await insertReviewLog(
-        {
-          tenantId: run.tenantId,
-          channelId: run.channelId,
-          pipelineRunId: runId,
-          stageId: stage.id,
-          agent: 'script-review',
-          verdict: String(output.score),
-          rationale: `${output.notes}${flagsNote}${hookNote}${autoRetryCapNote}`,
-        },
-        tx,
-      );
-
-      // R3: a separate, clearly-labeled row recording the auto-reject
-      // decision itself — kept distinct from the score-verdict row above so
-      // "what was the review" and "what did the system do about it" are two
-      // separately readable facts in the run's history, not conflated.
-      if (autoRejectAndRetry) {
-        await insertReviewLog(
-          {
-            tenantId: run.tenantId,
-            channelId: run.channelId,
-            pipelineRunId: runId,
-            stageId: stage.id,
-            agent: 'script-review',
-            verdict: 'auto-reject',
-            rationale: scriptRetryFeedback(output),
-          },
-          tx,
-        );
-      }
-
-      // Sprint 3 Task 9 (R2) — completes the synthetic gate1 row created
-      // above with the exact same output shape runGate1Stage's own approve
-      // path writes, and a separate agent:'system' ReviewLog row (distinct
-      // from the script-review score row above, same "what was the review"
-      // vs "what did the system do about it" split R3 already established)
-      // so the run's history plainly shows Gate 1 was skipped, not silently
-      // absent.
-      if (gate1AutoApproveStage) {
-        await completeStage(
-          gate1AutoApproveStage.id,
-          {
-            outcome: 'approve',
-            sanctionedScriptText: scriptOutput.scriptText,
-            ...(scriptOutput.chapters && { chapters: scriptOutput.chapters }),
-          },
-          tx,
-        );
-        await insertReviewLog(
-          {
-            tenantId: run.tenantId,
-            channelId: run.channelId,
-            pipelineRunId: runId,
-            stageId: gate1AutoApproveStage.id,
-            agent: 'system',
-            verdict: 'auto-approve',
-            rationale: `Gate 1 disabled for this channel — auto-approved a passing script-review score of ${output.score}.`,
-          },
-          tx,
-        );
-      }
-
-      return await updatePipelineRun(runId, runPatch, tx);
     });
   } catch (error) {
     return await failStageAndEscalate(stage.id, runId, error);
@@ -789,7 +541,7 @@ export async function runGate1Stage(runId: string): Promise<PipelineRun> {
           pipelineRunId: runId,
           stageName: 'gate1',
           attemptNumber: previousAttempt ? previousAttempt.attemptNumber + 1 : 1,
-          input: { scriptText: scriptOutput.scriptText, reviewScore: latestReview.verdict },
+          input: { scriptText: scriptOutput.scriptText, reviewOutcome: latestReview.verdict },
         });
 
   if (isRestartReopen) {
@@ -818,14 +570,15 @@ export async function runGate1Stage(runId: string): Promise<PipelineRun> {
     channelName: channel.name,
     briefText: run.briefText,
     scriptText: scriptOutput.scriptText,
-    reviewScore: latestReview.verdict,
-    reviewNotes: latestReview.rationale,
+    review: reviewStage?.output ?? { notes: latestReview.rationale },
     restarted: isRestartReopen,
     factualConcerns: reviewOut.factualConcerns,
     styleGuideViolations: reviewOut.styleGuideViolations,
     sources: run.creationOptions?.sources,
     repeatTopic,
   });
+
+  if (outcome.type === 'review_refreshed') return (await findPipelineRunById(runId))!;
 
   const recordGate1Outcome = async (): Promise<PipelineRun> => {
     if (outcome.type === 'reject') {

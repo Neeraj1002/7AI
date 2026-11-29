@@ -1,3 +1,4 @@
+import { readReviewResult, type ReviewResult } from '../agents/script-review/review-result';
 import type { ResolvedDirection } from '../channel-profile/resolve';
 import { sentenceSpans } from '../agents/script-review/numbers';
 import type { PackagingRecord } from '../packaging/record';
@@ -59,6 +60,7 @@ export function readPipelineTags(intakeOutput: unknown): PipelineTags | null {
 }
 
 export type LearningRecord = {
+  scriptReview: ReviewResult | null;
   version: 1;
   runId: string;
   channelId: string;
@@ -115,6 +117,7 @@ export function buildLearningRecord(params: {
   const chosenTitle = params.packaging?.chosen?.title ?? null;
   return {
     version: 1,
+    scriptReview: readReviewResult(params.scriptReviewOutput),
     runId: params.run.id,
     channelId: params.run.channelId,
     tenantId: params.run.tenantId,

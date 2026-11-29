@@ -39,6 +39,7 @@ export type InboxCard = {
   runId: string | null;
   channelId: string | null;
   title: string;
+  summary?: string;
   /** Set for a long video, so the card can show the "Video · {n} min" chip. */
   video?: { videoKind: string | undefined; targetSeconds: number | undefined };
   /** Which review the "Review …" button opens; null on a card that needs nothing. */
@@ -146,6 +147,8 @@ export function buildInboxCards(
   for (const [key, group] of groups) {
     const newest = [...group].sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt))[0];
     const latestAt = asDate(newest.createdAt) ?? new Date(0);
+    const reviewNotice = [...group].filter(n => gateOf(n.message) === 1).sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt))[0];
+    const summary = reviewNotice ? firstLine(reviewNotice.message) : undefined;
     const run = newest.threadKey ? runById.get(newest.threadKey) : undefined;
     const open = group.filter((n) => n.kind === 'approval_request' && !n.resolvedAt);
     const openGate = open.map((n) => gateOf(n.message)).find((g): g is 1 | 2 => g !== null) ?? null;
@@ -157,6 +160,7 @@ export function buildInboxCards(
         runId: run.id,
         channelId: run.channelId,
         title: runTopic(run),
+        ...(summary && { summary }),
         video: chipFromRun(run),
         gate: waitingGate,
         steps: runTimeline(run, group),
@@ -170,6 +174,7 @@ export function buildInboxCards(
         runId: newest.threadKey,
         channelId: null,
         title: firstLine(newest.message),
+        ...(summary && { summary }),
         gate: openGate,
         steps: null,
         latestAt,

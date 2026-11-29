@@ -1,3 +1,4 @@
+vi.mock('../../models/repositories/usage-event.repository', async original => ({ ...await original<object>(), sumUsageCostForRun: async () => 0, listUsageCostByStage: async () => new Map() }));
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({

@@ -1,3 +1,6 @@
+import { presentScriptReview } from '../../agents/script-review/presentation';
+import { readReviewResult } from '../../agents/script-review/review-result';
+import { retryScriptReviewStage, scriptReviewBudgetReason, scriptReviewInProgress, ScriptReviewConflict } from '../../run-pipeline/script-review-stage';
 import { isLegacyPlannerRecoveryCandidate, legacyPlannerRecoveryCheckpoint, latestPlanningFixNotes } from '../../run-pipeline/legacy-planner-recovery';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
@@ -246,19 +249,24 @@ export function deriveReviewNotRun(
 // violations plus the run's explicit sources. null before any review exists.
 export function deriveScriptReview(
   run: Pick<PipelineRun, 'creationOptions'>,
-  stages: Pick<PipelineStage, 'stageName' | 'status' | 'attemptNumber' | 'output'>[],
+  stages: (Pick<PipelineStage, 'stageName' | 'status' | 'attemptNumber' | 'output'> & Partial<Pick<PipelineStage, 'id' | 'input'>>)[],
 ) {
   const latest = stages
-    .filter((s) => s.stageName === 'script_review' && s.status === 'completed' && s.output)
+    .filter((s) => s.stageName === 'script_review')
     .sort((a, b) => b.attemptNumber - a.attemptNumber)[0];
   if (!latest) return null;
-  const out = latest.output as { factualConcerns?: string[]; styleGuideViolations?: string[] };
+  const inProgress = latest.status === 'running';
+  const view = presentScriptReview(inProgress ? null : latest.output);
   return {
-    factualConcerns: out.factualConcerns ?? [],
-    styleGuideViolations: out.styleGuideViolations ?? [],
+    ...view,
+    ...(inProgress && { outcome: null, legacy: false, findings: [], attention: [], optional: [],
+      badge: 'Review in progress', headline: 'Reviewing your script', summary: 'Your saved draft is available below.' }),
+    state: inProgress ? 'in_progress' as const : 'completed' as const,
+    reviewAttemptId: latest.id ?? null,
+    // Additive arrays keep older deployed clients able to parse the response.
+    factualConcerns: view.attention.map(f => f.explanation),
+    styleGuideViolations: [],
     sources: run.creationOptions?.sources ?? [],
-    // Sprint 4 Task 5 (B16): the non-blocking repeat-topic warning, stored on the
-    // intake stage output (not only in the Gate 1 message). null when none.
     repeatTopic: intakeRepeatTopic(stages),
   };
 }
@@ -495,6 +503,16 @@ async function getRunDetail(id: string, ctx: Context) {
     // Sprint 4 Task 2: what the Gate 1 screen shows beyond the score, in one
     // stable place (derived from stage output and creationOptions, not stored).
     scriptReview: deriveScriptReview(run, stages),
+    scriptReviewRetry: await (async () => {
+      const latest = [...stages].filter(s => s.stageName === 'script_review').sort((a, b) => b.attemptNumber - a.attemptNumber)[0];
+      const generation = [...stages].filter(s => s.stageName === 'script_generation' && s.status === 'completed').sort((a, b) => b.attemptNumber - a.attemptNumber)[0];
+      const result = readReviewResult(latest?.output);
+      const pending = scriptReviewInProgress(run.id) || latest?.status === 'running';
+      const eligible = !pending && run.status === 'paused_gate1' && result?.outcome === 'unavailable' && result.generationAttemptId === generation?.id;
+      const reason = eligible ? await scriptReviewBudgetReason(run) : null;
+      return { available: eligible && !reason, reason,
+        pending, generationAttemptId: generation?.id ?? null, reviewAttemptId: latest?.id ?? null };
+    })(),
     // Gate 2 quality checks of the latest completed video_review, with per-row warn flags
     // (qualityMetrics.rows.<row>.warn). null when the run has no measured metrics.
     qualityMetrics: deriveQualityMetrics(
@@ -1077,6 +1095,21 @@ export const runsRouter = router({
   // raw reply-string grammar agents/gate1/index.ts's parseGateReply already
   // parses (approve / "reject <reason>" / free text = edit) — no duplicate
   // parsing logic here.
+  retryScriptReview: publicProcedure
+    .input(z.object({ runId: z.string().uuid(), generationAttemptId: z.string().uuid(), reviewAttemptId: z.string().uuid() }))
+    .mutation(async ({ input, ctx }) => {
+      const channel = await assertGateOwnership(input.runId, ctx);
+      if (!channel.isActive) throw new TRPCError({ code: 'BAD_REQUEST', message: 'This channel is archived.' });
+      try {
+        const run = await retryScriptReviewStage(input.runId, input);
+        if (!isActivelyDriven(run.id, run.updatedAt)) continuePipelineInBackground(run.id);
+        return { outcome: run.status };
+      } catch (error) {
+        if (error instanceof ScriptReviewConflict) throw new TRPCError({ code: 'CONFLICT', message: error.message });
+        throw error;
+      }
+    }),
+
   gate1: publicProcedure
     .input(
       z.discriminatedUnion('action', [
@@ -1087,6 +1120,8 @@ export const runsRouter = router({
     )
     .mutation(async ({ input, ctx }) => {
       await assertGateOwnership(input.runId, ctx);
+
+      if (scriptReviewInProgress(input.runId)) throw new TRPCError({ code: 'CONFLICT', message: 'Script review is in progress. Wait for it to finish before deciding.' });
 
       // Sprint 4 Task 9 (R2.5): a long script is edited as "## Title" chapter sections; refuse an edit
       // that does not parse into a valid chapter list (chapter-bounds.ts) before it reaches the pipeline.

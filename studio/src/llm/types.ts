@@ -12,7 +12,6 @@ export const PURPOSES = [
   'video-intelligence-own-draft',
   // Prompt tidy-up: the two checks that used to borrow another purpose's entry, each now tuned on its own.
   'still-check',
-  'hard-cap-confirmation',
   'video-production-planning',
   'metadata-generation',
   // Sprint 6 Task 1 (curiosity packaging): the brief, the six concepts, and the text-only cold reader.
@@ -28,8 +27,6 @@ export const PURPOSES = [
   'story-angles',
   'story-pair-reader',
   // Sprint 6 Task 3 (Part B): the cold reader of the finished script, and its promise-match check.
-  'story-cold-reader',
-  'story-promise-match',
 ] as const;
 export type Purpose = (typeof PURPOSES)[number];
 

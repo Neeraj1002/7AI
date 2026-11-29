@@ -1,3 +1,4 @@
+import { formatScriptReview, presentScriptReview } from '../script-review/presentation';
 import { composeNotificationChannel, resolveNotificationRecipients } from '../../notifications';
 import type { Channel } from '../../types';
 
@@ -13,7 +14,7 @@ export type GateDecision =
   | { type: 'approve' }
   | { type: 'reject'; reason: string }
   | { type: 'edit'; editedScriptText: string };
-export type Gate1Outcome = GateDecision & { approvedByUserId: string | null };
+export type Gate1Outcome = (GateDecision | { type: 'review_refreshed' }) & { approvedByUserId: string | null };
 
 // "approve" — case-insensitive, exact match preferred over fuzzy matching:
 // a false-positive fuzzy match (e.g. matching "approved!" or "not approve")
@@ -46,8 +47,9 @@ export function formatGateMessage(params: {
   channelName: string;
   briefText: string;
   scriptText: string;
-  reviewScore: string;
-  reviewNotes: string;
+  reviewScore?: string;
+  review?: unknown;
+  reviewNotes?: string;
   // Week 5 Task 3 (restart-safe gates): true when this message is a
   // re-prompt after a process restart re-opened an already-pending gate,
   // not a fresh gate — worth saying plainly so it doesn't read as a
@@ -65,7 +67,7 @@ export function formatGateMessage(params: {
   const block = (label: string, items: string[] | undefined): string[] =>
     items && items.length > 0 ? [``, `${label}:`, ...items.map((item) => `- ${item}`)] : [];
   return [
-    `Gate 1 — ${params.channelName}`,
+    `Gate 1 — ${params.channelName}: ${presentScriptReview(params.review ?? { notes: params.reviewNotes, factualConcerns: params.factualConcerns, styleGuideViolations: params.styleGuideViolations }).headline}`,
     ...(params.restarted
       ? ['(Re-sending after a restart — this gate was already open, waiting on your reply.)']
       : []),
@@ -75,10 +77,7 @@ export function formatGateMessage(params: {
     `Script:`,
     params.scriptText,
     ``,
-    `Review score: ${params.reviewScore}/10`,
-    `Review notes: ${params.reviewNotes}`,
-    ...block('Factual concerns', params.factualConcerns),
-    ...block('Style guide violations', params.styleGuideViolations),
+    formatScriptReview(params.review ?? { notes: params.reviewNotes, factualConcerns: params.factualConcerns, styleGuideViolations: params.styleGuideViolations }),
     ...block('Sources cited in brief', params.sources),
     ...(params.repeatTopic
       ? [
@@ -97,8 +96,9 @@ export async function requestGate1Decision(params: {
   channelName: string;
   briefText: string;
   scriptText: string;
-  reviewScore: string;
-  reviewNotes: string;
+  reviewScore?: string;
+  review?: unknown;
+  reviewNotes?: string;
   restarted?: boolean;
   factualConcerns?: string[];
   styleGuideViolations?: string[];
@@ -117,6 +117,6 @@ export async function requestGate1Decision(params: {
     channelId: params.channel.id,
     userIds: recipients.map((user) => user.id),
   });
-  const { reply, userId } = await channel.requestApproval({ threadKey: params.runId, message });
-  return { ...parseGateReply(reply), approvedByUserId: userId };
+  const { reply, userId, refreshGate } = await channel.requestApproval({ threadKey: params.runId, message });
+  return refreshGate ? { type: 'review_refreshed', approvedByUserId: null } : { ...parseGateReply(reply), approvedByUserId: userId };
 }

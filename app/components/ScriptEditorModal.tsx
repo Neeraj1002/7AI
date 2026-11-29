@@ -112,7 +112,8 @@ function EditorBody({ initialText, isLong, bounds, pending, error, onClose, onSa
       {error ? <Text style={styles.error}>{error}</Text> : null}
 
       <View style={[styles.footer, { paddingBottom: space.md + insets.bottom }]}>
-        <PrimaryButton label="Save edit" loading={pending} disabled={blocked} onPress={() => onSave(text.trim())} />
+        <Text style={styles.hint}>Saving approves this edited script and continues the run.</Text>
+        <PrimaryButton label="Save and continue" loading={pending} disabled={blocked} onPress={() => onSave(text.trim())} />
       </View>
     </KeyboardAvoidingView>
   );
@@ -143,5 +144,5 @@ const styles = StyleSheet.create({
   },
   warnLine: { ...type.body, fontSize: 13, color: color.warnText, paddingHorizontal: space.lg, paddingTop: space.sm },
   error: { ...type.body, color: color.danger, paddingHorizontal: space.lg, paddingTop: space.sm },
-  footer: { paddingHorizontal: space.lg, paddingTop: space.md },
+  footer: { gap: space.xs, paddingHorizontal: space.lg, paddingTop: space.md },
 });
