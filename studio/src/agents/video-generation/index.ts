@@ -527,6 +527,7 @@ export async function generateVideo(params: {
   let shortWindows: Array<{ startMs: number; endMs: number }>;
   let shortAssets: BoundSceneAsset[] | undefined;
   let shortStyledPrompts: string[] | undefined;
+  const shortOverlayBoxes: Array<{ sceneId: string; box: { x: number; y: number; width: number; height: number } }> = [];
 
   if (params.plan.visualSource === 'ai-stills') {
     // R7: frame zero is the brief's one thing to look at, when the script names it; every other still is the planner's.
@@ -608,6 +609,9 @@ export async function generateVideo(params: {
             sceneIndex: sceneIdx,
             reason: verified.reason ?? 'overlay verification failed',
           });
+        }
+        for (const p of composed.placements) {
+          shortOverlayBoxes.push({ sceneId: req.sceneId, box: p.box });
         }
         rawPaths[k] = composed.outputPath;
       }
@@ -822,21 +826,28 @@ export async function generateVideo(params: {
   const audioProblem = audioTimelineProblem(await probeAudioTimeline(videoPath));
   if (audioProblem) throw new NonTransientStageError(audioProblem);
 
-  const shortSceneMapping = createShortSceneMapping({
-    plan: params.plan,
-    windows: shortWindows,
-    assets: shortAssets,
-    styledPrompts: shortStyledPrompts,
-    fps: VIDEO_FPS,
-    cutIdentity: {
-      attemptNumber: params.attemptNumber,
-      videoPath,
-      frameCount: Math.max(1, Math.round(durationSeconds * VIDEO_FPS)),
-      durationSec: durationSeconds,
-      visualSource: params.plan.visualSource,
-      videoKind: 'short',
-    },
-  });
+  const shortSceneMapping = {
+    ...createShortSceneMapping({
+      plan: params.plan,
+      windows: shortWindows,
+      assets: shortAssets,
+      styledPrompts: shortStyledPrompts,
+      fps: VIDEO_FPS,
+      cutIdentity: {
+        attemptNumber: params.attemptNumber,
+        videoPath,
+        frameCount: Math.max(1, Math.round(durationSeconds * VIDEO_FPS)),
+        durationSec: durationSeconds,
+        visualSource: params.plan.visualSource,
+        videoKind: 'short',
+      },
+    }),
+    ...(captionsEnabled && captionSegments.length > 0 && {
+      captionCues: captionSegments.map((c) => ({ startMs: c.startMs, endMs: c.endMs, text: c.text })),
+    }),
+    ...(shortOverlayBoxes.length > 0 && { overlayBoxes: shortOverlayBoxes }),
+    audioDurationSeconds: durationSeconds,
+  };
   const sceneMappingPath = path.join(outputDir, `${params.attemptNumber}.scene-mapping.json`);
   await fs.writeFile(sceneMappingPath, JSON.stringify(shortSceneMapping, null, 2), 'utf-8');
 

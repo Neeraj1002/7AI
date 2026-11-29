@@ -72,6 +72,7 @@ type PendingPaidAction = 'rereview' | 'full_remake' | 'switch_to_ai_stills' | nu
 
 export function Gate2VideoReviewCard({
   review,
+  cutKey,
   fallbackPassed,
   fallbackRationale,
   regensUsed,
@@ -87,6 +88,7 @@ export function Gate2VideoReviewCard({
   embeddedQuality,
 }: {
   review: Gate2VideoReviewData | null | undefined;
+  cutKey?: string;
   fallbackPassed?: boolean;
   fallbackRationale?: string;
   regensUsed?: number;
@@ -102,7 +104,6 @@ export function Gate2VideoReviewCard({
   embeddedQuality?: React.ReactNode;
 }) {
   const [confirmAction, setConfirmAction] = useState<PendingPaidAction>(null);
-  const [authKeySeed, setAuthKeySeed] = useState(0);
 
   const status = review?.status ?? (fallbackPassed === undefined ? 'review_unavailable' : fallbackPassed ? 'clean' : 'material_defect');
   const chip =
@@ -115,11 +116,10 @@ export function Gate2VideoReviewCard({
           : ({ kind: 'failed', label: 'Needs review' } as const);
 
   const openConfirm = (action: Exclude<PendingPaidAction, null>) => {
-    setAuthKeySeed((n) => n + 1);
     setConfirmAction(action);
   };
 
-  const authKey = confirmAction ? `${confirmAction}-${authKeySeed}` : '';
+  const authKey = confirmAction ? `${cutKey ?? 'gate2'}:${confirmAction}` : '';
 
   const confirmCopy = (() => {
     if (confirmAction === 'rereview') {
@@ -336,16 +336,16 @@ export function Gate2VideoReviewCard({
 
 const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.sm },
-  title: { ...type.cardTitle, color: color.ink },
+  title: { ...type.sectionTitle, color: color.ink },
   meta: { ...type.meta, color: color.muted },
   bodyText: { ...type.body, color: color.ink },
-  sectionLabel: { ...type.label, color: color.ink, fontFamily: font.semibold },
+  sectionLabel: { ...type.meta, color: color.ink, fontFamily: font.semibold },
   list: { gap: space.xs },
   sectionBox: { backgroundColor: color.surface2, borderRadius: radius.md, padding: space.sm, gap: 4 },
-  findingBox: { backgroundColor: color.failBg, borderRadius: radius.md, padding: space.sm, gap: 4 },
+  findingBox: { backgroundColor: color.accentSoft, borderRadius: radius.md, padding: space.sm, gap: 4 },
   suggestionBox: { backgroundColor: color.surface2, borderRadius: radius.md, padding: space.sm, gap: 4 },
   findingTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.sm },
-  findingMeta: { ...type.label, color: color.ink },
+  findingMeta: { ...type.meta, color: color.ink, fontFamily: font.semibold },
   seekBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -355,13 +355,13 @@ const styles = StyleSheet.create({
     borderRadius: radius.pill,
     backgroundColor: color.accentSoft,
   },
-  seekText: { ...type.label, color: color.accentText },
+  seekText: { ...type.meta, color: color.accentText, fontFamily: font.semibold },
   bannerNeutral: { backgroundColor: color.okBg, borderRadius: radius.md, padding: space.sm, gap: 2 },
-  bannerTitle: { ...type.label, color: color.okText, fontFamily: font.semibold },
+  bannerTitle: { ...type.meta, color: color.okText, fontFamily: font.semibold },
   bannerWarn: { backgroundColor: color.warnBg, borderRadius: radius.md, padding: space.sm, gap: space.xs },
-  bannerWarnTitle: { ...type.label, color: color.warnText, fontFamily: font.semibold },
+  bannerWarnTitle: { ...type.meta, color: color.warnText, fontFamily: font.semibold },
   bannerWarnText: { ...type.meta, color: color.warnText },
-  actionsBox: { borderTopWidth: 1, borderTopColor: color.line, paddingTop: space.sm, gap: space.sm },
+  actionsBox: { borderTopWidth: 1, borderTopColor: color.border, paddingTop: space.sm, gap: space.sm },
   optionRow: { gap: space.xs },
   disabledHint: { ...type.meta, color: color.muted, fontStyle: 'italic' },
   errorText: { ...type.meta, color: color.danger },

@@ -119,7 +119,7 @@ describe('Task 8 Acceptance 1: Local rendered fixtures — frame-0, outro fade, 
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   it('detects overlaid clue obscured by captions deterministically before vision review', () => {
     const map = createShortSceneMapping({

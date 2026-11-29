@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { VideoView, useVideoPlayer, type VideoPlayer } from 'expo-video';
 import { useAuthedVideoSource } from '../lib/use-video-source';
@@ -35,6 +35,8 @@ export function LongPreview({
   const link = mediaLink(previewUrl, apiUrl);
   const [attempt, setAttempt] = useState(0);
   const [failed, setFailed] = useState(false);
+  const readyRef = useRef(false);
+  const pendingSeekRef = useRef<number | null>(null);
   const source = useAuthedVideoSource(link?.url ?? null, token, link?.sendAuth ?? true, attempt);
   const player = useVideoPlayer(source, (p) => {
     p.loop = false;
@@ -42,10 +44,26 @@ export function LongPreview({
   const hasSource = source !== null;
 
   useEffect(() => {
+    readyRef.current = false;
     if (!link) return;
     const sub = player.addListener('statusChange', ({ status }) => {
-      if (status === 'error') setFailed(true);
-      if (status === 'readyToPlay') setFailed(false);
+      if (status === 'error') {
+        readyRef.current = false;
+        setFailed(true);
+      }
+      if (status === 'readyToPlay') {
+        readyRef.current = true;
+        setFailed(false);
+        if (pendingSeekRef.current !== null) {
+          const target = pendingSeekRef.current;
+          pendingSeekRef.current = null;
+          try {
+            seekPlayer(player, target);
+          } catch {
+            // Not seekable yet.
+          }
+        }
+      }
     });
     // Web fetches the whole file first and leaves the source empty on a bad answer, so give up after a while.
     const t = setTimeout(() => {
@@ -80,7 +98,11 @@ export function LongPreview({
 
   useEffect(() => {
     if (seekTo && typeof seekTo.sec === 'number') {
-      seek(seekTo.sec);
+      if (readyRef.current) {
+        seek(seekTo.sec);
+      } else {
+        pendingSeekRef.current = seekTo.sec;
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seekTo?.seq]);

@@ -65,14 +65,28 @@
 
 ## Test Results
 
+- `studio` `npm run lint`: passed (`eslint .`, 0 errors, 0 warnings).
 - `studio` `npm run typecheck`: passed (`tsc --noEmit`).
 - `studio` `npm run build`: passed (`tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json`).
-- `studio` `npx vitest run src/run-pipeline/task8.acceptance.test.ts src/run-pipeline/task7.acceptance.test.ts src/run-pipeline/visual-repair.test.ts src/agents/video-intelligence/review-not-run.test.ts src/run-pipeline/state-machine.gate2-not-run.test.ts src/run-pipeline/state-machine.video-fallback.test.ts`: 6 files passed, 51 tests passed.
-- `app` typecheck/vitest: `app/node_modules` in this local checkout does not have `expo` / `typescript` devDependencies installed (`Failed to load tsconfig 'expo/tsconfig.base'`).
+- `studio` `npm test` (full suite): 205 files passed, 14 skipped, 3 failed in sandboxed full-suite run (1793 passed, 85 skipped, 3 failed of 1881 tests):
+  - `src/agents/publishing/resumable-upload.http.test.ts` failed with `connect EACCES 127.0.0.1` due to the Windows sandbox blocking local HTTP socket connections.
+  - `src/media/voice-catalog.test.ts` and `src/run-pipeline/task8.acceptance.test.ts` hit the default 5,000 ms timeout under 222-worker CPU load; `task8.acceptance.test.ts` was updated with a `30_000` ms timeout for its ffmpeg fixture test, and both `task8.acceptance.test.ts` (7/7) and `voice-catalog.test.ts` (13/13) passed on re-run (20/20).
+- `app` `npm run typecheck`: passed (`tsc --noEmit`, 0 errors).
+- `app` `npx eslint .`: passed (0 errors; 2 pre-existing warnings in `app/lib/gate2-packaging.ts`).
+- `app` `node ../studio/node_modules/vitest/vitest.mjs run`: 35 files passed, 244 tests passed.
+- `app` `npm run build` (`expo export --platform web`): passed (1276 modules bundled to `dist/`).
+- `390x844` interactive UI pass on `/dev-gate2`:
+  - Expo web dev server started on `http://localhost:8085` and verified at `390x844` via browser subagent.
+  - **Caveat**: `app/app/(app)/dev-gate2.tsx` is inside the `(app)` route group, whose `_layout.tsx` redirects unauthenticated sessions to `/login` before rendering `/dev-gate2`. Without a signed-in session token on the local server, interactive fixture clicks on `/dev-gate2` could not be driven directly in the unauthenticated browser; fixture state projections and Gate 2 UI contracts were verified via `task8.acceptance.test.ts` and `app` vitest (`244` tests).
 
 ## Deviations from Spec
 
-- Local `app` typecheck and `app` vitest could not run because `app/node_modules` lacks devDependencies in the base checkout; `app` UI changes were verified via shared contract projection tests in `studio` (`task8.acceptance.test.ts`).
+- Local `app/app/(app)/dev-gate2.tsx` requires an authenticated session under `(app)/_layout.tsx`, so the unauthenticated browser pass stopped at `/login`.
+
+## Hard Rule 6 & CI Verification
+
+- `git fetch origin` + `git pull origin main`: up to date (`Already up to date.`, zero conflicts).
+- `git diff --name-only origin/main...HEAD -- docs/`: lists only `docs/execution/sprint6/tasks/task8.md` and `docs/execution/sprint6/reports/task8.md`.
 
 ## Sign-Off
 

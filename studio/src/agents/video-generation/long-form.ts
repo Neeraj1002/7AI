@@ -494,6 +494,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
 
   // Deterministic overlay composition for scenes with textMode === 'overlay' (after raw background check).
   const overlayDir = path.join(workDir, 'overlays');
+  const overlayBoxes: Array<{ sceneId: string; box: { x: number; y: number; width: number; height: number } }> = [];
   for (let k = 0; k < stills.imagePaths.length; k += 1) {
     const sceneIdx = (stills.promptIndexes ?? stills.imagePaths.map((_, idx) => idx))[k];
     const req = activePlan.sceneRequirements?.[sceneIdx];
@@ -522,6 +523,9 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
           reason: verified.reason ?? 'overlay verification failed',
         });
       }
+      for (const p of composed.placements) {
+        overlayBoxes.push({ sceneId: req.sceneId, box: p.box });
+      }
       stills.imagePaths[k] = composed.outputPath;
     }
   }
@@ -540,22 +544,27 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
   await params.weeklyGate?.();
   const frames = allocateFrames(timeline.map((t) => t.endSec), profile.fps);
   const totalFramesPlanned = frames.reduce((a, b) => a + b, 0);
-  const sceneMapping = createSceneMapping({
-    plan: activePlan,
-    timeline,
-    frames,
-    assets,
-    styledPrompts: styled,
-    fps: profile.fps,
-    cutIdentity: {
-      attemptNumber: params.attemptNumber,
-      videoPath,
-      frameCount: totalFramesPlanned,
-      durationSec: totalSec,
-      visualSource: 'ai-stills',
-      videoKind: 'long',
-    },
-  });
+  const sceneMapping = {
+    ...createSceneMapping({
+      plan: activePlan,
+      timeline,
+      frames,
+      assets,
+      styledPrompts: styled,
+      fps: profile.fps,
+      cutIdentity: {
+        attemptNumber: params.attemptNumber,
+        videoPath,
+        frameCount: totalFramesPlanned,
+        durationSec: totalSec,
+        visualSource: 'ai-stills',
+        videoKind: 'long',
+      },
+    }),
+    ...(overlayBoxes.length > 0 && { overlayBoxes }),
+    ...(silenceWindows.length > 0 && { silenceWindows: silenceWindows.map((w) => ({ startSec: w.startSec, endSec: w.endSec })) }),
+    audioDurationSeconds: mixed.durationSeconds,
+  };
   const sceneMappingPath = path.join(outputDir, `${params.attemptNumber}.scene-mapping.json`);
   await fs.writeFile(sceneMappingPath, JSON.stringify(sceneMapping, null, 2), 'utf-8');
   for (const scene of sceneMapping.scenes) if (scene.warning) console.warn(`[video_generation] ${scene.warning}`);

@@ -1442,8 +1442,20 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
       contentEndFrameExclusive?: number;
       hasRoleMetadata?: boolean;
       keyMoments?: Array<Record<string, unknown>>;
+      captionCues?: Array<{ startMs: number; endMs: number; text: string }>;
+      overlayBoxes?: Array<{ sceneId: string; box: { x: number; y: number; width: number; height: number } }>;
+      silenceWindows?: Array<{ startSec: number; endSec: number }>;
+      audioDurationSeconds?: number;
     })
     .catch(() => undefined);
+  const transcriptCaptionCues =
+    fullSceneMapping?.captionCues ??
+    (await fs.readFile(path.join(DATA_DIR, 'videos', runId, `${videoGenStage.attemptNumber}.transcript.json`), 'utf8')
+      .then((text) => {
+        const parsed = JSON.parse(text) as { segments?: Array<{ startMs: number; endMs: number; text: string }> };
+        return parsed.segments;
+      })
+      .catch(() => undefined));
   const sceneMap = fullSceneMapping?.scenes?.map(s => ({ sceneId: s.sceneId, startSec: s.startSec, endSec: s.endSec }));
   const longFormReview = isLongForm
     ? {
@@ -1475,6 +1487,12 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
       ...(!isLongForm && typeof videoOutput.narrationSeconds === 'number' && { narrationSeconds: videoOutput.narrationSeconds }),
       ...(sceneMap && { sceneMap }),
       ...(fullSceneMapping && { sceneMapping: fullSceneMapping as never }),
+      ...(transcriptCaptionCues?.length && { captionCues: transcriptCaptionCues }),
+      ...(fullSceneMapping?.overlayBoxes?.length && { overlayBoxes: fullSceneMapping.overlayBoxes }),
+      ...(fullSceneMapping?.silenceWindows?.length && { silenceWindows: fullSceneMapping.silenceWindows }),
+      ...(typeof ((videoOutput as { durationSeconds?: number }).durationSeconds ?? videoOutput.narrationSeconds) === 'number' && {
+        audioDurationSeconds: fullSceneMapping?.audioDurationSeconds ?? (videoOutput as { durationSeconds?: number }).durationSeconds ?? videoOutput.narrationSeconds,
+      }),
       ...(flaggedStills && flaggedStills.length > 0 && { flaggedStills }),
     });
 
@@ -1615,6 +1633,7 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
       isLongForm &&
       visualSource === 'ai-stills' &&
       outcome.multimodalRan &&
+      outcome.classification === 'material_defect' &&
       (outcome.multipleDefects || outcome.visualDefects?.length !== 1);
 
     const runPatch: Parameters<typeof updatePipelineRun>[1] = overAllowance

@@ -15,7 +15,7 @@ import {
   findLatestCompletedAttempt,
 } from '../../models/repositories/pipeline-stage.repository';
 import { isR2Configured, getPresignedDownloadUrl, getObjectText } from '../../storage/r2-client';
-import { listReviewLogsForRun } from '../../models/repositories/review-log.repository';
+import { insertReviewLog, listReviewLogsForRun } from '../../models/repositories/review-log.repository';
 import { findChannelById } from '../../models/repositories/channel.repository';
 import { findByChannel } from '../../models/repositories/agent-credential.repository';
 import { startPipelineInBackground, continuePipelineInBackground } from '../../run-pipeline/pipeline-runner';
@@ -247,6 +247,43 @@ export function deriveReviewNotRun(
   };
 }
 
+export function estimateGate2RemakeCosts(
+  run: Pick<PipelineRun, 'creationOptions'>,
+  stages: Pick<PipelineStage, 'stageName' | 'status' | 'attemptNumber' | 'output'>[],
+  videoKind: 'short' | 'long',
+) {
+  const latest = (name: string) =>
+    stages.filter((s) => s.stageName === name && s.status === 'completed').sort((a, b) => b.attemptNumber - a.attemptNumber)[0];
+  const videoGen = latest('video_generation');
+  const videoGenOut = videoGen?.output as {
+    plan?: { visualSource?: string; longScenes?: unknown[]; stillScenePrompts?: unknown[] };
+  } | null | undefined;
+  const visualSource = videoGenOut?.plan?.visualSource === 'ai-stills' ? 'ai-stills' : 'stock-footage';
+  const sceneCount = videoGenOut?.plan?.longScenes?.length ?? videoGenOut?.plan?.stillScenePrompts?.length ?? null;
+  const fullRemakeEstimatedUsd =
+    videoKind === 'long'
+      ? sceneCount
+        ? Number((0.02 + sceneCount * 0.04).toFixed(2))
+        : null
+      : visualSource === 'ai-stills'
+        ? 0.25
+        : 0.05;
+  const stockToAiStillsEstimatedUsd =
+    visualSource === 'stock-footage' && !run.creationOptions?.videoFallbackUsed
+      ? videoKind === 'short'
+        ? 0.25
+        : sceneCount
+          ? Number((0.02 + sceneCount * 0.04).toFixed(2))
+          : null
+      : null;
+  return {
+    visualSource,
+    fullRemakeEstimatedUsd,
+    stockToAiStillsEstimatedUsd,
+    rereviewEstimatedUsd: 0.02,
+  };
+}
+
 export function deriveVideoReviewView(
   run: Pick<PipelineRun, 'id' | 'status' | 'creationOptions'>,
   stages: Pick<PipelineStage, 'stageName' | 'status' | 'attemptNumber' | 'output' | 'completedAt'>[],
@@ -353,21 +390,9 @@ export function deriveVideoReviewView(
     gate2Enabled: opts.gate2Enabled,
   };
 
-  const sceneCount = videoGenOut?.plan?.longScenes?.length ?? videoGenOut?.plan?.stillScenePrompts?.length ?? null;
-  const fullRemakeEstimatedUsd =
-    opts.videoKind === 'long'
-      ? sceneCount
-        ? Number((0.02 + sceneCount * 0.04).toFixed(2))
-        : null
-      : visualSource === 'ai-stills'
-        ? 0.25
-        : 0.05;
-  const stockToAiStillsEstimatedUsd =
-    visualSource === 'stock-footage' && !run.creationOptions?.videoFallbackUsed
-      ? opts.videoKind === 'short'
-        ? 0.25
-        : null
-      : null;
+  const estimates = estimateGate2RemakeCosts(run, stages, opts.videoKind);
+  const fullRemakeEstimatedUsd = estimates.fullRemakeEstimatedUsd;
+  const stockToAiStillsEstimatedUsd = estimates.stockToAiStillsEstimatedUsd;
 
   return {
     status: classification,
@@ -391,7 +416,11 @@ export function deriveVideoReviewView(
             : null,
       },
       stockToAiStills: {
-        available: visualSource === 'stock-footage' && !run.creationOptions?.videoFallbackUsed && stockToAiStillsEstimatedUsd !== null,
+        available:
+          (run.status === 'paused_gate2' || run.status === 'needs_attention') &&
+          visualSource === 'stock-footage' &&
+          !run.creationOptions?.videoFallbackUsed &&
+          stockToAiStillsEstimatedUsd !== null,
         changes: ['Switches visual source from stock footage to AI-generated stills'],
         reused: ['Approved script', 'Narration and caption settings'],
         estimatedCostUsd: stockToAiStillsEstimatedUsd,
@@ -406,7 +435,7 @@ export function deriveVideoReviewView(
       },
       manualRereview: {
         available: run.status === 'paused_gate2',
-        estimatedCostUsd: 0.02,
+        estimatedCostUsd: estimates.rereviewEstimatedUsd,
         disclosesCost: true,
         targetCut: 'saved_cut',
       },
@@ -692,7 +721,7 @@ async function getRunDetail(id: string, ctx: Context) {
     // Sprint 6 Task 1: "Automated review did not run" marker for the run view; null when the review ran.
     reviewNotRun: deriveReviewNotRun(run, stages),
     videoReview: deriveVideoReviewView(run, stages, reviewLogs, {
-      gate2Enabled: channel?.approvalGateConfig.gate2Enabled !== false,
+      gate2Enabled: channel?.approvalGateConfig?.gate2Enabled !== false,
       videoKind: resolved.videoKind,
     }),
     endReason: deriveEndReason(run),
@@ -1409,9 +1438,12 @@ export const runsRouter = router({
           throw new TRPCError({ code: 'CONFLICT', message: describeBudgetRefusal(budget) });
         }
         if (runNow) {
-          const committed = await sumCommittedRunSpendUsd(input.runId);
           const retryAllowance = runNow.creationOptions?.retryAllowanceUsd;
           const maxCostUsd = runNow.creationOptions?.maxCostUsd;
+          const committed =
+            retryAllowance !== undefined || maxCostUsd !== undefined
+              ? await sumCommittedRunSpendUsd(input.runId)
+              : 0;
           if (retryAllowance !== undefined && committed + estimatedUsd > retryAllowance) {
             throw new TRPCError({
               code: 'CONFLICT',
@@ -1462,45 +1494,119 @@ export const runsRouter = router({
         return { deduplicated: false };
       };
 
+      const settleGate2Auth = async (dispatched: boolean, reason?: string) => {
+        if (!authKey) return;
+        if (dispatched) {
+          await prismaSpendReservationStore.markDispatched(authKey).catch(() => undefined);
+          await prismaSpendReservationStore.settle(authKey, { actualUsd: 0 }).catch(() => undefined);
+        } else {
+          await prismaSpendReservationStore.release(authKey, reason ?? 'Gate 2 action did not dispatch').catch(() => undefined);
+        }
+      };
+
       // Bugs Task 12 (R2/R5a) - a Revise starts a new video attempt: it is counted by the manual cap
       // (not the automatic regeneration cap) and refused up front, with the reason, at that cap or
       // when the budget gate would refuse the render. A refused Revise creates no attempt and does
       // not count.
+      const runForAction =
+        input.action === 'rereview' || input.action === 'revise' || input.action === 'switch_to_ai_stills'
+          ? await findPipelineRunById(input.runId)
+          : null;
+
+      if (input.action === 'revise' && runForAction && isManualRetryCapReached(runForAction, 'video_generation')) {
+        throw new TRPCError({ code: 'CONFLICT', message: MANUAL_RETRY_CAP_MESSAGE });
+      }
+
+      let stagesForAction: Awaited<ReturnType<typeof listStagesForRun>> = [];
+      let resolvedForAction: { videoKind: 'short' | 'long' } | null = null;
+      if (runForAction) {
+        try {
+          stagesForAction = (await listStagesForRun(input.runId)) ?? [];
+        } catch {
+          stagesForAction = [];
+        }
+        try {
+          resolvedForAction = (await loadResolvedConfig(runForAction)) ?? { videoKind: 'short' as const };
+        } catch {
+          resolvedForAction = { videoKind: 'short' as const };
+        }
+      }
+      const estimatesForAction =
+        runForAction && resolvedForAction
+          ? estimateGate2RemakeCosts(runForAction, stagesForAction, resolvedForAction.videoKind)
+          : null;
+
       if (input.action === 'rereview') {
-        const runNow = await findPipelineRunById(input.runId);
-        if (!runNow || !deriveReviewNotRun(runNow, await listStagesForRun(input.runId))) {
+        if (!runForAction || !deriveReviewNotRun(runForAction, stagesForAction)) {
           throw new TRPCError({ code: 'CONFLICT', message: 'The automated review did run for this video, so there is nothing to run again.' });
         }
-        const gateCheck = await checkPaidActionBudget(runNow, 0.02);
+        const gateCheck = await checkPaidActionBudget(runForAction, estimatesForAction?.rereviewEstimatedUsd ?? 0.02);
         if (gateCheck.deduplicated) return { resolved: true, deduplicated: true };
       }
       let reviseRun: PipelineRun | null = null;
       if (input.action === 'revise') {
-        reviseRun = await findPipelineRunById(input.runId);
+        reviseRun = runForAction;
         if (reviseRun && isManualRetryCapReached(reviseRun, 'video_generation')) {
           throw new TRPCError({ code: 'CONFLICT', message: MANUAL_RETRY_CAP_MESSAGE });
         }
-        const gateCheck = await checkPaidActionBudget(reviseRun, 0.25);
+        const est = estimatesForAction?.fullRemakeEstimatedUsd;
+        if (est === null || est === undefined) {
+          throw new TRPCError({ code: 'CONFLICT', message: 'Cannot estimate remake cost reliably for this run.' });
+        }
+        const gateCheck = await checkPaidActionBudget(reviseRun, est);
         if (gateCheck.deduplicated) return { resolved: true, deduplicated: true };
       }
       if (input.action === 'switch_to_ai_stills') {
-        const switchRun = await findPipelineRunById(input.runId);
+        const switchRun = runForAction;
         if (switchRun?.creationOptions?.videoFallbackUsed) {
           throw new TRPCError({ code: 'CONFLICT', message: 'AI stills fallback was already used on this run.' });
         }
-        const gateCheck = await checkPaidActionBudget(switchRun, 0.25);
+        const est = estimatesForAction?.stockToAiStillsEstimatedUsd;
+        if (est === null || est === undefined) {
+          throw new TRPCError({ code: 'CONFLICT', message: 'Cannot estimate AI stills cost reliably for this run.' });
+        }
+        const gateCheck = await checkPaidActionBudget(switchRun, est);
         if (gateCheck.deduplicated) return { resolved: true, deduplicated: true };
+
+        // Support switching to AI stills directly from the parked cap state (status === 'needs_attention').
+        if (switchRun?.status === 'needs_attention') {
+          if (authKey) gate2AuthorizationDedup.set(authKey, Date.now());
+          await insertReviewLog({
+            tenantId: channel.tenantId,
+            channelId: channel.id,
+            pipelineRunId: input.runId,
+            agent: 'human',
+            approvedByUserId: ctx.userId,
+            verdict: 'switch_to_ai_stills',
+            rationale: input.notes || 'Authorized switch from stock footage to AI stills from parked cap state',
+          });
+          await updatePipelineRun(input.runId, {
+            status: 'running',
+            currentStage: 'video_generation',
+            lastError: null,
+            creationOptionsMerge: {
+              visualSource: 'ai-stills',
+              authorizedSourceSwitch: 'ai-stills',
+              videoFallbackUsed: true,
+            },
+          });
+          await settleGate2Auth(true);
+          continuePipelineInBackground(input.runId);
+          return { resolved: true };
+        }
       }
 
       if (authKey) gate2AuthorizationDedup.set(authKey, Date.now());
       const { resolved } = resolvePendingApproval(input.runId, { reply: replyText, userId: ctx.userId });
       if (!resolved) {
         if (authKey) gate2AuthorizationDedup.delete(authKey);
+        await settleGate2Auth(false, 'Gate 2 is not currently pending');
         throw new TRPCError({
           code: 'CONFLICT',
           message: `Gate 2 for run ${input.runId} is not currently pending (already resolved, or not open yet)`,
         });
       }
+      await settleGate2Auth(true);
       if (reviseRun) await recordManualRetry(reviseRun, 'video_generation');
       return { resolved: true };
     }),

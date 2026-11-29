@@ -72,6 +72,10 @@ type Gate2Input = inferRouterInputs<AppRouter>['runs']['gate2'];
 
 const CANCEL_TIMEOUT_MS = 60_000;
 
+function seekShortPlayer(p: ReturnType<typeof useVideoPlayer>, sec: number) {
+  p.currentTime = sec;
+}
+
 // Task 6/E2 — what was actually sent, phrased for the "Decision sent" card.
 // Derived from the mutation's own arguments at submit time (not from the
 // server's lastGateDecision, which may not have caught up to a poll yet).
@@ -836,9 +840,12 @@ export default function RunDetailScreen() {
         />
       ) : null}
 
-      {isGate2 || (data as { videoReview?: Gate2VideoReviewData | null }).videoReview?.autoApproved?.isAutoApproved ? (
+      {isGate2 ||
+      (data as { videoReview?: Gate2VideoReviewData | null }).videoReview?.autoApproved?.isAutoApproved ||
+      (isNeedsAttention && Boolean((data as { videoReview?: Gate2VideoReviewData | null }).videoReview?.remakeOptions.stockToAiStills.available)) ? (
         <Gate2VideoReviewCard
           review={(data as { videoReview?: Gate2VideoReviewData | null }).videoReview}
+          cutKey={`${run.id}:${videoAttempts}`}
           fallbackPassed={videoPassed}
           fallbackRationale={videoRationale}
           regensUsed={regensUsed}
@@ -853,7 +860,7 @@ export default function RunDetailScreen() {
               setSeekTo((prev) => ({ sec, seq: (prev?.seq ?? 0) + 1 }));
             } else {
               try {
-                player.currentTime = sec;
+                seekShortPlayer(player, sec);
               } catch {
                 // Not seekable yet.
               }
@@ -861,7 +868,7 @@ export default function RunDetailScreen() {
           }}
           onRereview={isGate2 ? (authorizationKey) => gate2Mutation.mutate({ runId: run.id, action: 'rereview', authorizationKey } as never) : undefined}
           onFullRemake={isGate2 ? (authorizationKey) => gate2Mutation.mutate({ runId: run.id, action: 'revise', notes: 'Creator requested full remake from Gate 2 review', authorizationKey } as never) : undefined}
-          onSwitchToAiStills={isGate2 ? (authorizationKey) => gate2Mutation.mutate({ runId: run.id, action: 'switch_to_ai_stills', authorizationKey } as never) : undefined}
+          onSwitchToAiStills={isGate2 || isNeedsAttention ? (authorizationKey) => gate2Mutation.mutate({ runId: run.id, action: 'switch_to_ai_stills', authorizationKey } as never) : undefined}
           embeddedQuality={<QualityChecksCard embedded qualityMetrics={data.qualityMetrics} />}
         />
       ) : null}
