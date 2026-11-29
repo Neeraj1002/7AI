@@ -310,7 +310,7 @@ export default function DashboardScreen() {
           <View style={styles.topRow}>
             {pill}
             <Pressable onPress={() => router.push('/compare')} accessibilityRole="link" hitSlop={8}>
-              <Text style={styles.compareLink}>Compare channels ›</Text>
+              <Text style={styles.compareLink}>Content analytics ›</Text>
             </Pressable>
           </View>
         ) : null}
