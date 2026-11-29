@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { env } from '../../config/env';
 import { callLLM, extractJsonText, type LLMResponse, type RetryGuard } from '../../llm';
 import { buildStillCheckSystemPrompt } from '../../prompts/system-prompts';
+import { requirementFingerprint, type SceneRequirement } from './text-policy';
 export { STILL_CHECK_SYSTEM_PROMPT, buildStillCheckSystemPrompt } from '../../prompts/system-prompts';
 
 const execFileAsync = promisify(execFile);
@@ -34,6 +35,8 @@ export type StillToCheck = {
   imagePath: string;
   // The narration this picture illustrates.
   narration: string;
+  // Sprint 6 Task 7: optional resolved scene requirements passed to the checker and cache key.
+  requirement?: SceneRequirement;
 };
 
 export type StillCheckResult = { sceneIndex: number; checked: boolean; issues: StillIssue[] };
@@ -55,9 +58,26 @@ async function thumbnailBase64(imagePath: string): Promise<string> {
   return (await fs.readFile(out)).toString('base64');
 }
 
-async function fileKey(imagePath: string, narration: string, system: string, topic: string): Promise<string> {
+async function fileKey(
+  imagePath: string,
+  narration: string,
+  system: string,
+  topic: string,
+  requirement?: SceneRequirement,
+): Promise<string> {
   const bytes = await fs.readFile(imagePath);
-  return createHash('sha256').update(bytes).update('\u0000').update(narration).update('\u0000').update(system).update('\u0000').update(topic).digest('hex').slice(0, 32);
+  return createHash('sha256')
+    .update(bytes)
+    .update('\u0000')
+    .update(narration)
+    .update('\u0000')
+    .update(system)
+    .update('\u0000')
+    .update(topic)
+    .update('\u0000')
+    .update(requirementFingerprint(requirement))
+    .digest('hex')
+    .slice(0, 32);
 }
 
 type Cached = { issues: StillIssue[] };
@@ -100,7 +120,7 @@ export async function checkStills(params: {
   const system = buildStillCheckSystemPrompt(params.direction, params.visualStyle);
 
   for (const still of params.stills) {
-    const key = await fileKey(still.imagePath, still.narration, system, params.topic);
+    const key = await fileKey(still.imagePath, still.narration, system, params.topic, still.requirement);
     try {
       const cached = JSON.parse(await fs.readFile(`${params.cacheDir}/${key}.check.json`, 'utf-8')) as Cached;
       results.set(still.sceneIndex, { sceneIndex: still.sceneIndex, checked: true, issues: cached.issues });
@@ -113,7 +133,19 @@ export async function checkStills(params: {
     const batch = pending.slice(i, i + STILL_CHECK_BATCH);
     await params.beforeCall?.();
     const images = await Promise.all(batch.map((s) => deps.thumbnail(s.imagePath)));
-    const content = `Topic: ${params.topic}\n\n${batch.map((s, k) => `Image ${k + 1} narration: ${s.narration}`).join('\n')}`;
+    const formatReq = (s: StillToCheck, k: number) => {
+      const base = `Image ${k + 1} narration: ${s.narration}`;
+      if (!s.requirement) return base;
+      const req = s.requirement;
+      const parts = [base, `textMode=${req.textMode}`];
+      if (req.exactText.length > 0) {
+        parts.push(`exactText=${req.exactText.map((t) => `"${t.text}"${t.placement ? `@${t.placement}` : ''}`).join(', ')}`);
+      }
+      if (req.criticalElements.length > 0) parts.push(`criticalElements=[${req.criticalElements.join(', ')}]`);
+      if (req.prohibitedElements.length > 0) parts.push(`prohibited=[${req.prohibitedElements.join(', ')}]`);
+      return parts.join(' | ');
+    };
+    const content = `Topic: ${params.topic}\n\n${batch.map(formatReq).join('\n')}`;
     const llm = await deps.ask(system, content, images, params.retryGuard);
     await params.onCall?.(llm, { batchSize: batch.length });
     let parsed: z.infer<typeof ReplySchema> | null = null;
@@ -141,8 +173,22 @@ export async function checkStills(params: {
   return params.stills.map((s) => results.get(s.sceneIndex) ?? { sceneIndex: s.sceneIndex, checked: false, issues: [] });
 }
 
-// The instruction added to a picture that failed its check, for its one regeneration.
-export function strongerPrompt(prompt: string, issues: StillIssue[]): string {
+// The instruction added to a picture that failed its check, for its one defect-scoped regeneration.
+export function strongerPrompt(prompt: string, issues: StillIssue[], requirement?: SceneRequirement): string {
   const problems = issues.map((i) => `${i.kind.replace('_', ' ')}: ${i.detail}`).join('; ');
+  const mode = requirement?.textMode ?? 'none';
+  if (mode === 'generated' && requirement?.exactText.length) {
+    const exactList = requirement.exactText.map((t) => `"${t.text}"`).join(', ');
+    const critical = requirement.criticalElements.length
+      ? ` Preserve all required critical elements (${requirement.criticalElements.join(', ')}) and channel style.`
+      : ' Preserve the scene style.';
+    return `${prompt} DEFECT-SCOPED REPAIR (${problems}). Fix ONLY the observed defect while preserving the exact required lettering ${exactList} accurately.${critical} No logos, no brand names, no unrelated text anywhere.`;
+  }
+  if (mode === 'overlay') {
+    const critical = requirement?.criticalElements.length
+      ? ` Preserve all required critical elements (${requirement.criticalElements.join(', ')}) and channel style.`
+      : '';
+    return `${prompt} DEFECT-SCOPED REPAIR (${problems}). Keep a clean text-free background with calm space for deterministic overlay composition.${critical} No baked-in text, letters, numbers, signs, logos or brand names anywhere.`;
+  }
   return `${prompt} STRICT REWRITE after a failed check (${problems}). Remove every sign, label, screen, document, banner and product marking from the picture, or show them as blank or out of focus. No letters, no numbers, no logos, no brand names anywhere. Show only what the story states, or a neutral scene; no ruins, decay, closure or mourning imagery.`;
 }

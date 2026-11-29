@@ -1,5 +1,6 @@
 import { NonTransientStageError } from './retry-with-backoff';
 import { sumUsageCostForRun } from '../models/repositories/usage-event.repository';
+import { sumOutstandingReservationsForRun } from './spend-reservations';
 
 // Sprint 4 Task 9 (R7.3): the per-video spend limit the user sets on the brief screen
 // (creationOptions.maxCostUsd). Checked before the image stage, before the render and after every
@@ -32,9 +33,11 @@ export function isRunSpendLimitReached(spentUsd: number, limitUsd: number): bool
 export async function assertWithinRunLimit(
   runId: string,
   limitUsd: number,
-  sumSpend: (runId: string) => Promise<number> = sumUsageCostForRun,
+  sumSpend?: (runId: string) => Promise<number>,
   nextCallUsd = 0,
 ): Promise<void> {
-  const spent = await sumSpend(runId);
+  const spent = sumSpend
+    ? await sumSpend(runId)
+    : (await sumUsageCostForRun(runId)) + (await sumOutstandingReservationsForRun(runId));
   if (isRunSpendLimitReached(spent, limitUsd) || spent + nextCallUsd > limitUsd) throw new RunSpendLimitError(spent, limitUsd);
 }

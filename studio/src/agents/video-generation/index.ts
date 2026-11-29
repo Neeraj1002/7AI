@@ -8,6 +8,9 @@ import { synthesizeSpeech, transcribe, resolveMediaPurpose, resolveNarrationDire
 import { buildStockShotList } from './stock-shotlist';
 import { generateStills } from '../../ai-visuals';
 import { buildStyledScenePrompts, type SceneStyle } from './scene-prompts';
+import { bindSceneAssets, UnresolvedCriticalSceneError } from './scene-mapping';
+import { composeTextOverlay, verifyComposedOverlay } from './text-overlay';
+import { createStillDispatchHooks, type StillReservationContext } from '../../run-pipeline/spend-reservations';
 import { pickAudioBedTrack } from '../../audio-bed';
 import { creditLinesForBeds } from '../../long-form/credits';
 import { env } from '../../config/env';
@@ -429,6 +432,8 @@ export async function generateVideo(params: {
   // Sprint 6 Task 1 R7: the opening built from the curiosity brief. `hookLine` is drawn on the first frame; `firstStillPrompt`
   // replaces the first scene prompt (frame zero) of an ai-stills video. Either may be absent.
   opening?: { hookLine?: string | null; firstStillPrompt?: string | null };
+  // Sprint 6 Task 7: durable pre-dispatch spend reservations for Short stills.
+  spendReservation?: StillReservationContext;
 }): Promise<VideoGenerationResult> {
   // The production plan (plan.ts, called by state-machine.ts before this
   // function) is what makes a regen attempt actually different now — the
@@ -531,14 +536,26 @@ export async function generateVideo(params: {
       // here too rather than trusting every caller re-validates.
       throw new NonTransientStageError("ProductionPlan.visualSource is 'ai-stills' but stillScenePrompts is empty");
     }
+    const stillHooks = params.spendReservation
+      ? createStillDispatchHooks({
+          ctx: params.spendReservation,
+          operationKind: 'still_generation',
+          sceneKeys: scenePrompts.map((_, i) => params.plan.sceneRequirements?.[i]?.sceneId ?? `short:${i}`),
+        })
+      : undefined;
     let stills: Awaited<ReturnType<typeof generateStills>>;
     try {
       // Sprint 4 Task 3 (R9/R11): style, negative and safety text ride on each scene prompt.
+      // Sprint 6 Task 7: pass resolved scene requirements so textMode ('none' | 'generated' | 'overlay') is respected.
       stills = await generateStills({
-        scenePrompts: buildStyledScenePrompts(scenePrompts, params.sceneStyle ?? {}),
+        scenePrompts: buildStyledScenePrompts(scenePrompts, params.sceneStyle ?? {}, params.plan.sceneRequirements),
+        idempotencyKeys: stillHooks?.idempotencyKeys,
+        onBeforeStillDispatch: stillHooks?.onBeforeStillDispatch,
+        onStillGenerated: stillHooks ? (info) => stillHooks.settleStill(info) : undefined,
         onProgress: params.onStillsProgress,
       });
     } catch (error) {
+      await stillHooks?.markPendingUncertain(error);
       // Stills generated before the failure were billed (ai-visuals/client.ts reports them).
       const ctx = getStageErrorContext(error);
       if (params.spend && ctx) {
@@ -553,13 +570,59 @@ export async function generateVideo(params: {
       params.spend.stillsCount = stills.imagePaths.length;
       params.spend.stillsCostUsd = Number(stills.costUsd);
     }
+
+    // Sprint 6 Task 7: Deterministic overlay composition for Short scenes with textMode === 'overlay',
+    // respecting caption and player-control safe zones at phone width, plus critical asset binding.
+    const rawPaths = [...stills.imagePaths];
+    const overlayDir = path.join(outputDir, 'overlays');
+    const promptIdxs = stills.promptIndexes ?? rawPaths.map((_, k) => k);
+    for (let k = 0; k < rawPaths.length; k += 1) {
+      const sceneIdx = promptIdxs[k];
+      const req = params.plan.sceneRequirements?.[sceneIdx];
+      if (req?.textMode === 'overlay' && req.exactText.length > 0) {
+        const composedPath = path.join(overlayDir, `${params.attemptNumber}-scene-${sceneIdx}.png`);
+        const composed = await composeTextOverlay({
+          inputImagePath: rawPaths[k],
+          outputImagePath: composedPath,
+          requirement: req,
+          format: 'short',
+          captionsEnabled,
+        });
+        const verified = await verifyComposedOverlay({
+          composedImagePath: composed.outputPath,
+          expectedWidth: composed.width,
+          expectedHeight: composed.height,
+          requirement: req,
+          format: 'short',
+          captionsEnabled,
+          placements: composed.placements,
+        });
+        if (!verified.ok) {
+          throw new UnresolvedCriticalSceneError({
+            sceneId: req.sceneId,
+            sceneIndex: sceneIdx,
+            reason: verified.reason ?? 'overlay verification failed',
+          });
+        }
+        rawPaths[k] = composed.outputPath;
+      }
+    }
+    const boundShortAssets = await bindSceneAssets({
+      sceneCount: scenePrompts.length,
+      imagePaths: rawPaths,
+      promptIndexes: stills.promptIndexes,
+      sceneRequirements: params.plan.sceneRequirements,
+      sceneIds: scenePrompts.map((_, i) => params.plan.sceneRequirements?.[i]?.sceneId ?? `short:${i}`),
+    });
+    const resolvedStillPaths = boundShortAssets.map((a) => a.imagePath);
+
     // Sprint 4 Task 8 (R6) — with the faster default pacing there can be more
     // stills than caption cues (e.g. sentence-grouped on a short script).
     // distributeStillWindows would silently drop the excess stills — paid-for
     // images never shown — so fall back to word-level boundaries then.
     const windows = distributeStillWindows({
-      captionCues: captionSegments.length >= stills.imagePaths.length ? captionSegments : timedWords,
-      stillCount: stills.imagePaths.length,
+      captionCues: captionSegments.length >= resolvedStillPaths.length ? captionSegments : timedWords,
+      stillCount: resolvedStillPaths.length,
       totalDurationMs: asr.audioDurationSeconds * 1000,
     });
     const stillsVideoPath = path.join(outputDir, `${params.attemptNumber}-stills.mp4`);
@@ -568,7 +631,7 @@ export async function generateVideo(params: {
     // superlinear blow-up (Sprint 2 Task 2's zoompan bug) is visible at a glance.
     const kenBurnsStartedAt = Date.now();
     await buildKenBurnsVideo({
-      stills: stills.imagePaths.map((imagePath, i) => ({
+      stills: resolvedStillPaths.map((imagePath, i) => ({
         imagePath,
         durationSeconds: Math.max(0.1, (windows[i].endMs - windows[i].startMs) / 1000),
         framingHint: (() => {
@@ -581,12 +644,12 @@ export async function generateVideo(params: {
     });
     const stillsVideoBytes = (await fs.stat(stillsVideoPath)).size;
     console.log(
-      `[video_generation] run ${params.pipelineRunId} attempt ${params.attemptNumber}: ken-burns ${stills.imagePaths.length} stills in ${((Date.now() - kenBurnsStartedAt) / 1000).toFixed(1)}s, intermediate ${(stillsVideoBytes / 1e6).toFixed(1)}MB`,
+      `[video_generation] run ${params.pipelineRunId} attempt ${params.attemptNumber}: ken-burns ${resolvedStillPaths.length} stills in ${((Date.now() - kenBurnsStartedAt) / 1000).toFixed(1)}s, intermediate ${(stillsVideoBytes / 1e6).toFixed(1)}MB`,
     );
     visualPath = stillsVideoPath;
     stillsVideoPathArtifact = stillsVideoPath;
-    stillImagePaths = stills.imagePaths;
-    aiVisualsMeta = { provider: stills.provider, model: stills.model, stillCount: stills.imagePaths.length, costUsd: stills.costUsd, skipped: stills.skippedPromptCount ?? 0 };
+    stillImagePaths = resolvedStillPaths;
+    aiVisualsMeta = { provider: stills.provider, model: stills.model, stillCount: resolvedStillPaths.length, costUsd: stills.costUsd, skipped: stills.skippedPromptCount ?? 0 };
   } else {
     // Sprint 4 Task 8 (R5) — a shot list, one clip per story beat. Old stage
     // outputs / the regen path without stockFootageQueries fall back to the

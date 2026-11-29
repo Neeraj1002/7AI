@@ -1,6 +1,7 @@
 import type { RetryGuard } from '../llm';
 import { findChannelById } from '../models/repositories/channel.repository';
 import { sumUsageCostForRun } from '../models/repositories/usage-event.repository';
+import { sumOutstandingReservationsForRun } from './spend-reservations';
 import { checkBudget, describeBudgetRefusal } from './budget-gate';
 import { describeRunSpendLimit, isRunSpendLimitReached } from './run-budget';
 
@@ -19,7 +20,7 @@ export function makeLlmRetryGuard(run: {
   return async ({ unbookedCostUsd }) => {
     const limit = run.creationOptions?.maxCostUsd;
     if (limit) {
-      const spent = (await sumUsageCostForRun(run.id)) + unbookedCostUsd;
+      const spent = (await sumUsageCostForRun(run.id)) + (await sumOutstandingReservationsForRun(run.id)) + unbookedCostUsd;
       if (isRunSpendLimitReached(spent, limit)) return describeRunSpendLimit(spent, limit);
     }
     const channel = await findChannelById(run.channelId);

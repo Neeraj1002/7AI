@@ -27,7 +27,11 @@ export type GenerateStillsParams = {
   // Sprint 4 Task 9 (R5.4/R7.3): called right after each still is paid for (never for a cache hit),
   // before the next one starts, so spend is booked per still. It may throw to stop generation
   // (a spend limit); the still just paid for is already on disk in the cache.
-  onStillGenerated?: (info: { index: number; costUsd: number; model: string }) => Promise<void> | void;
+  onStillGenerated?: (info: { index: number; costUsd: number; model: string; requestId?: string }) => Promise<void> | void;
+  // Sprint 6 Task 7: optional idempotency key per prompt (passed to provider where supported)
+  // and pre-dispatch hook invoked only on cache miss right before the provider call.
+  idempotencyKeys?: string[];
+  onBeforeStillDispatch?: (info: { index: number; prompt: string; idempotencyKey?: string }) => Promise<void> | void;
   // Sprint 4 Task 12 (R4): called with 0 of N before the first still and again after every still that
   // is finished (generated, taken from the cache, or skipped by the provider's safety system), so the
   // count reaches N. It must not throw; the caller decides how often to store it.

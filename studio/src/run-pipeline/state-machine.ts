@@ -57,11 +57,17 @@ import { findGate1ApproverForRun } from '../models/repositories/review-log.repos
 import { generateLongVideo } from '../agents/video-generation/long-form';
 import { planLongVideoProduction, reusableLongPlanningCheckpoint, type LongPlanningCheckpoint } from '../agents/video-generation/plan-long';
 import { assertWithinRunLimit } from './run-budget';
+import {
+  buildApprovedInputRevision,
+  prismaSpendReservationStore,
+  sumCommittedRunSpendUsd,
+} from './spend-reservations';
+import { resolveAiVisualsPurpose, resolveImagePricing } from '../ai-visuals/registry';
+import { extractChannelTextRestrictions, resolveAllScenePolicies } from '../agents/video-generation/text-policy';
 import { describeRetryAllowancePause } from './manual-retries';
 import { effectivePrivacy } from './run-settings';
 import { checkMetadataClaims, describeClaimIssues, holdingIssues } from '../agents/publishing/metadata-claims';
 import { resolveVoicePace } from './length-forecast';
-import { sumUsageCostForRun } from '../models/repositories/usage-event.repository';
 import type { ScriptChapter } from '../agents/script-generation/long-form';
 import { createStillsProgressReporter } from './stills-progress';
 import { logFfmpegVersion } from '../media/ffmpeg-version';
@@ -104,6 +110,7 @@ import { DATA_DIR } from '../config/paths';
 import { SceneMappingSchema, RepairReceiptSchema, prepareVisualRepair, inspectImage,
   type PreparedRepair, type VisualDefect } from './visual-repair';
 import { executeVisualRepair } from './visual-repair-render';
+import { prismaVisualRepairRecordStore } from '../models/repositories/visual-repair-record.repository';
 import { generateStills } from '../ai-visuals';
 import { stillsCacheDir } from '../ai-visuals/cache';
 import { STILL_SIZE_LANDSCAPE } from '../ai-visuals/sizes';
@@ -873,7 +880,10 @@ export async function runVideoGenerationStage(
     chapters: sanctionedChapters as ScriptChapter[], topic: run.intakeParsed.topic,
     targetSeconds: config.targetSeconds, secondsPerStill: config.visualSecondsPerStill,
     audioLayerOverride: resolveAudioLayerOverride(config.audioDefaultMoodTag ?? undefined),
-    direction: config.direction, visualStyle: config.visualStylePrompt, scriptGuide: config.scriptGuide, fixNotes: fixNotes ?? undefined,
+    direction: config.direction, visualStyle: config.visualStylePrompt,
+    visualNegativePrompt: config.visualNegativePrompt,
+    safetyNegatives: env.AI_VISUALS_SAFETY_NEGATIVES_ENABLED === '1',
+    scriptGuide: config.scriptGuide, fixNotes: fixNotes ?? undefined,
   }, (previousAttempt?.output as { longPlanningCheckpoint?: unknown } | null)?.longPlanningCheckpoint) : undefined;
   const stage = await createStageAttempt({
     pipelineRunId: runId,
@@ -923,6 +933,8 @@ export async function runVideoGenerationStage(
         audioLayerOverride: resolveAudioLayerOverride(config.audioDefaultMoodTag ?? undefined),
         direction: config.direction,
         visualStyle: config.visualStylePrompt,
+        visualNegativePrompt: config.visualNegativePrompt,
+        safetyNegatives: env.AI_VISUALS_SAFETY_NEGATIVES_ENABLED === '1',
         scriptGuide: config.scriptGuide,
         fixNotes: fixNotes ?? undefined,
         onCall: async (llm, metadata) => {
@@ -957,6 +969,8 @@ export async function runVideoGenerationStage(
         scriptText: sanctionedScriptText,
         topic: run.intakeParsed!.topic,
         fixNotes: fixNotes ?? undefined,
+        visualNegativePrompt: config.visualNegativePrompt,
+        safetyNegatives: env.AI_VISUALS_SAFETY_NEGATIVES_ENABLED === '1',
         // Sprint 2 Task 2 (E2) — an explicit per-run choice always wins; with
         // no override, the planning LLM decides (defaulting to
         // 'stock-footage'). Unlike voice, there's no channel-level default
@@ -1064,9 +1078,41 @@ export async function runVideoGenerationStage(
           costUsd: fields.costUsd.toFixed(6),
           metadata: { ...fields.metadata, stubFlags: spend.stubFlags },
         });
+      const stillPriceUsd = resolveImagePricing(resolveAiVisualsPurpose('still-generation').model).perImageUsd;
+      const approvedInputRevision = buildApprovedInputRevision({
+        planInputHash,
+        sanctionedScriptText,
+      });
+      const spendReservationCtx = {
+        store: prismaSpendReservationStore,
+        tenantId: run.tenantId,
+        channelId: run.channelId,
+        runId,
+        approvedInputRevision,
+        authorizedAttempt: attemptNumber,
+        limits: {
+          runMaxCostUsd: maxCostUsd ?? null,
+          retryAllowanceUsd: run.creationOptions?.retryAllowanceUsd ?? null,
+          isRetryOrRepair: attemptNumber > 1,
+          platform: channel.platform,
+        },
+        stillPriceUsd,
+        verificationUpperBoundUsd: 0.02,
+      };
       const { output, usage, artifacts } = repairPrepared
         ? await executeVisualRepair({ prepared: repairPrepared,
             baselineOutput: repairBaselineOutput!, sceneStyle,
+            repairRecordStore: prismaVisualRepairRecordStore,
+            briefRevision: approvedInputRevision,
+            presetKey: config.direction?.presetKey ?? null,
+            spendReservation: {
+              store: prismaSpendReservationStore,
+              tenantId: run.tenantId,
+              channelId: run.channelId,
+              limits: spendReservationCtx.limits,
+              repairUpperBoundUsd: stillPriceUsd,
+              verificationUpperBoundUsd: 0.02,
+            },
             guard: async () => {
               await runLimitGuard?.();
               const liveRun = await findPipelineRunById(runId);
@@ -1079,12 +1125,14 @@ export async function runVideoGenerationStage(
             },
             onReceipt: async receipt => { await patchStageOutput(stage.id, { visualRepairReceipt: receipt }); },
             replacement: async (styledPrompt, sceneIndex) => {
+              const repairKey = `${runId}:${approvedInputRevision}:targeted_repair:${repairPrepared!.receipt.sceneId}:${attemptNumber}`;
               const stills = await generateStills({ scenePrompts: [styledPrompt], size: STILL_SIZE_LANDSCAPE,
                 cacheDir: stillsCacheDir(runId),
+                idempotencyKeys: [repairKey],
                 validateCachedStill: async file => inspectImage(file, { width: 1536, height: 1024 }).then(() => true).catch(() => false),
                 onStillGenerated: async info => {
                   await bookPaidCall({ model: info.model, costUsd: info.costUsd,
-                    metadata: { part: 'visual-repair-still', sceneIndex } });
+                    metadata: { part: 'visual-repair-still', sceneIndex, requestId: info.requestId } });
                   await runLimitGuard?.();
                 } });
               if (stills.skippedPromptCount || stills.imagePaths.length !== 1) {
@@ -1103,6 +1151,8 @@ export async function runVideoGenerationStage(
             presetKey: config.direction?.presetKey,
             sceneStyle,
             spend,
+            spendReservation: spendReservationCtx,
+            repairRecordStore: prismaVisualRepairRecordStore,
             guard: runLimitGuard,
             maxShotSeconds: qualityProfileFor('long', config.visualSecondsPerStill).maxShotSeconds,
             // Sprint 5 Task 8 (R6): every picture is looked at before the render; each vision call is booked.
@@ -1157,6 +1207,7 @@ export async function runVideoGenerationStage(
             sceneStyle,
             excludeStockSourceIds: await listStockSourceIdsUsedByRun(runId),
             spend,
+            spendReservation: spendReservationCtx,
             onStillsProgress: stillsProgress.report,
           });
       // R7: keep the first frame of a Short that has an opening, so Gate 2 can show it.
@@ -1207,9 +1258,23 @@ export async function runVideoGenerationStage(
   };
 
   try {
-    const plan = repairPrepared ? repairBaselineOutput!.plan as ProductionPlan : timingRepair ? timingRepair.plan : checkpointedPlan
+    let plan = repairPrepared ? repairBaselineOutput!.plan as ProductionPlan : timingRepair ? timingRepair.plan : checkpointedPlan
       ? checkpointedPlan
       : await withRetryAndCircuitBreaker(attemptPlanOnce);
+    if (plan.sceneRequirements?.length) {
+      const channelPolicy = extractChannelTextRestrictions({
+        visualNegativePrompt: config.visualNegativePrompt,
+        scriptGuide: config.scriptGuide ?? config.direction?.note ?? null,
+        safetyNegatives: env.AI_VISUALS_SAFETY_NEGATIVES_ENABLED === '1',
+      });
+      plan = {
+        ...plan,
+        sceneRequirements: resolveAllScenePolicies(
+          plan.sceneRequirements.map((r) => ({ ...r, suggestedTextMode: r.textMode })),
+          channelPolicy,
+        ),
+      };
+    }
     if (isLong) {
       await patchStageOutput(stage.id, { recoveryPlan: { inputHash: planInputHash, plan } });
     }
@@ -1462,26 +1527,44 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
     // manual Retry can't trigger a second), only if the budget gate would allow the render, and it does
     // not count against the cap. Otherwise the run parks exactly as before.
     // 'not_run' is not a rejection: it never counts toward the cap and never starts another video.
+    // Sprint 5 Task 8 (D1) + Sprint 6 Task 7: check retry allowance & maxCostUsd on EVERY failure,
+    // including at the regen cap (closes the at-cap fallback allowance gap). Sum includes outstanding reservations.
+    const retryAllowance = run.creationOptions?.retryAllowanceUsd;
+    const maxCostUsd = run.creationOptions?.maxCostUsd;
+    const committedSoFar =
+      outcome.verdict === 'fail' && (retryAllowance !== undefined || maxCostUsd !== undefined)
+        ? await sumCommittedRunSpendUsd(runId)
+        : 0;
+    const overAllowance =
+      outcome.verdict === 'fail' &&
+      ((retryAllowance !== undefined && committedSoFar >= retryAllowance) ||
+        (maxCostUsd !== undefined && committedSoFar >= maxCostUsd));
+
+    // Sprint 6 Task 7: budget headroom alone does not express consent. A stock-to-ai-stills switch
+    // (or full remake at cap) routes to a paused state unless explicit creator authorization is recorded.
     const atRegenCap = outcome.verdict === 'fail' && videoGenStage.attemptNumber > MAX_VIDEO_REGEN_ATTEMPTS;
-    const stockFallback =
+    const sourceSwitchEligible =
       atRegenCap &&
       visualSource === 'stock-footage' &&
-      !run.creationOptions?.videoFallbackUsed &&
+      !run.creationOptions?.videoFallbackUsed;
+    const stockFallback =
+      sourceSwitchEligible &&
+      !overAllowance &&
+      run.creationOptions?.authorizedSourceSwitch === 'ai-stills' &&
       (await checkBudget(run.tenantId, channel.id, channel.platform)).ok;
     if (stockFallback) {
       console.log(
-        `[video-fallback] run ${runId}: stock footage failed review after ${videoGenStage.attemptNumber} attempts - one AI-stills attempt`,
+        `[video-fallback] run ${runId}: stock footage failed review after ${videoGenStage.attemptNumber} attempts - authorized AI-stills attempt`,
       );
     }
 
-    // Sprint 5 Task 8 (D1): a failed review would normally start the next attempt by itself. When the run has
-    // already spent its retry allowance, it waits for a person instead of spending more.
-    const retryAllowance = run.creationOptions?.retryAllowanceUsd;
-    const spentSoFar = retryAllowance !== undefined && outcome.verdict === 'fail' && !atRegenCap ? await sumUsageCostForRun(runId) : 0;
-    const overAllowance = retryAllowance !== undefined && outcome.verdict === 'fail' && !atRegenCap && spentSoFar >= retryAllowance;
-
     const runPatch: Parameters<typeof updatePipelineRun>[1] = overAllowance
-      ? { status: 'needs_attention', lastError: describeRetryAllowancePause(spentSoFar, retryAllowance!, outcome.rationale) }
+      ? {
+          status: 'needs_attention',
+          lastError: retryAllowance !== undefined
+            ? describeRetryAllowancePause(committedSoFar, retryAllowance, outcome.rationale)
+            : `Spend limit reached ($${committedSoFar.toFixed(2)} of $${maxCostUsd!.toFixed(2)}): ${outcome.rationale}`,
+        }
       : stockFallback
       ? {
           status: 'running',
@@ -1494,10 +1577,15 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
           : { status: 'paused_gate2', currentStage: nextStageAfter('video_review') }
         : videoGenStage.attemptNumber <= MAX_VIDEO_REGEN_ATTEMPTS
           ? { status: 'running', currentStage: 'video_generation' }
-          : {
-              status: 'needs_attention',
-              lastError: `Video Intelligence regen cap (${MAX_VIDEO_REGEN_ATTEMPTS}) reached: ${outcome.rationale}`,
-            };
+          : sourceSwitchEligible
+            ? {
+                status: 'needs_attention',
+                lastError: `Video Intelligence regen cap (${MAX_VIDEO_REGEN_ATTEMPTS}) reached; creator authorization required to switch from stock-footage to ai-stills: ${outcome.rationale}`,
+              }
+            : {
+                status: 'needs_attention',
+                lastError: `Video Intelligence regen cap (${MAX_VIDEO_REGEN_ATTEMPTS}) reached: ${outcome.rationale}`,
+              };
 
     return await prisma.$transaction(async (tx) => {
       await insertReviewLog(

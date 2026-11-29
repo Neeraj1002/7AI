@@ -23,6 +23,11 @@ import {
   type ScenePurpose,
   type SceneMeaning,
 } from "./plan";
+import {
+  extractChannelTextRestrictions,
+  resolveAllScenePolicies,
+  type SceneRequirementInput,
+} from "./text-policy";
 import { buildLongPlannerSystemPrompt as buildSystemPrompt } from '../../prompts/system-prompts';
 export { buildLongPlannerSystemPrompt as buildSystemPrompt } from '../../prompts/system-prompts';
 
@@ -89,7 +94,8 @@ export type LongPlanningInputs = {
   chapters: ScriptChapter[]; topic: string; targetSeconds: number;
   secondsPerStill?: number | null; audioLayerOverride?: AudioLayer;
   direction?: ResolvedDirection;
-  visualStyle?: string | null; scriptGuide?: string | null; fixNotes?: string;
+  visualStyle?: string | null; visualNegativePrompt?: string | null; safetyNegatives?: boolean;
+  scriptGuide?: string | null; fixNotes?: string;
 };
 export type LongPlanningCallMetadata = {
   contractVersion: number; chapterIndex: number; sceneOffset: number; sceneCount: number;
@@ -243,7 +249,10 @@ async function planChapter(params: {
 export function longPlanningInputHash(params: LongPlanningInputs, version = LONG_PLANNER_CONTRACT_VERSION): string {
   const counts = allocateStillsToChapters(params.chapters, longStillCount(params.targetSeconds, params.secondsPerStill));
   return createHash("sha256").update(JSON.stringify({ version, direction: params.direction ?? null, chapters: params.chapters, topic: params.topic, counts,
-    visualStyle: params.visualStyle ?? null, scriptGuide: params.scriptGuide ?? null,
+    visualStyle: params.visualStyle ?? null,
+    ...(params.visualNegativePrompt !== undefined ? { visualNegativePrompt: params.visualNegativePrompt } : {}),
+    ...(params.safetyNegatives !== undefined ? { safetyNegatives: params.safetyNegatives } : {}),
+    scriptGuide: params.scriptGuide ?? null,
     fixNotes: params.fixNotes ?? null, audioLayerOverride: params.audioLayerOverride ?? null,
     model: resolvePurpose("video-production-planning"),
   })).digest("hex");
@@ -272,7 +281,10 @@ export async function planLongVideoProduction(params: {
   audioLayerOverride?: AudioLayer;
   direction?: ResolvedDirection;
   visualStyle?: string | null;
+  visualNegativePrompt?: string | null;
+  safetyNegatives?: boolean;
   scriptGuide?: string | null;
+  sceneRequirements?: SceneRequirementInput[];
   fixNotes?: string;
   onCall?: (llm: LLMResponse, metadata: LongPlanningCallMetadata) => Promise<void>;
   beforeCall?: () => Promise<void>;
@@ -280,6 +292,14 @@ export async function planLongVideoProduction(params: {
   checkpoint?: unknown;
   onCheckpoint?: (checkpoint: LongPlanningCheckpoint) => Promise<void>;
 }): Promise<{ plan: ProductionPlan; calls: LLMResponse[] }> {
+  const channelPolicy = extractChannelTextRestrictions({
+    visualNegativePrompt: params.visualNegativePrompt,
+    scriptGuide: params.scriptGuide ?? params.direction?.note ?? null,
+    safetyNegatives: params.safetyNegatives,
+  });
+  const resolvedRequirements = params.sceneRequirements?.length
+    ? resolveAllScenePolicies(params.sceneRequirements, channelPolicy)
+    : undefined;
   const calls: LLMResponse[] = [];
   const total = longStillCount(params.targetSeconds, params.secondsPerStill);
   const counts = allocateStillsToChapters(params.chapters, total);
@@ -342,6 +362,7 @@ export async function planLongVideoProduction(params: {
     stillScenePrompts: scenes.map((s) => s.prompt),
     longScenes: scenes,
     sceneMeanings: { version: 1, scenes: meanings },
+    ...(resolvedRequirements && { sceneRequirements: resolvedRequirements }),
     // Long-form captions are an uploaded SRT, never burned in; the field is kept for the shared schema.
     captionStyle: "sentence-grouped",
     audioLayer: audioLayer ?? "calm",

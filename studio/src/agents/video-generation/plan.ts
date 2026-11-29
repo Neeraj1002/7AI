@@ -5,6 +5,12 @@ import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
 import { llmUsageContext } from '../../run-pipeline/stage-failure';
 import { MOOD_TAGS } from '../../audio-bed';
 import { QUALITY_SPEC } from './quality-spec';
+import {
+  extractChannelTextRestrictions,
+  resolveAllScenePolicies,
+  SceneRequirementSchema,
+  type SceneRequirementInput,
+} from './text-policy';
 import { buildShortPlannerSystemPrompt as buildSystemPrompt } from '../../prompts/system-prompts';
 export { buildShortPlannerSystemPrompt as buildSystemPrompt } from '../../prompts/system-prompts';
 
@@ -75,6 +81,10 @@ export const ProductionPlanSchema = z
     // Optional for valid legacy plans; the application owns IDs/spans and only the model may
     // choose a purpose from the small enum. Never use this array to allocate scene slots.
     sceneMeanings: z.object({ version: z.literal(1), scenes: z.array(SceneMeaningSchema) }).optional(),
+    // Sprint 6 Task 7: optional typed scene requirements (identity, critical elements, editorial role,
+    // exact strings + placement, prohibited elements, resolved textMode, clue/reveal pairing + min dwell).
+    // Legacy plans omit this and receive defaults without inventing critical details.
+    sceneRequirements: z.array(SceneRequirementSchema).optional(),
     captionStyle: z.enum(CAPTION_STYLES),
     audioLayer: z.enum(AUDIO_LAYERS),
     pacingNotes: z.string().min(1),
@@ -182,7 +192,19 @@ export async function planVideoProduction(params: {
   desiredStillCount?: number;
   // LLM Registry task (R5): the stage's budget check, asked before every extra provider call.
   retryGuard?: RetryGuard;
+  // Sprint 6 Task 7: channel text-policy inputs & optional typed scene requirements.
+  visualNegativePrompt?: string | null;
+  safetyNegatives?: boolean;
+  sceneRequirements?: SceneRequirementInput[];
 }): Promise<{ plan: ProductionPlan; llm: LLMResponse }> {
+  const channelPolicy = extractChannelTextRestrictions({
+    visualNegativePrompt: params.visualNegativePrompt,
+    scriptGuide: params.direction?.note ?? null,
+    safetyNegatives: params.safetyNegatives,
+  });
+  if (params.sceneRequirements?.length) {
+    resolveAllScenePolicies(params.sceneRequirements, channelPolicy);
+  }
   const attemptContext = params.fixNotes
     ? `This is a REGENERATION attempt. The previous attempt failed review for this reason:\n${params.fixNotes}\nYour plan must concretely change whatever caused that failure.`
     : `This is the first attempt for this run — no prior feedback exists yet. Decide independently.`;
@@ -246,6 +268,15 @@ export async function planVideoProduction(params: {
   // guarantee the rest of this resolution order promises.
   if (params.audioLayerOverride && plan.audioLayer !== params.audioLayerOverride) {
     plan = { ...plan, audioLayer: params.audioLayerOverride };
+  }
+
+  // Resolve any sceneRequirements returned by the planner or passed by caller against channel policy.
+  const rawReqs = params.sceneRequirements ?? plan.sceneRequirements?.map((r) => ({
+    ...r,
+    suggestedTextMode: r.textMode,
+  }));
+  if (rawReqs?.length) {
+    plan = { ...plan, sceneRequirements: resolveAllScenePolicies(rawReqs, channelPolicy) };
   }
 
   return { plan, llm };

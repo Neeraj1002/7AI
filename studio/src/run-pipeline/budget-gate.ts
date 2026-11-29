@@ -5,6 +5,10 @@ import {
   sumUsageCostForTenantChannelPlatform,
   sumUsageCostForTenantPlatform,
 } from '../models/repositories/usage-event.repository';
+import {
+  sumOutstandingReservationsForTenantChannelPlatform,
+  sumOutstandingReservationsForTenantPlatform,
+} from './spend-reservations';
 import type { ChannelPlatform } from '../types';
 
 // Cost enforcement (AGENT_FLEET_DESIGN.md 4.10, responsibility 6) — a
@@ -198,7 +202,10 @@ export async function checkBudget(
     );
   }
 
-  const spentSoFar = (await sumUsageCostForTenantPlatform(tenantId, platform, since)) + pendingSpendUsd;
+  const spentSoFar =
+    (await sumUsageCostForTenantPlatform(tenantId, platform, since)) +
+    (await sumOutstandingReservationsForTenantPlatform(tenantId, platform, since)) +
+    pendingSpendUsd;
   if (spentSoFar >= view.poolCeilingUsd) {
     return {
       ok: false,
@@ -215,7 +222,10 @@ export async function checkBudget(
   // A channel with no YouTube connection has no share; it can't start a run, so for one already in
   // flight only the pool ceiling (checked above) applies.
   const channelCeiling = connectedChannel ? (view.ceilings.get(channelId) as number) : view.poolCeilingUsd;
-  const channelSpent = (await sumUsageCostForTenantChannelPlatform(tenantId, channelId, platform, since)) + pendingSpendUsd;
+  const channelSpent =
+    (await sumUsageCostForTenantChannelPlatform(tenantId, channelId, platform, since)) +
+    (await sumOutstandingReservationsForTenantChannelPlatform(tenantId, channelId, platform, since)) +
+    pendingSpendUsd;
   if (channelSpent >= channelCeiling) {
     return {
       ok: false,
@@ -241,9 +251,13 @@ export async function getRemainingWeeklyUsd(
 ): Promise<number> {
   const view = await loadChannelBudgetView(tenantId, platform);
   const since = currentBudgetWindowStart(now);
-  const poolSpent = await sumUsageCostForTenantPlatform(tenantId, platform, since);
+  const poolSpent =
+    (await sumUsageCostForTenantPlatform(tenantId, platform, since)) +
+    (await sumOutstandingReservationsForTenantPlatform(tenantId, platform, since));
   const channelCeiling = view.ceilings.get(channelId) ?? view.poolCeilingUsd;
-  const channelSpent = await sumUsageCostForTenantChannelPlatform(tenantId, channelId, platform, since);
+  const channelSpent =
+    (await sumUsageCostForTenantChannelPlatform(tenantId, channelId, platform, since)) +
+    (await sumOutstandingReservationsForTenantChannelPlatform(tenantId, channelId, platform, since));
   return Math.max(0, Math.min(view.poolCeilingUsd - poolSpent, channelCeiling - channelSpent));
 }
 
