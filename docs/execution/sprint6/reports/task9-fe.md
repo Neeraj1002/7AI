@@ -2,7 +2,7 @@
 
 **Date**: 2026-11-29
 **Status**: Complete
-**Branch / worktree / PR**: `SPRINT6_TASK9_FE` / `D:\Study Material\7AI-SPRINT6_TASK9_FE` / PR pending creation (recorded below once opened)
+**Branch / worktree / PR**: `SPRINT6_TASK9_FE` / `D:\Study Material\7AI-SPRINT6_TASK9_FE` / PR #169 (`https://github.com/Neeraj1002/7AI/pull/169`)
 **Task doc**: committed in `5b9e357`; revisions picked up: `r1` (identical to source)
 **Files Created**: 3 (`studio/src/api/dashboard-export-route.ts`, `studio/src/api/dashboard-export-route.test.ts`, `docs/execution/sprint6/reports/task9-fe.md`)
 **Files Modified**: 9 (`studio/src/auth/jwt.ts`, `studio/src/auth/index.ts`, `studio/src/api/server.ts`, `studio/src/api/routers/dashboard.ts`, `studio/src/api/routers/dashboard.presets.test.ts`, `app/app/(app)/(tabs)/dashboard.tsx`, `app/app/(app)/compare.tsx`, `app/lib/compare.ts`, `app/lib/compare.test.ts`)
@@ -54,8 +54,14 @@
 ## Verification & Channel-Neutrality Check
 
 - **Channel-specific literals (STATUS rule 4)**: No channel names, niche keywords, or channel-specific thresholds were added; all preset labels (`History`, `Story first`, `Explainer`, `Puzzle & Reveal`, `Neutral`) map the backend's universal creative preset keys.
-- **Web build**: `expo export --platform web` bundled `1274` modules cleanly into `dist/`.
-- **Visual preview**: Verified via `expo export --platform web` bundle compilation; interactive browser screenshot was not captured in this terminal-only run.
+- **Retention-marks scaling**: `formatRetentionMarksPair` in `app/lib/compare.ts` converts `0..1` `audienceWatchRatio` values (`* 100`) before `formatPercent(...)` (e.g., `0.884, 0.71` → `88.4% · 71%`).
+- **Web build & 360px phone-width visual check**:
+  - `expo export --platform web` bundled `1274` modules cleanly into `dist/`.
+  - Verified in headless browser at `360x800` against `http://127.0.0.1:4173` + mock API `http://127.0.0.1:4174`:
+    - **Dashboard (`/dashboard`)**: `"Content analytics ›"` link visible (`x: 204.46, y: 72.4, width: 124.34`), `"Compare channels"` absent (`0` matches), zero horizontal overflow (`body` width `360px`). Clicking navigates to `/compare`.
+    - **Content analytics — Shorts (`/compare`)**: Title `"Content analytics"`, all 5 presets (`History`, `Story first`, `Explainer`, `Puzzle & Reveal`, `Neutral`) rendered with `74.2%` / `88.4% · 71%` and `$0.04` on `History`, `"Presets with fewer than 10 videos are early hints only."`, `~6px` padding separation between `AVG VIEWS` (`x: 138..190`), `RET / 3s·10s` (`x: 190..260`), and `REPAIR $` (`x: 260..312`), zero horizontal overflow (`360px`). `"Copy summary"` transitioned to `"Copied"`; `"Download CSV"` navigated to `/dashboard/presets/export?format=csv&videoKind=short&t=preview-token` with no error banner.
+    - **Content analytics — Videos (`/compare`)**: `Channel Alpha` summary showed `avg watch` `3:35` and `ret %` `48.6%`; `By format` showed `WATCH` (`4:02`, `2:41`) and `RET %` (`51.2%`, `43.4%`); `By preset` updated cleanly with zero horizontal overflow (`360px`).
+    - **Older-server fallback (`/__legacy?on=1`)**: Reloading `/compare` when `dashboard.presets` returned 404 rendered `Channel Alpha`, `By format`, and `By curiosity device` cleanly without blanking the screen, while `By preset` was omitted.
 
 ---
 
@@ -88,4 +94,4 @@
 - Schema Impact: None
 - Business Logic: Read-only analytics + tenant-scoped signed export
 - Tests: Passing
-- Ready for Integration: Yes (Hard rule 6 `origin/main` check + `gh pr ready` executed)
+- Ready for Integration: Yes (Hard rule 6 `origin/main` check + PR #169 open for review)

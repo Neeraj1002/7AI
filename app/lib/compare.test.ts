@@ -52,10 +52,10 @@ test('formatPercent and formatUsd never fabricate 0 or NaN for null/undefined', 
   assert.strictEqual(formatUsd(1.2), '$1.20');
 });
 
-test('formatRetentionMarksPair formats 3s · 10s or returns — when both missing', () => {
+test('formatRetentionMarksPair converts 0..1 audienceWatchRatio to 3s · 10s % or returns — when both missing', () => {
   assert.strictEqual(formatRetentionMarksPair(null, null), '—');
-  assert.strictEqual(formatRetentionMarksPair(88.4, 71), '88.4% · 71%');
-  assert.strictEqual(formatRetentionMarksPair(85, null), '85% · —');
+  assert.strictEqual(formatRetentionMarksPair(0.884, 0.71), '88.4% · 71%');
+  assert.strictEqual(formatRetentionMarksPair(0.85, null), '85% · —');
 });
 
 test('hasLowSamplePreset detects n < 10', () => {

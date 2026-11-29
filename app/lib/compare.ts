@@ -36,8 +36,12 @@ export function formatUsd(n: number | null | undefined): string {
 }
 
 export function formatRetentionMarksPair(sec3: number | null | undefined, sec10: number | null | undefined): string {
-  const s3 = formatPercent(sec3);
-  const s10 = formatPercent(sec10);
+  const toPct = (ratio: number | null | undefined): string => {
+    if (ratio === null || ratio === undefined || !Number.isFinite(ratio)) return '—';
+    return formatPercent(ratio * 100);
+  };
+  const s3 = toPct(sec3);
+  const s10 = toPct(sec10);
   if (s3 === '—' && s10 === '—') return '—';
   return `${s3} · ${s10}`;
 }
