@@ -458,8 +458,10 @@ function toDomainReservation(row: {
   };
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function sumOutstandingReservationsForRun(pipelineRunId: string): Promise<number> {
-  if (typeof prisma.spendReservation?.aggregate !== 'function') return 0;
+  if (!UUID_RE.test(pipelineRunId) || typeof prisma.spendReservation?.aggregate !== 'function') return 0;
   try {
     const result = await prisma.spendReservation.aggregate({
       where: { pipelineRunId, status: { in: [...OUTSTANDING_RESERVATION_STATUSES] } },
@@ -477,7 +479,7 @@ export async function sumOutstandingReservationsForTenantPlatform(
   platform: ChannelPlatform,
   since?: Date,
 ): Promise<number> {
-  if (typeof prisma.spendReservation?.aggregate !== 'function') return 0;
+  if (!UUID_RE.test(tenantId) || typeof prisma.spendReservation?.aggregate !== 'function') return 0;
   try {
     const result = await prisma.spendReservation.aggregate({
       where: {
@@ -501,7 +503,7 @@ export async function sumOutstandingReservationsForTenantChannelPlatform(
   platform: ChannelPlatform,
   since?: Date,
 ): Promise<number> {
-  if (typeof prisma.spendReservation?.aggregate !== 'function') return 0;
+  if (!UUID_RE.test(tenantId) || !UUID_RE.test(channelId) || typeof prisma.spendReservation?.aggregate !== 'function') return 0;
   try {
     const result = await prisma.spendReservation.aggregate({
       where: {
