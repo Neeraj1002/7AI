@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { env } from '../config/env';
 import { NonTransientStageError, TransientStageError } from '../run-pipeline/retry-with-backoff';
 import { probeAudioSeconds } from './probe';
-import { resolveTranscriptionPricing, resolveTtsPricing, DEFAULT_TTS_VOICE, providerVoiceFor, voiceDirection, TTS_NEWER_MODEL } from './registry';
+import { resolveTranscriptionCapabilities, resolveTranscriptionPricing, resolveTtsPricing, DEFAULT_TTS_VOICE, providerVoiceFor, voiceDirection, TTS_NEWER_MODEL } from './registry';
 import type { SynthesizeSpeechResult, TranscribeResult, VoiceConfig } from './types';
 import { DATA_DIR } from '../config/paths';
 
@@ -96,6 +96,14 @@ export async function transcribeViaProvider(params: {
   audioPath: string;
   model: string;
 }): Promise<TranscribeResult> {
+  const caps = resolveTranscriptionCapabilities(params.model);
+  if (!caps.supportsWordTimestamps) {
+    throw new NonTransientStageError(
+      `Transcription model '${params.model}' does not support word-level timestamps required by captioning and scene alignment`,
+      undefined,
+      { provider: 'openai', model: params.model },
+    );
+  }
   try {
     const result = await getClient().audio.transcriptions.create({
       file: fs.createReadStream(params.audioPath),
@@ -105,12 +113,19 @@ export async function transcribeViaProvider(params: {
     });
 
     const words = result.words ?? [];
+    const audioDurationSeconds = result.duration;
+    if (audioDurationSeconds > 0 && words.length === 0) {
+      throw new NonTransientStageError(
+        `Transcription model '${params.model}' returned no word-level timestamps for non-empty audio (${audioDurationSeconds}s)`,
+        undefined,
+        { provider: 'openai', model: params.model },
+      );
+    }
     const segments = words.map((w) => ({
       text: w.word,
       startMs: Math.round(w.start * 1000),
       endMs: Math.round(w.end * 1000),
     }));
-    const audioDurationSeconds = result.duration;
 
     const pricing = resolveTranscriptionPricing(params.model);
     const costUsd = (audioDurationSeconds * pricing.perSecondUsd).toFixed(6);
@@ -122,13 +137,13 @@ export async function transcribeViaProvider(params: {
   }
 }
 
-// Sprint 5 Task 8 (R2): one-character speech request on the cheapest model, so preflight learns about an exhausted
+// Sprint 5 Task 8 (R2): one-character speech request on the active model, so preflight learns about an exhausted
 // OpenAI quota or a rejected key before the first paid narration chunk. Costs a few thousandths of a cent; throws the
 // same classified errors as a real call.
 export async function probeSpeechProvider(): Promise<void> {
   try {
-    await getClient().audio.speech.create({ model: 'tts-1', voice: 'alloy', input: '.', response_format: 'mp3' });
+    await getClient().audio.speech.create({ model: TTS_NEWER_MODEL, voice: 'alloy', input: '.', response_format: 'mp3' });
   } catch (error) {
-    throw mapOpenAiError(error, { provider: 'openai', model: 'tts-1' });
+    throw mapOpenAiError(error, { provider: 'openai', model: TTS_NEWER_MODEL });
   }
 }

@@ -179,3 +179,7 @@ export async function fetchLongFormMetricsViaProvider(channelId: string, youtube
     throw classifyAnalyticsError(error, context);
   }
 }
+
+// averageViewDuration, averageViewPercentage, and estimatedMinutesWatched are valid YouTube
+// Analytics v2 video metrics for both Shorts and Long-form videos.
+export const fetchSummaryMetricsViaProvider = fetchLongFormMetricsViaProvider;

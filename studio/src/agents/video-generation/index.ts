@@ -4,11 +4,12 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { synthesizeSpeech, transcribe, resolveMediaPurpose, type TranscriptSegment } from '../../media';
+import { synthesizeSpeech, transcribe, resolveMediaPurpose, resolveNarrationDirection, type TranscriptSegment } from '../../media';
 import { buildStockShotList } from './stock-shotlist';
 import { generateStills } from '../../ai-visuals';
 import { buildStyledScenePrompts, type SceneStyle } from './scene-prompts';
 import { pickAudioBedTrack } from '../../audio-bed';
+import { creditLinesForBeds } from '../../long-form/credits';
 import { env } from '../../config/env';
 import { NonTransientStageError, getStageErrorContext } from '../../run-pipeline/retry-with-backoff';
 import type { VideoSpend } from './spend';
@@ -21,6 +22,14 @@ import { audioTimelineProblem, probeAudioTimeline } from './audio-guards';
 import { alignScriptToWhisper, assertCaptionFontPresent, buildAss, groupCaptionCues, FONTS_DIR, type TimedWord } from './captions-ass';
 import { HOOK_SECONDS } from '../../packaging/constants';
 import { applyFrameZero } from '../../packaging/opening';
+import { RENDER_PROFILES } from './render-profile';
+import {
+  extractSceneFramingHint,
+  kenBurnsFilter,
+  selectFramingMove,
+  type FramingMove,
+  type SceneFramingHint,
+} from './framing';
 import {
   buildAudioFilterGraph,
   computeBedGainDb,
@@ -60,6 +69,7 @@ export const VideoGenerationOutputSchema = z.object({
   scriptWordCount: z.number().optional(),
   narrationSeconds: z.number().optional(),
   measuredWordsPerMinute: z.number().optional(),
+  audioBeds: z.array(z.string()).optional(),
   bedCredits: z.array(z.string()).optional(),
   // Sprint 5 Task 8 (R6): pictures that still showed a logo, readable text, an invented figure or a scene
   // against its narration after their one regeneration. Shown at Video Review and Gate 2.
@@ -305,13 +315,6 @@ async function probeDurationSeconds(filePath: string): Promise<number> {
 }
 
 const KEN_BURNS_FPS = 30;
-const KEN_BURNS_MAX_ZOOM = 1.3;
-const KEN_BURNS_ZOOM_STEP = 0.0015;
-// 2x the 1080x1920 target — real headroom for the max 1.3x zoom without
-// zoompan visibly softening, while staying a fixed, modest size regardless
-// of the source still's own resolution.
-const KEN_BURNS_PRESCALE_WIDTH = VIDEO_WIDTH * 2;
-const KEN_BURNS_PRESCALE_HEIGHT = VIDEO_HEIGHT * 2;
 
 function escapeConcatListPath(p: string): string {
   // ffmpeg's concat-demuxer list format: single-quoted paths, an embedded
@@ -339,54 +342,40 @@ function escapeConcatListPath(p: string): string {
 // this entirely: each segment's own `-t` bounds its encoded OUTPUT length
 // directly (not the zoompan input), so there is exactly one multiplication,
 // not two.
-async function buildKenBurnsVideo(params: {
-  stills: Array<{ imagePath: string; durationSeconds: number }>;
+export async function buildKenBurnsVideo(params: {
+  stills: Array<{ imagePath: string; durationSeconds: number; framingHint?: SceneFramingHint; move?: FramingMove }>;
   outputPath: string;
 }): Promise<void> {
-  const prescaledPaths: string[] = [];
   const segmentPaths: string[] = [];
   const concatListPath = `${params.outputPath}.concat-list.txt`;
+  const profile = RENDER_PROFILES.short;
 
   try {
+    let prevMove: FramingMove | undefined;
     for (let i = 0; i < params.stills.length; i += 1) {
       const still = params.stills[i];
-
-      // Pre-scale to a fixed, modest size ONCE — real headroom for the zoom
-      // without zoompan visibly softening, while staying cheap regardless
-      // of the source still's own resolution.
-      const prescaledPath = `${params.outputPath}.prescaled-${i}.png`;
-      await execFileAsync(env.FFMPEG_PATH, [
-        '-y',
-        '-i',
-        still.imagePath,
-        '-vf',
-        `scale=${KEN_BURNS_PRESCALE_WIDTH}:${KEN_BURNS_PRESCALE_HEIGHT}:force_original_aspect_ratio=increase,crop=${KEN_BURNS_PRESCALE_WIDTH}:${KEN_BURNS_PRESCALE_HEIGHT}`,
-        prescaledPath,
-      ]);
-      prescaledPaths.push(prescaledPath);
-
-      // A single looping input (no `-t` on the input itself — that's what
-      // caused the double-multiplication above), zoompan's own `d=` picks
-      // exactly this many frames out of it, and the encode's own `-t`
-      // trims the OUTPUT to this still's real on-screen duration.
       const segmentPath = `${params.outputPath}.segment-${i}.mp4`;
       const frames = Math.max(1, Math.round(still.durationSeconds * KEN_BURNS_FPS));
+      const move = still.move ?? selectFramingMove(i, still.framingHint, prevMove);
+      prevMove = move;
       await execFileAsync(env.FFMPEG_PATH, [
         '-y',
         '-loop',
         '1',
         '-i',
-        prescaledPath,
+        still.imagePath,
         '-vf',
-        `zoompan=z='min(zoom+${KEN_BURNS_ZOOM_STEP},${KEN_BURNS_MAX_ZOOM})':d=${frames}:s=${VIDEO_WIDTH}x${VIDEO_HEIGHT}:fps=${KEN_BURNS_FPS}`,
-        '-t',
-        still.durationSeconds.toFixed(3),
+        kenBurnsFilter({ move, frames, profile }),
+        '-frames:v',
+        String(frames),
         '-c:v',
         'libx264',
         '-preset',
         'veryfast',
         '-pix_fmt',
         'yuv420p',
+        '-r',
+        String(KEN_BURNS_FPS),
         segmentPath,
       ]);
       segmentPaths.push(segmentPath);
@@ -411,7 +400,7 @@ async function buildKenBurnsVideo(params: {
     // (or the attempt failed) — cleaned up either way, not left to
     // accumulate in data/videos/ across attempts/regens.
     await Promise.all(
-      [...prescaledPaths, ...segmentPaths, concatListPath].map((p) => fs.unlink(p).catch(() => undefined)),
+      [...segmentPaths, concatListPath].map((p) => fs.unlink(p).catch(() => undefined)),
     );
   }
 }
@@ -427,6 +416,7 @@ export async function generateVideo(params: {
   // this function never applies its own default, it just threads through
   // whatever it's given.
   voice?: string;
+  presetKey?: string | null;
   // Sprint 4 Task 3: resolved visual style for ai-stills scene prompts.
   sceneStyle?: SceneStyle;
   // Bugs Closure R6 — stock clip ids this run's earlier attempts used (see stock-shotlist.ts).
@@ -445,7 +435,14 @@ export async function generateVideo(params: {
   // caption style, visual source, and footage/scene prompts all come from
   // it, per docs/decisions/VIDEO_GENERATION_LOOP_AND_VISUAL_STRATEGY.md
   // Section 2 and Sprint 2 Task 2 (E2).
-  const tts = await synthesizeSpeech(params.scriptText, { voice: params.voice });
+  const effectiveDirection = resolveNarrationDirection({
+    voice: params.voice,
+    presetKey: params.presetKey,
+  });
+  const tts = await synthesizeSpeech(params.scriptText, {
+    voice: params.voice,
+    ...(effectiveDirection ? { direction: effectiveDirection } : {}),
+  });
   if (params.spend) {
     const entry = resolveMediaPurpose('tts', params.voice);
     params.spend.ttsProvider = entry.provider;
@@ -574,6 +571,9 @@ export async function generateVideo(params: {
       stills: stills.imagePaths.map((imagePath, i) => ({
         imagePath,
         durationSeconds: Math.max(0.1, (windows[i].endMs - windows[i].startMs) / 1000),
+        framingHint:
+          extractSceneFramingHint(params.plan.sceneMeanings?.scenes[i]) ??
+          (i === 0 && hookLine ? { textMode: 'overlay' } : undefined),
       })),
       outputPath: stillsVideoPath,
     });
@@ -621,7 +621,9 @@ export async function generateVideo(params: {
   // Sprint 2 Task 3 (F1) — the picked track's own license is confirmed at
   // pick time (audio-bed/client.ts refuses a track missing license
   // metadata before any FFmpeg work starts), not re-checked here.
-  const audioBedTrack = params.plan.audioLayer !== 'none' ? pickAudioBedTrack(params.plan.audioLayer) : undefined;
+  const audioBedTrack = params.plan.audioLayer !== 'none'
+    ? pickAudioBedTrack(params.plan.audioLayer, { seed: params.pipelineRunId })
+    : undefined;
 
   // Scaled/cropped to fill the 9:16 frame exactly (a Pexels clip's native
   // size rarely matches 1080x1920; an ai-stills render is already exactly
@@ -752,6 +754,7 @@ export async function generateVideo(params: {
   const visualCostUsd = stockFootageMeta ? Number(stockFootageMeta.costUsd) : Number(aiVisualsMeta?.costUsd ?? '0');
   const costUsd = (Number(tts.costUsd) + Number(asr.costUsd) + visualCostUsd).toFixed(6);
 
+  const bedCredits = audioBedTrack ? creditLinesForBeds([audioBedTrack]) : [];
   return {
     output: {
       videoPath,
@@ -760,6 +763,8 @@ export async function generateVideo(params: {
       narrationSeconds: Number(voiceSeconds.toFixed(2)),
       aspectRatio: '9:16',
       plan: params.plan,
+      ...(audioBedTrack && { audioBeds: [audioBedTrack.label] }),
+      ...(bedCredits.length > 0 && { bedCredits }),
     },
     usage: {
       provider: 'openai',

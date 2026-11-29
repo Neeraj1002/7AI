@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { env } from '../config/env';
+import { resolveMediaPurpose, resolveTranscriptionPricing, resolveTtsPricing } from './registry';
 import type { SynthesizeSpeechResult, TranscribeResult, TranscriptSegment, VoiceConfig } from './types';
 import { DATA_DIR } from '../config/paths';
 
@@ -55,10 +56,11 @@ export async function stubSynthesizeSpeech(
   // transcribe()'s real signature to smuggle text through it.
   await fs.writeFile(`${audioPath}.stub-text.txt`, text, 'utf-8');
 
+  const ttsPricing = resolveTtsPricing(resolveMediaPurpose('tts', _voiceConfig.voice).model);
   return {
     audioPath,
     characterCount: text.length,
-    costUsd: (text.length * 0.00003).toFixed(6), // matches tts-1-hd's real per-character rate
+    costUsd: (text.length * ttsPricing.perCharacterUsd).toFixed(6),
   };
 }
 
@@ -74,11 +76,12 @@ export async function stubTranscribe(audioPath: string): Promise<TranscribeResul
 
   const words = sourceText.split(/\s+/).filter(Boolean);
   const segments = words.length > 0 ? spaceWordsOverDuration(words, audioDurationSeconds) : [];
+  const transcriptionPricing = resolveTranscriptionPricing(resolveMediaPurpose('transcription').model);
 
   return {
     segments,
     audioDurationSeconds,
-    costUsd: (audioDurationSeconds * (0.006 / 60)).toFixed(6), // matches whisper-1's real per-second rate
+    costUsd: (audioDurationSeconds * transcriptionPricing.perSecondUsd).toFixed(6),
   };
 }
 

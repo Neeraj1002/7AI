@@ -3,7 +3,8 @@ import { currentBudgetWindowStart, loadChannelBudgetView, NoBudgetConfiguredErro
 import { Prisma } from '@prisma/client';
 import { tallyEndedRuns } from '../../run-pipeline/end-reason';
 import { buildDeviceStats, type DeviceRunRow, type DeviceSnapshotRow } from '../../packaging/record';
-import type { DeviceComparisonDashboard } from '../../types/dashboard.types';
+import { aggregatePresetAttribution, type AttributionRunInput } from '../../agents/performance-analytics/attribution';
+import type { DeviceComparisonDashboard, PresetAttributionDashboard } from '../../types/dashboard.types';
 import type {
   ChannelComparisonDashboard,
   ComparisonTotals,
@@ -642,4 +643,82 @@ export async function getDeviceComparisonDashboard(tenantId: string, videoKind?:
     devices: buildDeviceStats(runs, snapshots),
     metricsNote: 'Impressions and click-through rate are not supplied by the YouTube data this app reads, so they are blank, not estimated. Read views with watch time and retention, and with few videos per device, only as a hint.',
   };
+}
+
+// Sprint 6 Task 9 (P21): preset, hook & repair outcome attribution across completed runs.
+export async function getPresetAttributionDashboard(
+  tenantId: string,
+  options?: { channelId?: string; videoKind?: 'short' | 'long' },
+): Promise<PresetAttributionDashboard> {
+  const runs = await prisma.pipelineRun.findMany({
+    where: {
+      tenantId,
+      status: 'completed',
+      ...(options?.channelId && { channelId: options.channelId }),
+    },
+    select: {
+      id: true,
+      channelId: true,
+      creationOptions: true,
+      stages: {
+        where: { stageName: { in: ['intake', 'gate1', 'video_generation'] }, status: 'completed' },
+        orderBy: { attemptNumber: 'desc' },
+        select: { stageName: true, output: true },
+      },
+      usageEvents: {
+        select: { agent: true, costUsd: true, metadata: true },
+      },
+      performanceSnapshots: {
+        orderBy: { snapshotAt: 'desc' },
+        take: 1,
+        select: {
+          views: true,
+          likes: true,
+          comments: true,
+          watchTimeMinutes: true,
+          retentionPct: true,
+          retentionCurve: true,
+        },
+      },
+    },
+  });
+
+  const inputs: AttributionRunInput[] = [];
+  for (const r of runs) {
+    const opts = (r.creationOptions && typeof r.creationOptions === 'object' ? r.creationOptions : {}) as Record<string, unknown>;
+    const kind: 'short' | 'long' = opts.videoKind === 'long' ? 'long' : 'short';
+    if (options?.videoKind && kind !== options.videoKind) continue;
+
+    const latestStage = (name: string) => r.stages.find((s) => s.stageName === name)?.output ?? null;
+    const snap = r.performanceSnapshots[0] ?? null;
+    inputs.push({
+      pipelineRunId: r.id,
+      channelId: r.channelId,
+      creationOptions: r.creationOptions,
+      intakeOutput: latestStage('intake'),
+      gate1Output: latestStage('gate1'),
+      videoGenOutput: latestStage('video_generation'),
+      usageEvents: r.usageEvents.map((u) => ({
+        agent: u.agent,
+        costUsd: u.costUsd.toString(),
+        metadata: u.metadata,
+      })),
+      latestSnapshot: snap
+        ? {
+            views: Number(snap.views),
+            likes: Number(snap.likes),
+            comments: Number(snap.comments),
+            watchTimeMinutes: snap.watchTimeMinutes ? snap.watchTimeMinutes.toString() : null,
+            retentionPct: snap.retentionPct ? snap.retentionPct.toString() : null,
+            retentionCurve: (snap.retentionCurve as AttributionRunInput['latestSnapshot'] extends infer T
+              ? T extends { retentionCurve: infer C }
+                ? C
+                : never
+              : never) ?? null,
+          }
+        : null,
+    });
+  }
+
+  return aggregatePresetAttribution(inputs);
 }

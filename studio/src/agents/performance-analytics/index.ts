@@ -1,5 +1,5 @@
 import { fetchVideoStatsViaProvider } from './youtube-stats-client';
-import { fetchRetentionCurveViaProvider, fetchLongFormMetricsViaProvider } from './youtube-analytics-client';
+import { fetchRetentionCurveViaProvider, fetchSummaryMetricsViaProvider } from './youtube-analytics-client';
 import { stubFetchVideoStats, stubFetchRetentionCurve, stubFetchLongFormMetrics } from './stub';
 import {
   insertPerformanceSnapshot,
@@ -56,16 +56,16 @@ async function fetchRetentionCurve(channelId: string, youtubeVideoId: string): P
   }
 }
 
-// Sprint 4 Task 10 (R6): same isolation as the retention curve above - the Analytics call can be
-// blocked by a missing scope or API, which must never fail the views/likes/comments snapshot.
-async function fetchLongFormMetrics(channelId: string, youtubeVideoId: string): Promise<LongFormMetrics | undefined> {
+// Sprint 4 Task 10 (R6) + Sprint 6 Task 9 (R4): summary watch/retention metrics for both
+// Shorts and long-form videos, isolated so a missing Analytics scope never fails the snapshot.
+async function fetchSummaryMetrics(channelId: string, youtubeVideoId: string): Promise<LongFormMetrics | undefined> {
   try {
     if (env.YOUTUBE_ANALYTICS_STUB === '1') {
       return await stubFetchLongFormMetrics(youtubeVideoId);
     }
-    return await fetchLongFormMetricsViaProvider(channelId, youtubeVideoId);
+    return await fetchSummaryMetricsViaProvider(channelId, youtubeVideoId);
   } catch (error) {
-    console.warn(`[performance-analytics] long-form metrics fetch failed for video ${youtubeVideoId} (other snapshot fields unaffected):`, error);
+    console.warn(`[performance-analytics] summary metrics fetch failed for video ${youtubeVideoId} (other snapshot fields unaffected):`, error);
     return undefined;
   }
 }
@@ -74,23 +74,25 @@ async function fetchLongFormMetrics(channelId: string, youtubeVideoId: string): 
 // initial post-publish snapshot and by each periodic poll tick — a plain
 // insert, no upsert/dedup logic, since accumulating many rows over time is
 // the entire point (SCHEMA.md: "a video accumulates many rows over time").
-//
-// watchTimeMinutes/retentionPct are still always left undefined (-> null)
-// here — this task (G2) added real retentionCurve capture, not the
-// single-number watchTimeMinutes/retentionPct summary fields, which would
-// need their own separate Analytics API report (a different metric/dimension
-// pair) not attempted in this task.
 export async function recordSnapshot(params: {
   tenantId: string;
   channelId: string;
   pipelineRunId: string;
   youtubeVideoId: string;
-  // Sprint 4 Task 10: long-form videos also get the long-form metrics; a Short is recorded as before.
   videoKind?: 'short' | 'long';
 }): Promise<PerformanceSnapshot> {
   const stats = await fetchVideoStats(params.channelId, params.youtubeVideoId);
   const retentionCurve = await fetchRetentionCurve(params.channelId, params.youtubeVideoId);
-  const longFormMetrics = params.videoKind === 'long' ? await fetchLongFormMetrics(params.channelId, params.youtubeVideoId) : undefined;
+  const summaryMetrics = await fetchSummaryMetrics(params.channelId, params.youtubeVideoId);
+  const watchTimeMinutes =
+    summaryMetrics?.estimatedMinutesWatched !== null && summaryMetrics?.estimatedMinutesWatched !== undefined
+      ? summaryMetrics.estimatedMinutesWatched.toFixed(2)
+      : undefined;
+  const retentionPct =
+    summaryMetrics?.averageViewPercentage !== null && summaryMetrics?.averageViewPercentage !== undefined
+      ? summaryMetrics.averageViewPercentage.toFixed(2)
+      : undefined;
+  const longFormMetrics = params.videoKind === 'long' ? summaryMetrics : undefined;
   return insertPerformanceSnapshot({
     tenantId: params.tenantId,
     channelId: params.channelId,
@@ -99,6 +101,8 @@ export async function recordSnapshot(params: {
     views: stats.views,
     likes: stats.likes,
     comments: stats.comments,
+    ...(watchTimeMinutes !== undefined && { watchTimeMinutes }),
+    ...(retentionPct !== undefined && { retentionPct }),
     retentionCurve,
     ...(longFormMetrics && { longFormMetrics }),
     snapshotAt: new Date(),

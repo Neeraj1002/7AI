@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { pickTrackByMood } from './client';
+import { pickTrackByMood, pickTracksByMood } from './client';
 import { AUDIO_BED_MANIFEST } from './manifest';
 import type { AudioBedTrack } from './types';
 
@@ -41,5 +41,40 @@ describe('pickTrackByMood', () => {
       { moodTag: 'calm', filePath: '/fake/path/calm.mp3', label: 'Calm', license: 'CC0' },
     ];
     expect(() => pickTrackByMood(fixtureManifest, 'upbeat')).toThrow(/No audio-bed track found for mood 'upbeat'/);
+  });
+
+  it('deterministically rotates across multiple tracks per mood and respects excludeLabels with fallback', () => {
+    const existingCalm = AUDIO_BED_MANIFEST.find((t) => t.moodTag === 'calm')!;
+    const multi: AudioBedTrack[] = [
+      { ...existingCalm, id: 'calm-1', label: 'Calm Track A' },
+      { ...existingCalm, id: 'calm-2', label: 'Calm Track B' },
+      { ...existingCalm, id: 'calm-3', label: 'Calm Track C' },
+    ];
+
+    const pickedA1 = pickTrackByMood(multi, 'calm', { seed: 'run-alpha' });
+    const pickedA2 = pickTrackByMood(multi, 'calm', { seed: 'run-alpha' });
+    expect(pickedA1.label).toBe(pickedA2.label);
+
+    const pickedLabels = new Set(
+      ['run-1', 'run-2', 'run-3', 'run-4', 'run-5', 'run-6', 'run-7', 'run-8'].map(
+        (seed) => pickTrackByMood(multi, 'calm', { seed }).label,
+      ),
+    );
+    expect(pickedLabels.size).toBeGreaterThan(1);
+
+    const excluded = pickTrackByMood(multi, 'calm', {
+      seed: 'run-alpha',
+      excludeLabels: ['Calm Track A', 'Calm Track B'],
+    });
+    expect(excluded.label).toBe('Calm Track C');
+
+    const fallback = pickTrackByMood(multi, 'calm', {
+      seed: 'run-alpha',
+      excludeLabels: ['Calm Track A', 'Calm Track B', 'Calm Track C'],
+    });
+    expect(['Calm Track A', 'Calm Track B', 'Calm Track C']).toContain(fallback.label);
+
+    const rotated = pickTracksByMood(multi, 'calm', { seed: 'run-2' });
+    expect(rotated).toHaveLength(3);
   });
 });
