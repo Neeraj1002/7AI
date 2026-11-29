@@ -41,8 +41,8 @@ jobs:
           cache: npm
           cache-dependency-path: studio/package-lock.json
 
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install ffmpeg and CI fonts
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
 
       - run: npm ci
       - run: npx prisma generate
@@ -56,6 +56,8 @@ jobs:
       - name: Studio tests
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/sevenai_ci
+          JWT_SECRET: ci-test-jwt-secret-at-least-32-bytes-long
+          CREDENTIAL_ENCRYPTION_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
           MEDIA_STUB: "1"
           AI_VISUALS_STUB: "1"
           STOCK_FOOTAGE_STUB: "1"
