@@ -1,8 +1,8 @@
 ﻿# Task 6 implementation and acceptance report
 
-Base: merged Task 5, `f3e601c` (PR #167). Branch: `SPRINT6_TASK6`. Worktree: `D:/Study Material/7AI/.worktrees/task6`. Updated 2026-11-29.
+Base: merged Task 5, `f3e601c` (PR #167), synced with `origin/main` (`9264bd4`, PR #168 / Task 9). Branch: `SPRINT6_TASK6`. Worktree: `D:/Study Material/7AI/.worktrees/task6`. Updated 2026-11-29.
 
-Backend and app implementation are complete. Offline acceptance passed. Interactive visual acceptance remains unverified for the reasons below. No paid evaluation, deployment, migration, push or provider account probe was performed.
+Backend, app implementation, offline acceptance, and phone-width interactive UI verification are complete. No paid evaluation, deployment, migration, or provider account probe was performed.
 
 ## Production behavior
 
@@ -12,7 +12,9 @@ Backend and app implementation are complete. Offline acceptance passed. Interact
 - One durable attempt is claimed before dispatch. The unique attempt key prevents competing claims from sending. The provider client and review agent allow zero extra calls, including transient, cutoff and structured-output fallbacks. A response receipt permits recovery after an interrupted final commit. Attempt completion, usage, review log and routing commit together under a row lock. Late responses cannot overwrite completed/superseding attempts and are metered once when available.
 - Opening/resuming a completed review reuses it. Unknown dispatch becomes unavailable without another automatic request and shows an explicit uncertainty notice before a human retry. A process lost before its receipt cannot reconstruct unknown provider usage; it preserves uncertainty rather than inventing cost or redispatching.
 - Gate 1 enabled always pauses. Gate 1 disabled advances only ready, including optional-only. Material or unavailable pauses with the saved draft. Review-only retry targets the same generation and previous review, checks ownership/budget, coalesces pending requests and rejects competing durable claims. It never calls the writer. Approve/edit/reject retain existing transitions and long chapter validation.
-- Both script reader purposes, their registry/prompts, production dispatch and script-only launch points are retired. Part A angle selection, packaging readers and video review remain. Archived reader usage/learning records and legacy profile decoding remain readable. Old score-evaluation launchers fail before reaching a provider; lists are in the adjacent retired-entrypoints/tests files.
+- Both script reader purposes, their registry/prompts, production dispatch and script-only launch points are retired. Part A angle selection, packaging readers and video review remain. Archived reader usage/learning records and legacy profile decoding remain readable. Old score-evaluation launchers fail before reaching a provider:
+  - Retired entrypoints (`studio/scripts/`): `accept-code-score-controls.ts`, `accept-d2-controls.ts`, `accept-hard-cap-controls.ts`, `compare-script-review.ts`, `continue-script-review.ts`, `evaluate-script-review.ts`, `postmerge-detection-check.ts`, `recheck-founder-controls.ts`, `recheck-script-review-controls.ts`.
+  - Retired tests (`studio/src/agents/script-review/`, replaced by actionable review contract and counted pipeline acceptance tests; underlying JSON fixtures retained): `appendix-code-score-replay.test.ts`, `control-audit-replay.test.ts`, `d4.test.ts`, `founder-decisions.test.ts`, `founder-live-replay.test.ts`, `grounded-findings.test.ts`, `hard-cap-confirmation.test.ts`, `offline-replay.test.ts`, `round3-replay.test.ts`, `rules.test.ts`.
 
 ## App inventory recorded before frontend edits
 
@@ -65,20 +67,29 @@ Tests use the actual production review entry point and provider-client dispatch 
 
 All counted review cases dispatch only `script-review`; cold-reader, promise-match and confirmation dispatches are zero. Review-driven automatic writer calls are zero. Existing unrelated writer length repair remains.
 
-## Verification results
+## Verification results (post-`pull origin main` merge of PR #168 / `9264bd4`)
 
-- Full Studio: `npm.cmd test` with dummy database/auth/encryption/provider values and local FFmpeg permission: **200 files passed, 14 skipped; 1,748 tests passed, 85 skipped**. First sandboxed run failed local FFmpeg spawning with `spawn EPERM`; the initial dummy encryption key used hex rather than base64. Both environment issues were corrected for the successful run. No real provider credentials were used.
-- Final focused Studio checks (production review, presentation, historical dashboard, prompt goldens, writer prompt, review API and registry): **7 files, 105 tests passed**. This includes the late uncertainty notice and historical denominator changes.
-- App pure suites: `node ../studio/node_modules/vitest/vitest.mjs run`: **35 files, 244 tests passed**.
+- Full Studio: `npm test -- --maxWorkers=2 --testTimeout=30000` with dummy CI env values (`DATABASE_URL`, `API_AUTH_TOKEN`, `JWT_SECRET`, `CREDENTIAL_ENCRYPTION_KEY`, `MEDIA_STUB=1`, `AI_VISUALS_STUB=1`, `STOCK_FOOTAGE_STUB=1`, `PREFLIGHT_DISABLED=1`): **205 files passed, 14 DB-integration files skipped (1,777 passed, 85 skipped)** in the sandbox, plus `src/agents/publishing/resumable-upload.http.test.ts` (**1 file, 1 test passed**) outside the network sandbox (its loopback `127.0.0.1` HTTP bind/connect returned `EACCES` inside the sandbox). Total non-DB Studio tests: **206 files, 1,778 tests passed**. No real provider credentials were used.
 - Studio `npm.cmd run typecheck`, `npm.cmd run lint`, `npm.cmd run build`: passed.
-- App `npm.cmd run typecheck`, `npm.cmd run build`: passed; web exported to dist. `npm.cmd run lint` hit Expo's Windows path splitting error: `No files matching the pattern "D:/Study" were found.` Direct `node node_modules/eslint/bin/eslint.js .` passed with zero errors and two existing warnings in unchanged `lib/gate2-packaging.ts`.
+- App pure suites: `node ../studio/node_modules/vitest/vitest.mjs run`: **35 files, 244 tests passed**.
+- App `npm.cmd run typecheck`, `npx eslint .` (0 errors, 2 existing warnings in `lib/gate2-packaging.ts`), `npm.cmd run build` (`EXPO_NO_TELEMETRY=1`, web exported to `dist`): passed.
 - Prompt snapshot differences were inspected: only writer/reviewer context/policy/promise changes and the retired confirmation key changed; unrelated packaging/planner/video prompt keys did not change. Snapshot tests passed without update flags.
-- Whole active-source scan finds the two retired purpose IDs only in historical stored-call types, historical usage queries and historical learning fixtures/tests. No production dispatch or runnable prompt remains. Shared helper consumers were preserved. `git diff --check` passes (Git reports only normal LF/CRLF notices for two snapshot files).
+- Whole active-source scan finds the two retired purpose IDs only in historical stored-call types, historical usage queries and historical learning fixtures/tests. No production dispatch or runnable prompt remains. Shared helper consumers were preserved.
 
-## Visual checks still open
+## Interactive phone-width UI verification
 
-Raw verification logs are retained locally under `output/task6/` as ignored `.log` files.
+Scripted Playwright + headless Chrome pass executed at `390x844` (plus `390x460` small-viewport check) against `http://localhost:8085/dev-script-review` (**18/18 checks passed, 0 console/page errors**). Screenshots (`01-inbox.png` through `14-legacy-inbox.png`) and logs are retained locally under uncommitted `output/task6/`.
 
-No actual browser taps, keyboard interactions or representative before/after screenshots have been verified. Specifically remaining: Inbox-to-run navigation, finding expansion/readability, long editor save and validation text retention, separate approve/reject drafts, duplicate retry taps while pending, success/failure/budget states, reopen/history version and stale-action checks, both gate settings, legacy notification/archived reader/no-review screens, phone-width action wrapping, accessible labels and keyboard-open action access. API and component/source tests cover portions of these behaviors, but do not close the visual acceptance items.
+- **Inbox (`RunCard`) → Run detail navigation:** Verified Gate 1 `RunCard` (`Fixture channel`, `Check one detail before approving`) and `Review script` button navigation to `Fixture run`.
+- **Findings, quotes, `Suggested edit`, and `Optional suggestions`:** Verified `The opening year differs from your brief.`, quote `The museum opened in 1901.`, and `Suggested edit: Change 1901 to 1910.` on `material`; verified `Optional suggestions` is visible on `material`/`optional` and hidden when empty on `ready`.
+- **Long script edit modal & `ScriptVersionsCard`:** Verified 2-chapter client validation (`! 2 chapters · needs 3 to 12 chapters`) and 3-chapter short-word server validation (`fewer than 26 words`) both preserve user-entered text; verified `Save and continue` updates `ScriptVersionsCard` to `Approved script · edited by you` with `Approved` badge, `Original draft · not used` row, and `Feedback on the original draft. Your saved edit is shown below.`
+- **Approve, Reject, phone-width wrapping, accessible labels, and small viewport:** Verified zero horizontal overflow at `390px` width, clean 2-line wrapping on `Reject and stop run` beside `Edit script` with full-width `Approve` below, `role="button"` accessible labels, action bar visibility at `390x460` (simulating soft-keyboard height), `Approve` on `ready` (hides stale Gate 1 buttons and shows reopened run history), and `Reject and stop run` on `material` (`Rejected and stopped`).
+- **Unavailable review & retry states:** Verified opening and `Refresh run` trigger 0 requests; `Uses one paid review call` is visible; rapid double-tap on `Retry script review` fires 1 request and disables conflicting Gate 1 actions (`aria-disabled="true"` on `Approve`); verified failure (`The review request failed. Your draft is saved.`), budget refusal (`The spending limit was reached before this request. Your draft is saved.`, 0 additional mock provider calls), success transition to `Ready for approval`, `uncertain` dispatch notice, and `inProgress` spinner.
+- **Gate toggle, legacy, archived reader, and never-reviewed:** Verified `Gate 1 on`/`off` toggle (auto-approving `ready` when off), `legacy` run and Inbox `RunCard` (cleaned copy, no raw `SR` codes), `archivedReader` (no `ScriptCheckCard`), and `noReview` (`Script not reviewed yet`).
+- **Real-device caveats:** `ClampedText` expansion relies on native `onTextLayout`, which `react-native-web` does not emit (`Read full finding` count was `0` on web, where the 5-line clamp renders with full text in the DOM/accessibility tree); `/dev-script-review` exercises local fixture state rather than live native IME keyboard behavior or real device touch targets.
 
-The fixture and local preview are available for the remaining interaction pass. No backend acceptance deliverable is blocked by the prior browser URL-identification error. This report must not be read as full visual acceptance.
+## Hard rule 6 & repo hygiene
+
+- Merged `origin/main` (`9264bd4`, PR #168 / Task 9) into `SPRINT6_TASK6` with clean auto-merges in `studio/src/run-pipeline/state-machine.ts` and `studio/src/models/repositories/dashboard.repository.ts`, preserving Task 9's changes.
+- Inlined retired entrypoint/test lists into this report and removed `task6-retired-entrypoints.txt` and `task6-retired-tests.txt`; `git diff --name-only origin/main...HEAD -- docs/` lists only `docs/execution/sprint6/reports/task6.md`.
+- Confirmed `app/app/dev-script-review.tsx` is `__DEV__`-gated (`if (!__DEV__) return <Redirect href="/" />;`) and `output/` remains uncommitted.
