@@ -31,16 +31,30 @@ async function ensureTmpDir(): Promise<void> {
 // index.ts's own `subtitles` filter already uses, avoiding FFmpeg's
 // notoriously fiddly drive-letter-colon escaping in a filter argument on
 // Windows (`C:/Windows/Fonts/...` directly in `fontfile=` fails to parse).
-const SYSTEM_FONT_PATH = 'C:/Windows/Fonts/arial.ttf';
+const CANDIDATE_FONT_PATHS = [
+  'C:/Windows/Fonts/arial.ttf',
+  '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+  '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
+];
 const STUB_FONT_FILENAME = 'stub-font.ttf';
 
 async function ensureStubFont(): Promise<void> {
   const dest = path.join(AI_VISUALS_TMP_DIR, STUB_FONT_FILENAME);
   try {
     await fs.access(dest);
+    return;
   } catch {
-    await fs.copyFile(SYSTEM_FONT_PATH, dest);
+    // Find first available system font across Windows and Linux CI runners.
   }
+  for (const candidate of CANDIDATE_FONT_PATHS) {
+    try {
+      await fs.copyFile(candidate, dest);
+      return;
+    } catch {
+      // Try next candidate.
+    }
+  }
+  throw new Error(`No stub font found; checked: ${CANDIDATE_FONT_PATHS.join(', ')}`);
 }
 
 export async function stubGenerateStills(params: GenerateStillsParams): Promise<GeneratedStillsResult> {

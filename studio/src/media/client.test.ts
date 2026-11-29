@@ -9,19 +9,20 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // function returns without throwing.
 
 const speechCreateMock = vi.fn();
+const transcriptionsCreateMock = vi.fn();
 
 vi.mock('openai', () => {
   class MockAPIError extends Error {}
   class MockOpenAI {
     audio = {
       speech: { create: speechCreateMock },
-      transcriptions: { create: vi.fn() },
+      transcriptions: { create: transcriptionsCreateMock },
     };
   }
   return { default: Object.assign(MockOpenAI, { APIError: MockAPIError }) };
 });
 
-import { synthesizeSpeechViaProvider } from './client';
+import { synthesizeSpeechViaProvider, transcribeViaProvider, probeSpeechProvider } from './client';
 import { DEFAULT_TTS_VOICE } from './registry';
 
 describe('synthesizeSpeechViaProvider (Sprint 2 Task 1, D1)', () => {
@@ -89,5 +90,46 @@ describe('synthesizeSpeechViaProvider cost basis', () => {
     const r = await synthesizeSpeechViaProvider({ text: 'x'.repeat(930), voiceConfig: { voice: 'ballad' }, model: 'gpt-4o-mini-tts' });
     expect(r.costBasis).toBe('characters');
     expect(Number(r.costUsd)).toBeGreaterThan(0);
+  });
+});
+
+describe('transcribeViaProvider word-timestamp contract & probeSpeechProvider', () => {
+  beforeEach(() => {
+    speechCreateMock.mockReset();
+    transcriptionsCreateMock.mockReset();
+  });
+
+  it('rejects a model that does not support word-level timestamps before calling OpenAI', async () => {
+    await expect(transcribeViaProvider({ audioPath: __filename, model: 'gpt-4o-transcribe' }))
+      .rejects.toBeInstanceOf(NonTransientStageError);
+    expect(transcriptionsCreateMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects an un-timestamped response on non-empty audio instead of returning empty segments silently', async () => {
+    transcriptionsCreateMock.mockResolvedValue({ duration: 4.5, words: [] });
+    await expect(transcribeViaProvider({ audioPath: __filename, model: 'whisper-1' }))
+      .rejects.toBeInstanceOf(NonTransientStageError);
+  });
+
+  it('returns word segments and cost when whisper-1 returns word timestamps', async () => {
+    transcriptionsCreateMock.mockResolvedValue({
+      duration: 2.0,
+      words: [
+        { word: 'hello', start: 0.1, end: 0.5 },
+        { word: 'world', start: 0.6, end: 1.2 },
+      ],
+    });
+    const r = await transcribeViaProvider({ audioPath: __filename, model: 'whisper-1' });
+    expect(r.segments).toEqual([
+      { text: 'hello', startMs: 100, endMs: 500 },
+      { text: 'world', startMs: 600, endMs: 1200 },
+    ]);
+    expect(r.audioDurationSeconds).toBe(2.0);
+  });
+
+  it('probeSpeechProvider uses active TTS model (gpt-4o-mini-tts)', async () => {
+    speechCreateMock.mockResolvedValue({ arrayBuffer: async () => new ArrayBuffer(8) });
+    await probeSpeechProvider();
+    expect(speechCreateMock).toHaveBeenCalledWith(expect.objectContaining({ model: 'gpt-4o-mini-tts' }));
   });
 });

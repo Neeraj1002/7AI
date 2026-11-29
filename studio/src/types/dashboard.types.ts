@@ -119,3 +119,51 @@ export type DeviceComparisonDashboard = {
   // Said once on the screen: why impressions and click-through rate are blank.
   metricsNote: string;
 };
+
+// Sprint 6 Task 9 (P21): preset, hook & repair outcome attribution.
+export type RetentionCheckpoints = {
+  sec3: number | null;
+  sec10: number | null;
+  sec30: number | null;
+  pct50: number | null;
+  pct90: number | null;
+};
+
+export type PresetAttributionRunRow = {
+  pipelineRunId: string;
+  channelId: string;
+  presetKey: string;
+  presetVersion: number | null;
+  videoKind: 'short' | 'long';
+  formatKey: string | null;
+  hookKind: 'question' | 'statement' | null;
+  hookWordCount: number | null;
+  hookHasFigure: boolean | null;
+  repairCount: number;
+  repairCostUsd: number;
+  views: number | null;
+  likes: number | null;
+  comments: number | null;
+  watchTimeMinutes: number | null;
+  retentionPct: number | null;
+  retentionMarks: RetentionCheckpoints;
+};
+
+export type PresetAttributionGroup = {
+  presetKey: string;
+  videoKind: 'short' | 'long';
+  n: number;
+  lowSample: boolean;
+  avgViews: number | null;
+  avgWatchTimeMinutes: number | null;
+  avgRetentionPct: number | null;
+  avgRetentionMarks: RetentionCheckpoints;
+  totalRepairs: number;
+  avgRepairCostUsd: number;
+};
+
+export type PresetAttributionDashboard = {
+  groups: PresetAttributionGroup[];
+  runs: PresetAttributionRunRow[];
+  metricsNote: string;
+};

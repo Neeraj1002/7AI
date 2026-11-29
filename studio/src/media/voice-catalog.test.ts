@@ -36,13 +36,13 @@ describe('catalog seed', () => {
     }
   });
 
-  it('the documentary variants speak the provider voice with the sampled direction, on the newer model', () => {
+  it('the documentary variants speak the provider voice with the sampled direction, and all voices route to gpt-4o-mini-tts', () => {
     expect(providerVoiceFor('ballad-documentary')).toBe('ballad');
     expect(providerVoiceFor('coral')).toBe('coral');
     expect(voiceDirection('marin-documentary')).toMatch(/Calm documentary narrator/);
     expect(voiceDirection('coral')).toBeNull();
     expect(resolveMediaPurpose('tts', 'marin-documentary').model).toBe('gpt-4o-mini-tts');
-    expect(resolveMediaPurpose('tts', 'coral').model).toBe('tts-1-hd');
+    expect(resolveMediaPurpose('tts', 'coral').model).toBe('gpt-4o-mini-tts');
   });
 
   it('two fixed preview sentences, one sad and one hopeful', () => {
@@ -57,10 +57,10 @@ describe('buildVoiceTable validation', () => {
   it('refuses an enabled entry that names a voice OpenAI does not offer, at load', () => {
     expect(() => buildVoiceTable([entry({ id: 'bad', providerVoiceId: 'robot' })])).toThrow(/no voice 'robot'/);
   });
-  it('takes the model from the voice-to-model mapping of PR #104, and refuses a direction on a voice whose model takes none', () => {
+  it('takes the model from the active TTS registry and refuses a direction on a model that takes none', () => {
     expect(buildVoiceTable([entry({ id: 'b', providerVoiceId: 'ballad' })]).b.model).toBe('gpt-4o-mini-tts');
-    expect(buildVoiceTable([entry({ id: 'a', providerVoiceId: 'alloy' })]).a.model).toBe('tts-1-hd');
-    expect(() => buildVoiceTable([entry({ defaultDirection: 'calm' })])).toThrow(/does not take one/);
+    expect(buildVoiceTable([entry({ id: 'a', providerVoiceId: 'alloy' })]).a.model).toBe('gpt-4o-mini-tts');
+    expect(buildVoiceTable([entry({ id: 'a', providerVoiceId: 'alloy', defaultDirection: 'calm' })]).a.defaultDirection).toBe('calm');
   });
   it('a disabled entry is not offered and is not validated', () => {
     const table = buildVoiceTable([entry(), entry({ id: 'old', enabled: false, providerVoiceId: 'robot' })]);

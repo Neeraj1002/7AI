@@ -89,6 +89,25 @@ describe('addScenesToChapters (R3: only added scenes need a new picture)', () =>
     const p = planFor([3, 3]);
     expect(addScenesToChapters(p, chapters, [])).toBe(p);
   });
+
+  it('protects clue and reveal scenes when splitting a chapter without duplicating critical roles', () => {
+    const before = planFor([2, 2]);
+    before.longScenes![0].prompt = 'Ledger showing exact date 1894';
+    before.sceneMeanings!.scenes[0] = {
+      ...before.sceneMeanings!.scenes[0],
+      purpose: 'emphasis',
+      // Optional Task 7 fields simulated via type assertion
+      ...({ role: 'clue', textMode: 'overlay', exactText: '1894' } as Record<string, unknown>),
+    };
+    const after = addScenesToChapters(before, chapters, [{ chapterIndex: 0, currentCount: 2, neededCount: 3 }]);
+    const ch0Scenes = after.longScenes!.filter((s) => s.chapterIndex === 0);
+    const ch0Meanings = after.sceneMeanings!.scenes.filter((m) => m.narrationSpan.chapterIndex === 0);
+    expect(ch0Scenes[0].prompt).toBe('Ledger showing exact date 1894');
+    expect(ch0Meanings[0].purpose).toBe('emphasis');
+    const added = ch0Meanings.filter((m) => m.purpose === 'transition');
+    expect(added).toHaveLength(1);
+    expect(ch0Scenes.some((s) => s.prompt.includes('Ledger showing exact date 1894') && s.prompt.includes('another camera angle'))).toBe(false);
+  });
 });
 
 describe('failure codes (R3/R5)', () => {

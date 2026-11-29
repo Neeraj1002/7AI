@@ -1,6 +1,7 @@
 import { chapterSceneSlots } from './plan-long';
 import type { ProductionPlan } from './plan';
 import type { TimedScene } from './long-render';
+import { extractSceneFramingHint, isCriticalFramingScene } from './framing';
 
 // Sprint 5 Task 8 (R3): the scene timeline is known from the plan and the narration timing before any
 // picture is paid for, so the shot-length limit is checked there, not after the render. A scene that
@@ -79,6 +80,7 @@ export function rebalanceShotLengths(timeline: TimedScene[], maxShotSec: number)
 }
 
 const VARIANT_SUFFIX = ' A different moment of the same story: another camera angle and a closer detail, not a repeat of the previous picture.';
+const CRITICAL_CONTINUATION_PROMPT = 'Supporting context view of the same environment, without text or key clues.';
 
 // Pure. Gives each named chapter more scenes. The chapter's slots are recomputed for the new count
 // (the same rule the planner used); each slot keeps the prompt of the old scene it overlaps most, and
@@ -117,15 +119,31 @@ export function addScenesToChapters(
         source = Math.min(oldIdx.length - 1, Math.floor((j * oldIdx.length) / target));
       }
       const base = plan.longScenes![oldIdx[source]];
+      const sourceMeaning = oldMeanings[source];
+      const critical = isCriticalFramingScene(extractSceneFramingHint(sourceMeaning));
       const reuse = !usedSources.has(source);
       usedSources.add(source);
-      nextScenes.push({ chapterIndex: ci, words: slot.anchor, prompt: reuse ? base.prompt : `${base.prompt}${VARIANT_SUFFIX}` });
+      const nextPrompt = reuse
+        ? base.prompt
+        : critical
+          ? CRITICAL_CONTINUATION_PROMPT
+          : `${base.prompt}${VARIANT_SUFFIX}`;
+      nextScenes.push({ chapterIndex: ci, words: slot.anchor, prompt: nextPrompt });
       if (plan.sceneMeanings) {
-        nextMeanings.push({
-          sceneId: `${ci}:${j}`,
-          narrationSpan: { chapterIndex: ci, startWord: slot.startWord, endWordExclusive: slot.endWordExclusive },
-          purpose: oldMeanings[source]?.purpose ?? 'unspecified',
-        });
+        if (reuse) {
+          nextMeanings.push({
+            ...sourceMeaning,
+            sceneId: `${ci}:${j}`,
+            narrationSpan: { chapterIndex: ci, startWord: slot.startWord, endWordExclusive: slot.endWordExclusive },
+            purpose: sourceMeaning?.purpose ?? 'unspecified',
+          });
+        } else {
+          nextMeanings.push({
+            sceneId: `${ci}:${j}`,
+            narrationSpan: { chapterIndex: ci, startWord: slot.startWord, endWordExclusive: slot.endWordExclusive },
+            purpose: critical ? 'transition' : (sourceMeaning?.purpose ?? 'unspecified'),
+          });
+        }
       }
     });
   }
