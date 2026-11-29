@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, StyleSheet, ActivityIndicator, TextInput, Pressable, Linking } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -11,8 +11,7 @@ import { useChannels } from '../../../lib/channel-context';
 import { useAuthedVideoSource } from '../../../lib/use-video-source';
 import { flags } from '../../../lib/feature-flags';
 import { AngleChooseCard, AngleDoneCard, AngleNotRunCard, AnglesMakingCard } from '../../../components/AngleCards';
-import { ScriptCheckCard } from '../../../components/ScriptCheckCard';
-import { angleCardKind, checkKind, chooseBar, confirmAngleId, CHOOSE_ERROR, MAKING_BAR, NO_CHOICE, storyTestsOf, type AngleChoice } from '../../../lib/story-tests';
+import { angleCardKind, chooseBar, confirmAngleId, CHOOSE_ERROR, MAKING_BAR, NO_CHOICE, storyTestsOf, type AngleChoice } from '../../../lib/story-tests';
 import { chapterWarningOf, manualRetryOf, videoFallbackUsed } from '../../../lib/server-extras';
 import { ageHours, automaticRegensUsed, AUTO_REGEN_CAP, isPublishingPhase, relativeTime, runTopic, startedLabel, stepperIndexForStage } from '../../../lib/run-labels';
 import { shortSentence } from '../../../lib/failure-text';
@@ -149,7 +148,7 @@ export default function RunDetailScreen() {
         refetchInterval: (query) => {
           const status = query.state.data?.run.status;
           // R2 — poll faster while a cancel is waiting for the loop's next step.
-          if (query.state.data?.cancelRequested) return 3_000;
+          if (query.state.data?.cancelRequested || query.state.data?.scriptReviewRetry?.pending) return 3_000;
           return status === 'running' || status === 'pending' || decisionSentFor ? 5_000 : false;
         },
       },
@@ -183,6 +182,9 @@ export default function RunDetailScreen() {
       queryClient.invalidateQueries({ queryKey: trpc.runs.list.queryKey() }),
       queryClient.invalidateQueries({ queryKey: trpc.notifications.list.queryKey() }),
     ]);
+
+  const reviewRetryBusy = useRef(false);
+  const reviewRetryMutation = useMutation(trpc.runs.retryScriptReview.mutationOptions({ onSuccess: () => invalidate() }));
 
   const markDecisionSent = (summary: string) => {
     const gateStage = data && latestStage(data.stages, data.run.status === 'paused_gate1' ? 'gate1' : 'gate2');
@@ -320,7 +322,6 @@ export default function RunDetailScreen() {
   const { run, stages } = data;
   const channel = channelById(run.channelId);
   const scriptGenStage = latestStage(stages, 'script_generation');
-  const scriptReviewStage = latestStage(stages, 'script_review');
   const videoReviewStage = latestStage(stages, 'video_review');
   // Bugs Task 9 (R3) — post-publish data (c13da242: "can't see any uploads").
   const publishOutput = latestStage(stages, 'publishing')?.output as
@@ -352,8 +353,6 @@ export default function RunDetailScreen() {
   // R3: after Gate 1 the screens show the approved (narrated) text, the writer's draft as a labelled extra.
   const scriptVersions = scriptVersionsOf(stages as unknown as Parameters<typeof scriptVersionsOf>[0], isLong, data);
   const approvedChapters = scriptVersions.approved?.chapters;
-  const reviewScore = scriptReviewStage?.output?.score as number | undefined;
-  const reviewNotes = scriptReviewStage?.output?.notes as string | undefined;
   const videoVerdict = videoReviewStage?.output?.verdict as string | undefined;
   const videoRationale = videoReviewStage?.output?.rationale as string | undefined;
   // The reviewer's own words for the latest review that said fail (the failure card quotes it).
@@ -369,6 +368,7 @@ export default function RunDetailScreen() {
 
   const storyTests = storyTestsOf(data);
   const angleKind = angleCardKind(storyTests, run.status);
+  const reviewPending = reviewRetryMutation.isPending || data.scriptReviewRetry.pending;
   const isGate1 = run.status === 'paused_gate1';
   const isGate2 = run.status === 'paused_gate2';
   const isNeedsAttention = run.status === 'needs_attention';
@@ -488,7 +488,8 @@ export default function RunDetailScreen() {
           gate={isGate1 ? 1 : 2}
           isSubmitting={isGate1 ? gate1Mutation.isPending : gate2Mutation.isPending}
           initialEditText={editText}
-          keepEditOpen={isGate1 && isLong}
+          disabled={isGate1 && reviewPending}
+          keepEditOpen={isGate1}
           isLongScript={isLong}
           chapterBounds={chapterBoundsOf(data)}
           editError={isGate1 && gate1Mutation.variables?.action === 'edit' ? gate1Mutation.error?.message : null}
@@ -730,39 +731,7 @@ export default function RunDetailScreen() {
       {isGate1 ? (
         <>
           <RepeatTopicBanner review={data.scriptReview} />
-          <Card>
-            <Text style={styles.cardTitle}>Script review</Text>
-            {reviewScore !== undefined ? (
-              <>
-                <View style={styles.scoreRow}>
-                  <Text style={styles.score}>{reviewScore}</Text>
-                  <Text style={styles.scoreOf}>/10</Text>
-                </View>
-                <View style={styles.barTrack}>
-                  <View
-                    style={[
-                      styles.barFill,
-                      {
-                        width: `${Math.max(0, Math.min(100, reviewScore * 10))}%`,
-                        backgroundColor: reviewScore < 7 ? color.warnText : color.okText,
-                      },
-                    ]}
-                  />
-                </View>
-              </>
-            ) : null}
-            {reviewNotes ? (
-              <ClampedText
-                lines={3}
-                style={styles.body}
-                text={reviewNotes}
-                moreLabel="Read full review"
-                lessLabel="Show less"
-              />
-            ) : null}
-          </Card>
-          {checkKind(storyTests) !== 'none' && storyTests?.scriptCheck ? <ScriptCheckCard check={storyTests.scriptCheck} /> : null}
-          <Gate1ReviewCards review={data.scriptReview} />
+
         </>
       ) : null}
 
@@ -934,6 +903,17 @@ export default function RunDetailScreen() {
       ) : null}
 
       <RunTabs value={tab} onChange={setTabChoice} />
+      {tab === 'script' ? <Gate1ReviewCards review={data.scriptReview}
+        inProgress={run.currentStage === 'script_review' && run.status === 'running'}
+        earlierDraft={Boolean(scriptVersions.approved?.edited) || Boolean(data.scriptReview?.generationAttemptId && data.scriptReview.generationAttemptId !== scriptGenStage?.id)}
+        retry={data.scriptReviewRetry} pending={reviewPending} error={reviewRetryMutation.error?.message}
+        onRetry={isGate1 ? () => {
+          const retry = data.scriptReviewRetry;
+          if (reviewRetryBusy.current || !retry.available || !retry.generationAttemptId || !retry.reviewAttemptId) return;
+          reviewRetryBusy.current = true;
+          void reviewRetryMutation.mutateAsync({ runId: run.id, generationAttemptId: retry.generationAttemptId, reviewAttemptId: retry.reviewAttemptId })
+            .catch(() => undefined).finally(() => { reviewRetryBusy.current = false; });
+        } : undefined} /> : null}
       <Card key={tab}>
         {tab === 'brief' ? (
           <>
@@ -941,7 +921,7 @@ export default function RunDetailScreen() {
             <ClampedText lines={5} style={styles.body} text={run.briefText} moreLabel="Show more" lessLabel="Show less" />
           </>
         ) : tab === 'script' ? (
-          <ScriptVersionsCard versions={scriptVersions} isLong={isLong} reviewScore={reviewScore} showReviewScore={!isGate1} />
+          <ScriptVersionsCard versions={scriptVersions} isLong={isLong} reviewLabel={data.scriptReview?.badge} />
         ) : (
           isLong && (isGate2 || data.previewUrl) ? (
             <LongPreview previewUrl={data.previewUrl} apiUrl={apiUrl} token={token ?? ''} chapters={approvedChapters ?? chapters} lengthLabel={lengthLabel} />

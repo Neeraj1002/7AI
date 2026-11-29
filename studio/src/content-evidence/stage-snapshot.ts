@@ -16,6 +16,22 @@ const policy = (value: unknown): FactPolicy | undefined =>
 const citations = (value: unknown): string[] | undefined =>
   Array.isArray(value) && value.every(v => typeof v === 'string') ? value : undefined;
 
+export type ChosenAngleSnapshot = { id: string; title: string; promise: string };
+
+/** Read the choice belonging to a draft. Only pre-snapshot drafts may use a
+ * pinned intake choice as a compatibility fallback. An explicit null means no
+ * angle was selected for that draft, even if intake changes later. */
+export function reviewAngleSnapshot(generationInput: unknown, pinnedLegacyAngle: ChosenAngleSnapshot | null): ChosenAngleSnapshot | null {
+  const input = object(generationInput);
+  if (!input || !Object.hasOwn(input, 'chosenAngle')) return pinnedLegacyAngle;
+  if (input.chosenAngle === null) return null;
+  const angle = object(input.chosenAngle);
+  if (!angle || typeof angle.id !== 'string' || typeof angle.title !== 'string' || typeof angle.promise !== 'string') {
+    throw new NonTransientStageError('Stored generation angle is invalid');
+  }
+  return { id: angle.id, title: angle.title, promise: angle.promise };
+}
+
 export function generationEvidenceSnapshot(params: {
   previousInput?: unknown;
   previousOutput?: unknown;

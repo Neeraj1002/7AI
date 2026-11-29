@@ -307,6 +307,7 @@ export async function getQualityDashboard(tenantId: string, channelId?: string):
         SELECT rl.verdict AS "score", COUNT(*) AS "count"
         FROM review_logs rl
         WHERE rl."tenantId" = ${tenantId}::uuid AND rl.agent = 'script-review'
+          AND rl.verdict ~ '^(10|[0-9])([.][0-9]+)?$'
           ${channelFilterSql(channelId, Prisma.sql`rl."channelId"`)}
         GROUP BY rl.verdict
         ORDER BY rl.verdict
@@ -362,7 +363,7 @@ export async function getQualityDashboard(tenantId: string, channelId?: string):
   }
 
   return {
-    scriptReviewScoreDistribution: scoreRows.map((row) => ({
+    scriptReviewScoreDistribution: scoreRows.filter(row => Number.isFinite(Number(row.score)) && Number(row.score) >= 0 && Number(row.score) <= 10).map((row) => ({
       score: Number(row.score),
       count: Number(row.count),
     })),

@@ -36,10 +36,10 @@ describe('estimateRunCost (long)', () => {
     expect(e.retryAllowanceUsd).toBeCloseTo(e.estimateUsd * 2, 3);
     expect(e.suggestedMaxUsd).toBeGreaterThanOrEqual(e.retryAllowanceUsd);
   });
-  it('worst case pays for stills and packaging once and everything else three times', () => {
+  it('worst case pays script generation and review once while video work can repeat', () => {
     const e = estimateRunCost({ videoKind: 'long', targetSeconds: 600 });
-    const rest = e.estimateUsd - e.breakdown.stillsUsd - e.breakdown.packagingUsd;
-    expect(e.worstCaseUsd).toBeCloseTo(e.breakdown.stillsUsd + e.breakdown.packagingUsd + rest * 3, 3);
+    const rest = e.estimateUsd - e.breakdown.stillsUsd - e.breakdown.packagingUsd - e.breakdown.scriptWorkUsd;
+    expect(e.worstCaseUsd).toBeCloseTo(e.breakdown.stillsUsd + e.breakdown.packagingUsd + e.breakdown.scriptWorkUsd + rest * 3, 3);
   });
   it('packaging is part of the estimate of a long video (Sprint 6 Task 1 decision 4) and a Short pays only for its opening', () => {
     const long = estimateRunCost({ videoKind: 'long', targetSeconds: 600 });

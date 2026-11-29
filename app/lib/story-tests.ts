@@ -1,4 +1,4 @@
-// Sprint 6 Task 3 (NEXT 5, FE): the pure logic behind the angle card and the script check card, kept free of React so it can be tested.
+// Sprint 6 Task 3 (NEXT 5, FE): the pure logic behind the angle cards, kept free of React so it can be tested.
 // The server writes every word, tag, mark and verdict (Task 3 contract C3); this file only shows, hides and places them.
 import type { inferRouterOutputs } from '@trpc/server';
 import type { AppRouter } from '../../studio/src/api/router';
@@ -6,21 +6,20 @@ import type { StatusChipKind } from '../components/StatusChip';
 
 // Types come from the real AppRouter (Task 3 backend, #143), like the rest of the app.
 type RunGet = inferRouterOutputs<AppRouter>['runs']['get'];
-export type StoryTests = NonNullable<RunGet['storyTests']>;
+export type StoryTests = Omit<NonNullable<RunGet['storyTests']>, 'scriptCheck'>;
 export type AngleStep = StoryTests['angleStep'];
 export type Angle = AngleStep['angles'][number];
 export type ReaderTag = Angle['readerTags'][number];
 export type ReaderPick = AngleStep['readerPicks'][number];
 export type AngleMark = NonNullable<AngleStep['mark']>;
-export type ScriptCheck = NonNullable<StoryTests['scriptCheck']>;
 
 /**
  * `runs.get.storyTests` when the server sent it and it is enabled; null otherwise (an old run, or a run made with the feature off).
- * The server decides; there is no app switch. With null, no angle card, check card or angle wording is drawn.
+ * The server decides; there is no app switch. With null, no angle card or angle wording is drawn.
  */
 export function storyTestsOf(data: { storyTests?: StoryTests | null } | null | undefined): StoryTests | null {
   const st = data?.storyTests;
-  return st && st.enabled ? st : null;
+  return st && st.enabled ? { enabled: st.enabled, angleStep: st.angleStep } : null;
 }
 
 /** True for a run waiting on the angle choice. The server only sets this status for a run that has story tests. */
@@ -111,28 +110,8 @@ export function matchLine(choseReaderPick: boolean | null, readerTopTitle: strin
 }
 
 export const SKIPPED_LINE = 'You skipped the angles. The script is being written from your brief as it is.';
-export const DONE_FOOTER = "The script is checked against the chosen angle's promise, but only as advice at Gate 1.";
+export const DONE_FOOTER = "The script review checks the chosen angle's promise before approval.";
 
 export function notRunAngleLine(reason: string | null): string {
   return reason ? `Angles were not made: ${reason}. The script was written from the brief.` : 'Angles were not made. The script was written from the brief.';
 }
-
-// ---- script check ----------------------------------------------------------------------------------------------------
-
-export type CheckKind = 'none' | 'ran' | 'not_run';
-export const checkKind = (st: StoryTests | null): CheckKind => (!st?.scriptCheck ? 'none' : st.scriptCheck.status === 'ran' ? 'ran' : 'not_run');
-
-export const verdictChipKind = (v: ScriptCheck['verdict']): StatusChipKind => (v === 'pass' ? 'ok' : 'attention');
-
-export const FAIL_INTRO = 'A reader who saw only the script would likely lose interest. You can still approve, edit or reject as usual.';
-
-/** Dot position for the swipe strip (0 to 100, placement only). Null hides the strip when either value is missing. */
-export function swipeStrip(check: Pick<ScriptCheck, 'swipeLine' | 'swipeAtPercent'>): { percent: number } | null {
-  if (check.swipeLine === null || check.swipeAtPercent === null) return null;
-  return { percent: Math.min(100, Math.max(0, check.swipeAtPercent)) };
-}
-
-export const NO_SWIPE_LINE = 'The reader found no point where it would swipe away.';
-export const NOT_CHECKED_LEAD = "This script wasn't checked. That is not a pass.";
-export const notCheckedWhy = (reason: string | null): string | null => (reason ? `Why: ${reason}` : null);
-export const SCRIPT_CHANGED_BANNER = 'Script changed since this check. What follows was for the earlier version.';

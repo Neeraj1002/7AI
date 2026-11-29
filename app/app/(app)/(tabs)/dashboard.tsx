@@ -203,7 +203,7 @@ export default function DashboardScreen() {
 
         {quality.data ? (
           <Card>
-            <Text style={styles.cardTitle}>Script review scores</Text>
+            <Text style={styles.cardTitle}>Historical script review scores</Text>
             {quality.data.scriptReviewScoreDistribution.length > 0 ? (
               (() => {
                 const counts = bucketScores(quality.data.scriptReviewScoreDistribution);
@@ -232,7 +232,7 @@ export default function DashboardScreen() {
                 );
               })()
             ) : (
-              <Text style={styles.sub}>No Script Review scores yet.</Text>
+              <Text style={styles.sub}>No historical scored reviews. New reviews use findings instead of scores.</Text>
             )}
           </Card>
         ) : null}

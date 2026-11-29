@@ -1,3 +1,4 @@
+vi.mock('../../models/repositories/pipeline-stage.repository', async original => ({ ...await original<object>(), findLatestAttempt: async () => null }));
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mocks = vi.hoisted(() => ({

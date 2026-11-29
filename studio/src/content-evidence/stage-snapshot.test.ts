@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { buildEvidencePacket, evidenceRef } from './packet';
-import { generationEvidenceSnapshot, reviewEvidenceSnapshot } from './stage-snapshot';
+import { generationEvidenceSnapshot, reviewAngleSnapshot, reviewEvidenceSnapshot } from './stage-snapshot';
 
 const source = { briefText: 'A carefully hedged fact.', factPolicy: 'brief-plus-common' as const,
   sources: ['https://example.test/one'] };
@@ -36,4 +36,14 @@ it('keeps old stored inputs without inventing a packet or newer policy', () => {
   expect(selected.evidence).toBeUndefined();
   expect(reviewEvidenceSnapshot(old, {})).toMatchObject({ provenance: 'legacy-generation-input', briefText: 'old run brief' });
   expect(reviewEvidenceSnapshot({ briefText: 'old run brief', videoKind: 'long' }, {})).toMatchObject({ provenance: 'legacy-input-incomplete' });
+});
+
+it('reads an angle from the reviewed draft and only falls back for legacy inputs', () => {
+  const original = { id: 'a', title: 'Original', promise: 'Original promise' };
+  const later = { id: 'b', title: 'Later', promise: 'Later promise' };
+  expect(reviewAngleSnapshot({ chosenAngle: original }, later)).toEqual(original);
+  expect(reviewAngleSnapshot({ chosenAngle: null }, later)).toBeNull();
+  expect(reviewAngleSnapshot({}, later)).toEqual(later);
+  expect(reviewAngleSnapshot({}, null)).toBeNull();
+  expect(() => reviewAngleSnapshot({ chosenAngle: { id: 'broken' } }, later)).toThrow(/invalid/);
 });

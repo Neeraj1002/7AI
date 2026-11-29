@@ -67,8 +67,8 @@ export async function createStageAttempt(params: {
   attemptNumber: number;
   input: Record<string, unknown>;
   output?: Record<string, unknown>;
-}): Promise<PipelineStage> {
-  const row = await prisma.pipelineStage.create({
+}, client: DbClient = prisma): Promise<PipelineStage> {
+  const row = await client.pipelineStage.create({
     data: {
       pipelineRunId: params.pipelineRunId,
       stageName: params.stageName,
@@ -111,6 +111,14 @@ export async function recordStageProgress(
     data: { output: partialOutput as Prisma.InputJsonValue },
   });
   return toDomainStage(row);
+}
+
+// A late review response cannot replace a completed/uncertain attempt. The
+// receipt lets a restart finish metering and routing without another request.
+export async function recordScriptReviewReceipt(id: string, receipt: Record<string, unknown>): Promise<boolean> {
+  const updated = await prisma.pipelineStage.updateMany({ where: { id, status: 'running', stageName: 'script_review' },
+    data: { output: { reviewReceipt: receipt } as Prisma.InputJsonValue } });
+  return updated.count === 1;
 }
 
 // Sprint 3 Task 12 (R2) — merges new fields into a stage's `output` JSON

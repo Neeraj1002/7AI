@@ -10,13 +10,11 @@ import { lengthWords, type ScriptVersions } from '../lib/script-versions';
 export function ScriptVersionsCard({
   versions,
   isLong,
-  reviewScore,
-  showReviewScore,
+  reviewLabel,
 }: {
   versions: ScriptVersions;
   isLong: boolean;
-  reviewScore?: number;
-  showReviewScore: boolean;
+  reviewLabel?: string;
 }) {
   const [draftOpen, setDraftOpen] = useState(false);
   const { approved, draft, usedByVideo } = versions;
@@ -33,7 +31,7 @@ export function ScriptVersionsCard({
             {chapterCount > 0 ? ` · ${chapterCount} chapters` : ''}
           </Text>
         </View>
-        {showReviewScore && reviewScore !== undefined ? <StatusChip kind="neutral" label={`Review ${reviewScore}/10`} /> : null}
+        {approved || reviewLabel ? <StatusChip kind="neutral" label={approved ? 'Approved' : reviewLabel!} /> : null}
       </View>
       {approved ? (
         usedByVideo === 'draft' ? (

@@ -20,7 +20,7 @@ import { markNotificationsResolvedByThreadKey } from '../models/repositories/not
 
 // Sprint 4 Task 4: the reply and the user who gave it travel as one unit, so they
 // can never drift apart. userId is null for the ops-token/script path.
-export type ApprovalReply = { reply: string; userId: string | null };
+export type ApprovalReply = { reply: string; userId: string | null; refreshGate?: true };
 
 type PendingApproval = {
   promise: Promise<ApprovalReply>;

@@ -28,6 +28,7 @@ const PRIVACY_HINT: Record<Privacy, string> = {
 export function GateActionBar(props: {
   gate: 1 | 2;
   isSubmitting: boolean;
+  disabled?: boolean;
   initialEditText?: string;
   defaultPrivacy?: Privacy;
   onApprove: (privacy?: Privacy) => void;
@@ -63,7 +64,7 @@ export function GateActionBar(props: {
 
   const approveLabel =
     props.gate === 1
-      ? 'Approve script'
+      ? 'Approve'
       : effective === 'public'
         ? 'Approve & publish publicly'
         : `Approve & upload as ${effective}`;
@@ -97,20 +98,20 @@ export function GateActionBar(props: {
 
       {/* Standard action bar (NEXT 1 Gate 1 board): Reject and Edit/Revise side by side, Approve full width below. */}
       <View style={styles.row}>
-        <SecondaryButton label="Reject" icon="x" onPress={() => setMode('reject')} style={styles.flex} />
+        <SecondaryButton label={props.gate === 1 ? "Reject and stop run" : "Reject"} icon="x" disabled={props.disabled} onPress={() => setMode('reject')} style={[styles.flex, props.gate === 1 && styles.gate1Secondary]} />
         <SecondaryButton
-          label={props.gate === 1 ? 'Edit' : 'Revise'}
+          label={props.gate === 1 ? 'Edit script' : 'Revise'}
           icon={props.gate === 1 ? 'edit-2' : 'rotate-cw'}
-          disabled={props.gate === 2 && Boolean(props.reviseDisabledReason)}
+          disabled={props.disabled || (props.gate === 2 && Boolean(props.reviseDisabledReason))}
           onPress={() => {
             props.onEditOpen?.();
             setMode('edit');
           }}
-          style={styles.flex}
+          style={[styles.flex, props.gate === 1 && styles.gate1Secondary]}
         />
       </View>
       {props.gate === 2 && props.reviseDisabledReason ? <Text style={styles.hint}>{props.reviseDisabledReason}</Text> : null}
-      <PrimaryButton label={approveLabel} icon={props.gate === 1 ? 'check' : 'arrow-up'} onPress={handleApprove} />
+      <PrimaryButton label={approveLabel} disabled={props.disabled} icon={props.gate === 1 ? 'check' : 'arrow-up'} onPress={handleApprove} />
 
       {props.gate === 1 ? (
         <ScriptEditorModal
@@ -135,7 +136,7 @@ export function GateActionBar(props: {
         }
         initialText={mode === 'edit' && props.gate === 1 ? (props.initialEditText ?? '') : ''}
         placeholder={mode === 'reject' ? 'Why is this being rejected?' : 'Enter text…'}
-        submitLabel={mode === 'reject' ? 'Reject' : props.gate === 1 ? 'Save edit' : 'Send revision'}
+        submitLabel={mode === 'reject' ? (props.gate === 1 ? 'Reject and stop run' : 'Reject') : props.gate === 1 ? 'Save edit' : 'Send revision'}
         pending={Boolean(props.keepEditOpen && mode === 'edit' && props.isSubmitting)}
         error={props.keepEditOpen && mode === 'edit' ? (props.editError ?? null) : null}
         onClose={() => setMode(null)}
@@ -218,6 +219,7 @@ const styles = StyleSheet.create({
   wrap: { gap: space.sm },
   row: { flexDirection: 'row', gap: space.sm, alignItems: 'center' },
   flex: { flex: 1 },
+  gate1Secondary: { height: 'auto', minHeight: 54, paddingVertical: 10, paddingHorizontal: 12 },
   submitting: { flexDirection: 'row', alignItems: 'center', gap: space.sm, justifyContent: 'center', padding: space.md },
   submittingText: { ...type.meta },
   visibility: { gap: 6 },

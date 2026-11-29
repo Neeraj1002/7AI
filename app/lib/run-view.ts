@@ -293,7 +293,11 @@ export function buildStepHistory(args: {
         if (stats && rows.length === 1) note = `~${stats.words} words · ~${stats.seconds} s`;
       } else if (def.key === 'review') {
         const score = latest.output?.score;
-        if (typeof score === 'number' && rows.length === 1) note = `Score ${score}/10`;
+        const outcome = latest.output?.outcome;
+        if (outcome === 'ready') note = 'Ready for approval';
+        else if (outcome === 'needs_attention') note = 'Needs attention';
+        else if (outcome === 'unavailable') note = 'Review unavailable';
+        else if (typeof score === 'number' && rows.length === 1) note = `Historical score ${score}/10`;
       } else if (def.key === 'video_review') {
         if (rows.length === 1) note = 'Passed';
       } else if (def.key === 'gate1' || def.key === 'gate2') {

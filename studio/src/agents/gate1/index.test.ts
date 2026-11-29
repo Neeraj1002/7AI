@@ -1,3 +1,4 @@
+import { reviewResultFromReply } from '../script-review/review-result';
 import { describe, it, expect } from 'vitest';
 import { parseGateReply, formatGateMessage } from './index';
 
@@ -40,71 +41,30 @@ describe('parseGateReply', () => {
 });
 
 describe('formatGateMessage', () => {
-  const base = {
-    channelName: 'Chan',
-    briefText: 'the brief',
-    scriptText: 'the script',
-    reviewScore: '8',
-    reviewNotes: 'fine',
-  };
-  // The exact text this function produced before Sprint 4 Task 2.
-  const legacy = [
-    'Gate 1 — Chan',
-    '',
-    'Brief: the brief',
-    '',
-    'Script:',
-    'the script',
-    '',
-    'Review score: 8/10',
-    'Review notes: fine',
-    '',
-    'Reply "approve", "reject <reason>", or send edited script text.',
-  ].join('\n');
-
-  it('is byte-identical to the pre-Task-2 message when nothing extra is passed', () => {
-    expect(formatGateMessage(base)).toBe(legacy);
-    expect(formatGateMessage({ ...base, factualConcerns: [], styleGuideViolations: [], sources: [] })).toBe(legacy);
-    expect(formatGateMessage({ ...base, factualConcerns: undefined })).toBe(legacy);
+  const base = { channelName: 'Chan', briefText: 'the brief', scriptText: 'the script' };
+  it('shows ready and optional suggestions without numeric scores', () => {
+    const review = reviewResultFromReply('g', 'the script', { findings: [] }, true);
+    const message = formatGateMessage({ ...base, review });
+    expect(message).toContain('Ready for approval');
+    expect(message).toContain('The review found no issues that need your attention.');
+    expect(message).not.toMatch(/score|Optional suggestions|SR-/i);
   });
-
-  it('keeps the restart notice and still ends with the Reply line', () => {
-    const msg = formatGateMessage({ ...base, restarted: true, sources: ['a'] });
-    expect(msg.split('\n')[1]).toContain('Re-sending after a restart');
-    expect(msg.endsWith('send edited script text.')).toBe(true);
+  it('keeps material evidence, suggested edit and independent source links', () => {
+    const review = reviewResultFromReply('g', 'the script', { findings: [{ severity: 'attention', title: 'Check the year', explanation: 'The year differs.', quote: 'the script', briefDetail: '1910', suggestedEdit: 'Use 1910.' }] }, true);
+    const message = formatGateMessage({ ...base, review, sources: ['https://example.test'] });
+    expect(message).toContain('Check one detail before approving');
+    expect(message).toContain('Suggested edit: Use 1910.');
+    expect(message).toContain('https://example.test');
   });
-
-  it('renders all three blocks in order, one item per line, before the Reply line', () => {
-    const msg = formatGateMessage({
-      ...base,
-      factualConcerns: ['c1', 'c2'],
-      styleGuideViolations: ['v1'],
-      sources: ['https://example.com/study'],
-    });
-    expect(msg).toBe(
-      [
-        legacy.split('\n').slice(0, 9).join('\n'),
-        '',
-        'Factual concerns:',
-        '- c1',
-        '- c2',
-        '',
-        'Style guide violations:',
-        '- v1',
-        '',
-        'Sources cited in brief:',
-        '- https://example.com/study',
-        '',
-        'Reply "approve", "reject <reason>", or send edited script text.',
-      ].join('\n'),
-    );
+  it('keeps restart and unavailable draft guidance', () => {
+    const message = formatGateMessage({ ...base, review: reviewResultFromReply('g', 'the script', null, false), restarted: true });
+    expect(message).toContain('Review unavailable'); expect(message).toContain('Your script is saved.');
+    expect(message).toContain('Re-sending after a restart');
   });
-
-  it('omits only the empty blocks', () => {
-    const msg = formatGateMessage({ ...base, styleGuideViolations: ['v1'] });
-    expect(msg).toContain('Style guide violations:\n- v1');
-    expect(msg).not.toContain('Factual concerns');
-    expect(msg).not.toContain('Sources cited');
+  it('maps legacy recorded detail without internal diagnostics or a fabricated clean verdict', () => {
+    const message = formatGateMessage({ ...base, reviewScore: '8', factualConcerns: ['SR-1: The year differs. [H2]'], reviewNotes: 'Reviewer correction: cap 6' });
+    expect(message).toContain('The year differs.'); expect(message).not.toMatch(/SR-|H2|correction|score|cap 6/i);
+    expect(formatGateMessage(base)).toContain('Earlier review has limited detail.');
   });
 });
 

@@ -7,7 +7,7 @@ const stage = (attemptNumber: number, output: Record<string, unknown> | null, st
 describe('deriveScriptReview', () => {
   it('is null before any completed review', () => {
     expect(deriveScriptReview({ creationOptions: null }, [])).toBeNull();
-    expect(deriveScriptReview({ creationOptions: null }, [stage(1, null, 'running')])).toBeNull();
+    expect(deriveScriptReview({ creationOptions: null }, [stage(1, null, 'running')])).toMatchObject({ state: 'in_progress', outcome: null, headline: 'Reviewing your script' });
   });
 
   it('uses the latest completed attempt and the run sources', () => {
@@ -15,11 +15,11 @@ describe('deriveScriptReview', () => {
       stage(1, { factualConcerns: ['old'], styleGuideViolations: [] }),
       stage(2, { factualConcerns: ['new'], styleGuideViolations: ['v'] }),
     ]);
-    expect(out).toEqual({ factualConcerns: ['new'], styleGuideViolations: ['v'], sources: ['https://e.com'], repeatTopic: null });
+    expect(out).toMatchObject({ factualConcerns: ['new', 'v'], styleGuideViolations: [], sources: ['https://e.com'], repeatTopic: null, legacy: true });
   });
 
   it('defaults missing fields (a review stored before Task 2) to empty arrays', () => {
-    expect(deriveScriptReview({ creationOptions: null }, [stage(1, { score: 8 })])).toEqual({
+    expect(deriveScriptReview({ creationOptions: null }, [stage(1, { score: 8 })])).toMatchObject({
       factualConcerns: [],
       styleGuideViolations: [],
       sources: [],

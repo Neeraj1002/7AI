@@ -24,6 +24,7 @@ const LIMIT = LLM_REGISTRY['script-generation'].maxOutputTokens;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.callProviderModel.mockReset();
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
 });
@@ -94,7 +95,7 @@ describe('callLLM: one automatic retry on a cut-off', () => {
     mocks.callProviderModel
       .mockResolvedValueOnce(result('x', { stopReason: 'length', outputTokens: LIMIT }))
       .mockResolvedValueOnce(result('y'));
-    await callLLM({ ...req, purpose: 'script-review' });
+    await callLLM(req);
     expect(mocks.callProviderModel.mock.calls[1][0].maxOutputTokens).toBeLessThanOrEqual(32_000);
   });
 

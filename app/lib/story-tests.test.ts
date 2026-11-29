@@ -3,20 +3,16 @@
 import { describe, it, expect } from 'vitest';
 import {
   angleCardKind,
-  checkKind,
   chooseBar,
   confirmAngleId,
   isAngleWait,
   matchLine,
   NO_CHOICE,
-  notCheckedWhy,
   notRunAngleLine,
   readerHeading,
   storyTestsOf,
-  swipeStrip,
   toggleAngle,
   toggleSkip,
-  verdictChipKind,
   type Angle,
   type StoryTests,
 } from './story-tests';
@@ -31,7 +27,6 @@ const angles: Angle[] = [
 const st = (status: StoryTests['angleStep']['status']): StoryTests => ({
   enabled: true,
   angleStep: { status, notRunReason: null, angles, readerPicks: [], mark: null, markLabel: null, readerTopId: null, chosenId: null, choseReaderPick: null },
-  scriptCheck: null,
 });
 
 describe('select, clear, confirm', () => {
@@ -77,7 +72,6 @@ describe('which card, and when nothing is drawn', () => {
     for (const status of ['running', 'paused_gate1', 'paused_gate2', 'completed']) {
       expect(angleCardKind(storyTestsOf({ storyTests: null }), status)).toBe('none');
     }
-    expect(checkKind(storyTestsOf({ storyTests: null }))).toBe('none');
   });
   it('draws the cards when the server sent an enabled storyTests', () => {
     expect(storyTestsOf({ storyTests: st('waiting') })).not.toBeNull();
@@ -99,20 +93,6 @@ describe('words the app owns', () => {
   it('drops the reason clause when the reason is null', () => {
     expect(notRunAngleLine('the budget was reached')).toBe('Angles were not made: the budget was reached. The script was written from the brief.');
     expect(notRunAngleLine(null)).toBe('Angles were not made. The script was written from the brief.');
-    expect(notCheckedWhy(null)).toBeNull();
-    expect(notCheckedWhy('x')).toBe('Why: x');
-  });
-  it('a fail is amber, a pass is green, never red', () => {
-    expect(verdictChipKind('pass')).toBe('ok');
-    expect(verdictChipKind('fail')).toBe('attention');
-  });
-});
-
-describe('swipe strip', () => {
-  it('hides when either value is null and places the dot otherwise', () => {
-    expect(swipeStrip({ swipeLine: null, swipeAtPercent: 6 })).toBeNull();
-    expect(swipeStrip({ swipeLine: 'x', swipeAtPercent: null })).toBeNull();
-    expect(swipeStrip({ swipeLine: 'x', swipeAtPercent: 6 })).toEqual({ percent: 6 });
   });
 });
 

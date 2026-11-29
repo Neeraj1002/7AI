@@ -1,6 +1,7 @@
 import { prisma } from '../prisma-client';
 import type { Prisma, UsageEvent as PrismaUsageEvent } from '@prisma/client';
 import type { ChannelPlatform, CreateUsageEventInput, UsageEvent } from '../../types';
+import type { DbClient } from './pipeline-stage.repository';
 
 function toDomainUsageEvent(row: PrismaUsageEvent): UsageEvent {
   return {
@@ -22,8 +23,8 @@ function toDomainUsageEvent(row: PrismaUsageEvent): UsageEvent {
   };
 }
 
-export async function insertUsageEvent(input: CreateUsageEventInput): Promise<UsageEvent> {
-  const row = await prisma.usageEvent.create({
+export async function insertUsageEvent(input: CreateUsageEventInput, client: DbClient = prisma): Promise<UsageEvent> {
+  const row = await client.usageEvent.create({
     data: {
       tenantId: input.tenantId,
       channelId: input.channelId,

@@ -8,8 +8,7 @@ const SYSTEM_PROMPTS = 'prompts/system-prompts.ts';
 export const PROMPT_INDEX: Record<Purpose, string[]> = {
   'intake-parsing': [SYSTEM_PROMPTS, 'run-pipeline/parse-brief.ts'],
   'script-generation': [SYSTEM_PROMPTS, 'agents/script-generation/index.ts', 'channel-direction/presets.ts'],
-  'script-review': [SYSTEM_PROMPTS, 'agents/script-review/index.ts', 'channel-direction/presets.ts'],
-  'hard-cap-confirmation': [SYSTEM_PROMPTS, 'agents/script-review/hard-cap-confirmation.ts'],
+  'script-review': [SYSTEM_PROMPTS, 'agents/script-review/index.ts', 'run-pipeline/script-review-stage.ts', 'content-evidence/script-context.ts', 'channel-direction/presets.ts'],
   'video-intelligence-own-draft': [SYSTEM_PROMPTS, 'agents/video-intelligence/index.ts', 'channel-direction/presets.ts'],
   'still-check': [SYSTEM_PROMPTS, 'agents/video-generation/still-check.ts', 'channel-direction/presets.ts'],
   'video-production-planning': [SYSTEM_PROMPTS, 'agents/video-generation/plan.ts', 'agents/video-generation/plan-long.ts', 'channel-direction/presets.ts'],
@@ -23,6 +22,4 @@ export const PROMPT_INDEX: Record<Purpose, string[]> = {
   'packaging-compare': [SYSTEM_PROMPTS, 'packaging/vision.ts'],
   'story-angles': [SYSTEM_PROMPTS, 'story-tests/angle-step.ts'],
   'story-pair-reader': [SYSTEM_PROMPTS, 'story-tests/angle-step.ts'],
-  'story-cold-reader': [SYSTEM_PROMPTS, 'story-tests/script-step.ts'],
-  'story-promise-match': [SYSTEM_PROMPTS, 'story-tests/script-step.ts'],
 };

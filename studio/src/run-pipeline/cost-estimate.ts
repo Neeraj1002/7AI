@@ -34,7 +34,7 @@ export type CostEstimate = {
   retryAllowanceUsd: number;
   rangeUsd: { minUsd: number; maxUsd: number };
   // packagingUsd (Sprint 6 Task 1): a long video's curiosity packages and thumbnails, or a Short's opening; paid once per run.
-  breakdown: { stillsUsd: number; narrationUsd: number; transcriptionUsd: number; llmUsd: number; stillCount: number; packagingUsd: number };
+  breakdown: { stillsUsd: number; scriptWorkUsd: number; narrationUsd: number; transcriptionUsd: number; llmUsd: number; stillCount: number; packagingUsd: number };
 };
 
 function llmUsd(purpose: Parameters<typeof resolvePurpose>[0], inputTokens: number, outputTokens: number): number {
@@ -69,10 +69,11 @@ export function estimateRunCost(params: {
 
   const scriptTokens = Math.round(words * TOKENS_PER_WORD);
   const sceneTokens = stillCount * 80; // one planner prompt per still
-  const llm =
+  const scriptWork =
     llmUsd('intake-parsing', 600, 150) +
     llmUsd('script-generation', 3_000 + (long ? 1_500 : 0), scriptTokens + 200) +
-    llmUsd('script-review', scriptTokens + 1_500, 700) +
+    llmUsd('script-review', scriptTokens + 1_500, 700);
+  const videoWork =
     llmUsd('video-production-planning', scriptTokens + 2_000, sceneTokens + 500) +
     // The Video Review call: up to 12 key frames (about 1,600 tokens each) and a short verdict.
     llmUsd('video-intelligence-own-draft', 12 * 1_600 + 800, 300);
@@ -92,17 +93,20 @@ export function estimateRunCost(params: {
     // R7: a Short's opening is the curiosity brief and one cold-reader read of its hook line; its picture replaces the first still.
     : llmUsd('packaging-brief', scriptTokens + 1_200, 700) + llmUsd('packaging-cold-reader', 300, 150);
 
+  const llm = scriptWork + videoWork;
   const perAttempt = stillsUsd + narrationUsd + transcriptionUsd + llm;
-  const rest = narrationUsd + transcriptionUsd + llm;
+  // Video retries reuse the approved script and its single automatic review.
+  const rest = narrationUsd + transcriptionUsd + videoWork;
   const estimateUsd = roundUsd(perAttempt + packagingUsd);
   return {
     estimateUsd,
-    worstCaseUsd: roundUsd(stillsUsd + rest * ATTEMPTS_WORST_CASE + packagingUsd),
+    worstCaseUsd: roundUsd(stillsUsd + scriptWork + rest * ATTEMPTS_WORST_CASE + packagingUsd),
     suggestedMaxUsd: suggestMaxUsd(estimateUsd),
     retryAllowanceUsd: roundUsd(estimateUsd * RETRY_ALLOWANCE_FACTOR),
     rangeUsd: { minUsd: estimateUsd, maxUsd: roundUsd(estimateUsd * RETRY_ALLOWANCE_FACTOR) },
     breakdown: {
       stillsUsd: roundUsd(stillsUsd),
+      scriptWorkUsd: roundUsd(scriptWork),
       narrationUsd: roundUsd(narrationUsd),
       transcriptionUsd: roundUsd(transcriptionUsd),
       llmUsd: roundUsd(llm),

@@ -165,7 +165,7 @@ describe('script review rubric selection', () => {
   it('a Short message and prompt are unchanged', () => {
     expect(buildUserMessage({ ...base, targetSeconds: 45 })).toContain('(never more than 60)');
     expect(buildUserMessage({ ...base, targetSeconds: 45 })).not.toContain('Chapters');
-    expect(SYSTEM_PROMPT).toContain('YouTube Shorts');
+    expect(SYSTEM_PROMPT).toContain('short-form');
   });
 
   it('long lists the chapters, the minutes and the length flag', () => {
@@ -177,11 +177,10 @@ describe('script review rubric selection', () => {
       lengthOutOfRange: true,
     });
     expect(msg).toContain('Chapters, in order: 1. Open; 2. Why');
-    expect(msg).toContain('10 minutes');
+    expect(msg).toContain('600 seconds');
     expect(msg).not.toContain('never more than 60');
-    expect(msg).toContain('word count was outside');
-    expect(LONG_FORM_SYSTEM_PROMPT).toContain('Open loops');
-    expect(LONG_FORM_SYSTEM_PROMPT).toContain('Closing line');
+    expect(msg).not.toContain('scoreAudit');
+    expect(LONG_FORM_SYSTEM_PROMPT).toContain('chaptered long-form');
   });
 
   it('chapterNotes are optional in the output', () => {

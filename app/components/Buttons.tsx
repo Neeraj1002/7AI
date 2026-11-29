@@ -24,6 +24,9 @@ export function PrimaryButton({ label, onPress, icon, disabled, loading, style, 
   return (
     <Pressable
       onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: disabled || loading, busy: Boolean(loading) }}
       disabled={disabled || loading}
       style={[styles.primary, (disabled || loading) && styles.disabled, style]}
     >
@@ -46,6 +49,9 @@ export function SecondaryButton({ label, onPress, icon, disabled, loading, style
   return (
     <Pressable
       onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: disabled || loading, busy: Boolean(loading) }}
       disabled={disabled || loading}
       style={[styles.secondary, (disabled || loading) && styles.disabled, style]}
     >
@@ -77,6 +83,9 @@ export function DangerOutlineButton({ label, onPress, icon, disabled, loading, s
   return (
     <Pressable
       onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: disabled || loading, busy: Boolean(loading) }}
       disabled={disabled || loading}
       style={[styles.dangerOutline, (disabled || loading) && styles.disabled, style]}
     >

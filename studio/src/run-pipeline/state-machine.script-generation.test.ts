@@ -15,7 +15,6 @@ const mocks = vi.hoisted(() => ({
   listReviewLogsForRun: vi.fn(),
   insertReviewLog: vi.fn(),
   reviewScript: vi.fn(),
-  runScriptCheckForRun: vi.fn(),
 }));
 
 vi.mock('../models/prisma-client', () => ({
@@ -42,7 +41,6 @@ vi.mock('../models/repositories/usage-event.repository', async (orig) => ({
   ...(await orig<object>()),
   insertUsageEvent: mocks.insertUsageEvent,
 }));
-vi.mock('./story-tests-stage', async (orig) => ({ ...(await orig<object>()), runScriptCheckForRun: mocks.runScriptCheckForRun }));
 vi.mock('./budget-gate', async (orig) => ({ ...(await orig<object>()), checkBudget: mocks.checkBudget }));
 vi.mock('../agents/script-generation', async (orig) => ({ ...(await orig<object>()), generateScript: mocks.generateScript }));
 vi.mock('../agents/script-review', async orig => ({ ...await orig<object>(), reviewScript: mocks.reviewScript }));
@@ -52,7 +50,7 @@ vi.mock('../models/repositories/review-log.repository', async (orig) => ({
   insertReviewLog: mocks.insertReviewLog,
 }));
 
-import { runScriptGenerationStage, runScriptReviewStage } from './state-machine';
+import { runScriptGenerationStage } from './state-machine';
 import { NonTransientStageError } from './retry-with-backoff';
 import { llmCallsContext, llmUsageContext } from './stage-failure';
 import { buildEvidencePacket, evidenceRef } from '../content-evidence/packet';
@@ -85,7 +83,6 @@ beforeEach(() => {
   mocks.findChannelById.mockResolvedValue({ id: 'c1', platform: 'youtube', isActive: true });
   mocks.findLatestAttempt.mockResolvedValue(null);
   mocks.findLatestCompletedAttempt.mockResolvedValue(null);
-  mocks.runScriptCheckForRun.mockResolvedValue(null);
   mocks.createStageAttempt.mockResolvedValue({ id: 'stage-1' });
   mocks.checkBudget.mockResolvedValue({ ok: true });
   mocks.updatePipelineRun.mockResolvedValue({ id: RUN_ID });
@@ -98,6 +95,19 @@ describe('chosen-angle lookup (Sprint 6 Task 3)', () => {
   it('the intake stage is read for the chosen angle', async () => {
     await runScriptGenerationStage(RUN_ID);
     expect(intakeReads()).toHaveLength(1);
+  });
+
+  it('stores the chosen angle with the generation input, including an explicit absence', async () => {
+    mocks.generateScript.mockResolvedValue({ output: OUTPUT, calls: [llm()] });
+    await runScriptGenerationStage(RUN_ID);
+    expect(mocks.createStageAttempt.mock.calls[0][0].input.chosenAngle).toBeNull();
+
+    vi.clearAllMocks();
+    mocks.findLatestCompletedAttempt.mockResolvedValue({ output: { storyTests: {
+      version: 1, angleStep: { status: 'chosen', chosenId: 'a', angles: [{ id: 'a', title: 'A title', promise: 'An outcome' }] },
+    } } });
+    await runScriptGenerationStage(RUN_ID);
+    expect(mocks.createStageAttempt.mock.calls[0][0].input.chosenAngle).toEqual({ id: 'a', title: 'A title', promise: 'An outcome' });
   });
 });
 
@@ -213,87 +223,4 @@ describe('runScriptGenerationStage failure path (Bugs Task 11)', () => {
     expect(mocks.insertUsageEvent.mock.calls.map((c) => c[0].costUsd)).toEqual(['0.008100', '0.009900']);
     expect(mocks.failStage.mock.calls[0][3]).toMatchObject({ rawReply: 'bad two', firstRawReply: 'bad one', attempts: 2 });
   });
-});
-
-// R4 exercises the real stage transition and next writer call, with only I/O mocked.
-describe('SR retry concern handoff and existing Gate 1 transitions', () => {
-  const concerns = ['SR-9: "copper nails torn loose" not in brief. Remove it.', 'SR-8: restore the estimate.'];
-  const violations = ['SR-2: restore "full day" exactly.'];
-  const reviewOutput = (score: number) => ({ score, notes: 'Review notes.', hookScore: 8, hookNotes: 'Hook.', videoGenFit: { fitsLengthLimit: true, pacingRealistic: true, visualsProducible: true, flags: [] }, factualConcerns: concerns, styleGuideViolations: violations });
-  function setup(attempt: number, score: number, gate1Enabled = true) {
-    mocks.findChannelById.mockResolvedValue({ id: 'c1', platform: 'youtube', isActive: true, approvalGateConfig: { gate1Enabled } });
-    mocks.findLatestAttempt.mockImplementation(async (_id, name) => name === 'script_generation'
-      ? { status: 'completed', attemptNumber: attempt, input: { briefText: 'Stored founder brief' }, output: OUTPUT }
-      : attempt > 1 ? { attemptNumber: attempt - 1 } : null);
-    mocks.reviewScript.mockResolvedValue({ output: reviewOutput(score), llm: llm() });
-  }
-  it('logs SR lists verbatim on auto-reject and forwards them to the next writer', async () => {
-    setup(1, 6);
-    await runScriptReviewStage(RUN_ID);
-    const retry = mocks.insertReviewLog.mock.calls.find(c => c[0].verdict === 'auto-reject')?.[0];
-    expect(retry).toBeDefined();
-    for (const text of [...concerns, ...violations]) expect(retry.rationale).toContain(text);
-    mocks.listReviewLogsForRun.mockResolvedValue([retry]);
-    mocks.generateScript.mockResolvedValue({ output: OUTPUT, llm: llm() });
-    await runScriptGenerationStage(RUN_ID);
-    expect(mocks.generateScript.mock.calls[0][0].fixNotes).toBe(retry.rationale);
-    expect(mocks.updatePipelineRun).toHaveBeenCalledWith(RUN_ID, { status: 'running', currentStage: 'script_generation' }, expect.anything());
-  });
-  it('still retries the third low review, including when Gate 1 is disabled', async () => {
-    setup(3, 6, false); await runScriptReviewStage(RUN_ID);
-    expect(mocks.insertReviewLog.mock.calls.some(c => c[0].verdict === 'auto-reject')).toBe(true);
-  });
-  it('after three retries goes to Gate 1 with concern arrays intact even with Gate 1 disabled', async () => {
-    setup(4, 6, false); await runScriptReviewStage(RUN_ID);
-    expect(mocks.insertReviewLog.mock.calls.some(c => c[0].verdict === 'auto-reject')).toBe(false);
-    expect(mocks.completeStage).toHaveBeenCalledWith('stage-1', expect.objectContaining({ factualConcerns: concerns, styleGuideViolations: violations }), expect.anything());
-    expect(mocks.updatePipelineRun).toHaveBeenCalledWith(RUN_ID, { status: 'paused_gate1', currentStage: 'gate1' }, expect.anything());
-  });
-  it('a passing score of 7 with Gate 1 off retains automatic approval', async () => {
-    setup(1, 7, false); await runScriptReviewStage(RUN_ID);
-    expect(mocks.insertReviewLog.mock.calls.some(c => c[0].verdict === 'auto-reject')).toBe(false);
-    expect(mocks.updatePipelineRun).toHaveBeenCalledWith(RUN_ID, { status: 'running', currentStage: 'video_generation' }, expect.anything());
-  });
-  describe('Part B: the cold reader on the script that goes to Gate 1 (Sprint 6 Task 3)', () => {
-    const stored = { version: 1, status: 'ran', verdict: 'fail' };
-    it('stores the check on the review output and still sends the run to Gate 1, even on a FAIL', async () => {
-      setup(1, 8); mocks.runScriptCheckForRun.mockResolvedValue(stored);
-      await runScriptReviewStage(RUN_ID);
-      expect(mocks.runScriptCheckForRun).toHaveBeenCalledTimes(1);
-      expect(mocks.completeStage).toHaveBeenCalledWith('stage-1', expect.objectContaining({ score: 8, storyTest: stored }), expect.anything());
-      expect(mocks.updatePipelineRun).toHaveBeenCalledWith(RUN_ID, { status: 'paused_gate1', currentStage: 'gate1' }, expect.anything());
-    });
-    it('does not run on a script that is about to be rewritten (auto-reject and retry)', async () => {
-      setup(1, 5); mocks.runScriptCheckForRun.mockResolvedValue(stored);
-      await runScriptReviewStage(RUN_ID);
-      expect(mocks.runScriptCheckForRun).not.toHaveBeenCalled();
-      expect(mocks.completeStage.mock.calls[0][1]).not.toHaveProperty('storyTest');
-      expect(mocks.updatePipelineRun).toHaveBeenCalledWith(RUN_ID, { status: 'running', currentStage: 'script_generation' }, expect.anything());
-    });
-    it('with Gate 1 off, a passing script is still auto-approved and the result is stored', async () => {
-      setup(1, 7, false); mocks.runScriptCheckForRun.mockResolvedValue(stored);
-      await runScriptReviewStage(RUN_ID);
-      expect(mocks.completeStage).toHaveBeenCalledWith('stage-1', expect.objectContaining({ storyTest: stored }), expect.anything());
-      expect(mocks.updatePipelineRun).toHaveBeenCalledWith(RUN_ID, { status: 'running', currentStage: 'video_generation' }, expect.anything());
-    });
-    it('a script check that returns no record leaves the stage output exactly the review output', async () => {
-      setup(1, 8);
-      await runScriptReviewStage(RUN_ID);
-      expect(mocks.completeStage.mock.calls[0][1]).not.toHaveProperty('storyTest');
-    });
-    it('the score, the review log and the retry cap do not depend on the check', async () => {
-      setup(1, 8); mocks.runScriptCheckForRun.mockResolvedValue(stored);
-      await runScriptReviewStage(RUN_ID);
-      expect(mocks.insertReviewLog.mock.calls.map((c) => c[0].verdict)).toEqual(['8']);
-    });
-  });
-  it('meters both format calls on a successful review and on a failed parse retry', async()=>{
-    setup(1,7);const first=llm({text:'invalid',costUsd:'0.001000'}),second=llm({costUsd:'0.002000'});
-    mocks.reviewScript.mockResolvedValue({output:reviewOutput(7),llm:second,calls:[first,second]});
-    await runScriptReviewStage(RUN_ID);expect(mocks.insertUsageEvent.mock.calls.map(c=>c[0].costUsd)).toEqual(['0.001000','0.002000']);
-    mocks.insertUsageEvent.mockClear();mocks.completeStage.mockClear();mocks.insertReviewLog.mockClear();
-    mocks.reviewScript.mockRejectedValue(new NonTransientStageError('invalid review after retry',undefined,{...llmCallsContext([first,second]),rawReply:'invalid',stopReason:'length'}));
-    await runScriptReviewStage(RUN_ID);expect(mocks.insertUsageEvent.mock.calls.map(c=>c[0].costUsd)).toEqual(['0.001000','0.002000']);expect(mocks.completeStage).not.toHaveBeenCalled();expect(mocks.insertReviewLog).not.toHaveBeenCalled();
-  });
-
 });

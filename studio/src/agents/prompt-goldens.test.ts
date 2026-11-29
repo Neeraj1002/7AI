@@ -17,7 +17,6 @@ vi.mock('../llm', async (orig) => ({
 import { buildUserMessage as writerUser, buildSystemPrompt } from './script-generation';
 import { buildLongSystemPrompt } from './script-generation/long-form';
 import { buildUserMessage as reviewUser, buildReviewSystemPrompt, SYSTEM_PROMPT as SHORT_REVIEW, LONG_FORM_SYSTEM_PROMPT as LONG_REVIEW } from './script-review';
-import { CONFIRM_SYSTEM_PROMPT, confirmHardCaps } from './script-review/hard-cap-confirmation';
 import { buildStillCheckSystemPrompt, STILL_CHECK_SYSTEM_PROMPT, defaultStillCheckDeps } from './video-generation/still-check';
 import { generatePublishingMetadata } from './publishing';
 import { buildSystemPrompt as buildShortPlanPrompt } from './video-generation/plan';
@@ -51,7 +50,6 @@ async function capture(): Promise<Record<string, string>> {
     'review-long/prompt': LONG_REVIEW,
     'review-short/assembled': buildReviewSystemPrompt({}),
     'review-long/assembled': buildReviewSystemPrompt({ videoKind: 'long' }),
-    'hard-cap-confirmation': CONFIRM_SYSTEM_PROMPT,
     'still-check': STILL_CHECK_SYSTEM_PROMPT,
     'plan-short/free': buildShortPlanPrompt(undefined, undefined, 6),
     'plan-short/fixed': buildShortPlanPrompt('stock-footage', 'none', 6),
@@ -129,10 +127,4 @@ describe('the two checks that own a registry purpose', () => {
     expect(llm.calls).toEqual([{ purpose: 'still-check', system: STILL_CHECK_SYSTEM_PROMPT }]);
   });
 
-  it('the hard-cap confirmation asks as hard-cap-confirmation, with its prompt unchanged', async () => {
-    const seen: { purpose: string; system: string }[] = [];
-    const complete = (async (req: { purpose: string; system: string }) => { seen.push({ purpose: req.purpose, system: req.system }); throw new Error('stop'); }) as never;
-    await confirmHardCaps({ findings: ['SR-1: "The bridge opened in 1901."'], brief: 'b', script: 'The bridge opened in 1901.', complete, calls: [] }).catch(() => undefined);
-    expect(seen).toEqual([{ purpose: 'hard-cap-confirmation', system: CONFIRM_SYSTEM_PROMPT }]);
-  });
 });
