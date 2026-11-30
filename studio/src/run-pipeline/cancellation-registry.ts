@@ -11,10 +11,48 @@
 // for a low-probability, low-cost failure mode (a restart happening in the
 // exact window between the request and the loop's next check), which this
 // task's own spec explicitly doesn't ask for.
+export class RunCancelledError extends Error {
+  constructor(message = 'Run cancelled by user') {
+    super(message);
+    this.name = 'RunCancelledError';
+  }
+}
+
 const cancellationRequested = new Set<string>();
+const runAbortControllers = new Map<string, AbortController>();
+
+export function registerRunAbortController(runId: string): AbortController {
+  let controller = runAbortControllers.get(runId);
+  if (!controller) {
+    controller = new AbortController();
+    runAbortControllers.set(runId, controller);
+  }
+  if (cancellationRequested.has(runId) && !controller.signal.aborted) {
+    controller.abort(new RunCancelledError());
+  }
+  return controller;
+}
+
+export function getRunAbortSignal(runId: string): AbortSignal | undefined {
+  return runAbortControllers.get(runId)?.signal;
+}
+
+export function clearRunAbortController(runId: string): void {
+  runAbortControllers.delete(runId);
+}
+
+export function throwIfCancelled(runId: string, signal?: AbortSignal): void {
+  if (signal?.aborted || cancellationRequested.has(runId) || runAbortControllers.get(runId)?.signal.aborted) {
+    throw new RunCancelledError();
+  }
+}
 
 export function requestCancellation(runId: string): void {
   cancellationRequested.add(runId);
+  const controller = runAbortControllers.get(runId);
+  if (controller && !controller.signal.aborted) {
+    controller.abort(new RunCancelledError());
+  }
 }
 
 export function isCancellationRequested(runId: string): boolean {
@@ -28,6 +66,7 @@ export function isCancellationRequested(runId: string): boolean {
 // a long-lived process's lifetime regardless.
 export function clearCancellation(runId: string): void {
   cancellationRequested.delete(runId);
+  runAbortControllers.delete(runId);
 }
 
 // Bugs Task 10 (R1) — which run ids a `driveFromCurrentStage` loop is

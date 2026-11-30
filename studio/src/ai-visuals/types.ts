@@ -40,6 +40,8 @@ export type GenerateStillsParams = {
   // is finished (generated, taken from the cache, or skipped by the provider's safety system), so the
   // count reaches N. It must not throw; the caller decides how often to store it.
   onProgress?: (progress: { done: number; total: number }) => void;
+  // Sprint 7 Task 6: AbortSignal propagated from pipeline-runner for mid-stage cancellation.
+  signal?: AbortSignal;
 };
 
 export type GeneratedStillsResult = {

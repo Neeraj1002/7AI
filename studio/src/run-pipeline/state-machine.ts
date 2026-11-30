@@ -30,7 +30,7 @@ import { isR2Configured, uploadToR2 } from '../storage/r2-client';
 import { uploadAttemptBundle } from '../storage/attempt-bundle';
 import { insertUsageEvent, listStockSourceIdsUsedByRun } from '../models/repositories/usage-event.repository';
 import { insertReviewLog, listReviewLogsForRun, updateReviewLogRationale } from '../models/repositories/review-log.repository';
-import { isCancellationRequested } from './cancellation-registry';
+import { isCancellationRequested, getRunAbortSignal, RunCancelledError } from './cancellation-registry';
 import { emptyVideoSpend, failedRenderUsage } from '../agents/video-generation/spend';
 import { parseBrief, stubParseBrief } from './parse-brief';
 import { withRetryAndCircuitBreaker, getStageErrorContext, CircuitBreakerTrippedError, NonTransientStageError } from './retry-with-backoff';
@@ -1158,6 +1158,7 @@ export async function runVideoGenerationStage(
             spendReservation: spendReservationCtx,
             repairRecordStore: prismaVisualRepairRecordStore,
             guard: runLimitGuard,
+            signal: getRunAbortSignal(runId),
             maxShotSeconds: qualityProfileFor('long', config.visualSecondsPerStill).maxShotSeconds,
             // Sprint 5 Task 8 (R6): every picture is looked at before the render; each vision call is booked.
             stillCheck: {
@@ -1213,6 +1214,7 @@ export async function runVideoGenerationStage(
             spend,
             spendReservation: spendReservationCtx,
             onStillsProgress: stillsProgress.report,
+            signal: getRunAbortSignal(runId),
           });
       // R7: keep the first frame of a Short that has an opening, so Gate 2 can show it.
       if (!isLong && openingMade) {
@@ -1237,6 +1239,7 @@ export async function runVideoGenerationStage(
       return output;
     } catch (error) {
       await stillsProgress.flush();
+      if (error instanceof RunCancelledError) throw error;
       const context = getStageErrorContext(error);
       // Real spend (TTS, transcription, stills) when the render got that far;
       // otherwise the previous provider/model-or-unknown row at $0.
@@ -2063,6 +2066,7 @@ export function deriveContainsSyntheticMedia(videoGenOutput: {
 }): boolean {
   return (
     videoGenOutput.plan?.visualSource === 'ai-stills' ||
+    (videoGenOutput.plan?.visualSource === 'hybrid' && (videoGenOutput.metadata?.aiVisualsStillCount ?? 1) > 0) ||
     Boolean(videoGenOutput.visualRepairReceipt) ||
     videoGenOutput.metadata?.visualSource === 'ai-stills' ||
     (videoGenOutput.metadata?.aiVisualsStillCount ?? 0) > 0

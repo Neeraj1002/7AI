@@ -11,7 +11,15 @@ import {
 } from './state-machine';
 import { findChannelById } from '../models/repositories/channel.repository';
 import { findPipelineRunById, updatePipelineRun, CANCELLED_BY_USER } from '../models/repositories/pipeline-run.repository';
-import { isCancellationRequested, clearCancellation, markDriven, unmarkDriven } from './cancellation-registry';
+import {
+  isCancellationRequested,
+  clearCancellation,
+  markDriven,
+  unmarkDriven,
+  registerRunAbortController,
+  clearRunAbortController,
+  RunCancelledError,
+} from './cancellation-registry';
 import type { PipelineRun } from '../types';
 import { readPublishingReceipt } from '../models/repositories/publishing-recovery.repository';
 
@@ -99,9 +107,17 @@ export async function runPipelineFromCurrentStage(runId: string): Promise<Pipeli
 // long as it runs (see cancellation-registry.ts's markDriven).
 async function driveFromCurrentStage(initial: PipelineRun): Promise<PipelineRun> {
   markDriven(initial.id);
+  registerRunAbortController(initial.id);
   try {
     return await driveLoop(initial);
+  } catch (error) {
+    if (error instanceof RunCancelledError || isCancellationRequested(initial.id)) {
+      clearCancellation(initial.id);
+      return await updatePipelineRun(initial.id, { status: 'failed', lastError: CANCELLED_BY_USER });
+    }
+    throw error;
   } finally {
+    clearRunAbortController(initial.id);
     unmarkDriven(initial.id);
   }
 }
@@ -121,7 +137,7 @@ async function driveLoop(initial: PipelineRun): Promise<PipelineRun> {
     // that result to advance the run further, exactly per the task's own
     // instruction. No mid-call abort is built (no AbortController threaded
     // through any stage's real LLM/TTS/video call today).
-    if (isCancellationRequested(runId)) {
+    if (isCancellationRequested(runId) || run.lastError === CANCELLED_BY_USER) {
       clearCancellation(runId);
       return await updatePipelineRun(runId, { status: 'failed', lastError: CANCELLED_BY_USER });
     }

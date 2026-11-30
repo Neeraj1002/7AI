@@ -5,6 +5,8 @@ import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
 import { llmUsageContext } from '../../run-pipeline/stage-failure';
 import { MOOD_TAGS } from '../../audio-bed';
 import { QUALITY_SPEC } from './quality-spec';
+import { PACING_INTENTS, type PacingIntent } from './pacing';
+export { PACING_INTENTS, type PacingIntent };
 import {
   EditorialCardSpecSchema,
   validateCardLayout,
@@ -40,8 +42,34 @@ export type CaptionStyle = (typeof CAPTION_STYLES)[number];
 // 'ai-stills' is AI-generated stills animated Ken-Burns-style
 // (studio/src/ai-visuals/). Full generative AI video is deliberately NOT a
 // third option here — see KNOWN_ISSUES_AND_BLOCKERS.md §6.
-export const VISUAL_SOURCES = ['stock-footage', 'ai-stills'] as const;
+export const VISUAL_SOURCES = ['hybrid', 'stock-footage', 'ai-stills'] as const;
 export type VisualSource = (typeof VISUAL_SOURCES)[number];
+
+export const VISUAL_KINDS = ['ai-still', 'stock-clip', 'editorial-card'] as const;
+export type VisualKind = (typeof VISUAL_KINDS)[number];
+
+export const CHAPTER_TRANSITIONS = ['hard-cut', 'dip-to-black', 'cross-dissolve'] as const;
+export type ChapterTransition = (typeof CHAPTER_TRANSITIONS)[number];
+
+export function resolveSceneVisualKind(params: {
+  visualSource: VisualSource;
+  plannedKind?: VisualKind;
+  isCritical?: boolean;
+  hasEditorialCard?: boolean;
+  allowCriticalStockOverride?: boolean;
+}): VisualKind {
+  if (params.hasEditorialCard) return 'editorial-card';
+  if (params.isCritical && !params.allowCriticalStockOverride) {
+    return params.plannedKind === 'editorial-card' ? 'editorial-card' : 'ai-still';
+  }
+  if (params.visualSource === 'ai-stills') {
+    return params.plannedKind === 'editorial-card' ? 'editorial-card' : 'ai-still';
+  }
+  if (params.visualSource === 'stock-footage') {
+    return 'stock-clip';
+  }
+  return params.plannedKind ?? 'ai-still';
+}
 
 // Sprint 2 Task 3 (F1) — right alongside visualSource, same production-plan
 // object, same reasoning: a real content choice, not inferred from prose.
@@ -92,8 +120,26 @@ export const ProductionPlanSchema = z
     // the opening words of the narration it illustrates (so image timing follows the voice), and its
     // prompt. stillScenePrompts holds the same prompts, flattened, so readers of the old field still work.
     longScenes: z
-      .array(z.object({ chapterIndex: z.number().int().min(0), words: z.string().min(1), prompt: z.string().min(1) }))
+      .array(z.object({
+        chapterIndex: z.number().int().min(0),
+        words: z.string().min(1),
+        prompt: z.string().min(1),
+        pacingIntent: z.enum(PACING_INTENTS).optional(),
+        visualKind: z.enum(VISUAL_KINDS).optional(),
+        stockQuery: z.string().min(1).optional(),
+      }))
       .optional(),
+    shortScenes: z
+      .array(z.object({
+        words: z.string().min(1),
+        prompt: z.string().min(1).optional(),
+        stockQuery: z.string().min(1).optional(),
+        pacingIntent: z.enum(PACING_INTENTS).optional(),
+        visualKind: z.enum(VISUAL_KINDS).optional(),
+        minReadableSeconds: z.number().positive().optional(),
+      }))
+      .optional(),
+    chapterTransitions: z.array(z.enum(CHAPTER_TRANSITIONS)).optional(),
     // Optional for valid legacy plans; the application owns IDs/spans and only the model may
     // choose a purpose from the small enum. Never use this array to allocate scene slots.
     sceneMeanings: z.object({ version: z.literal(1), scenes: z.array(SceneMeaningSchema) }).optional(),
@@ -113,6 +159,15 @@ export const ProductionPlanSchema = z
   .refine(
     (plan) => plan.visualSource !== 'ai-stills' || (plan.stillScenePrompts?.length ?? 0) > 0,
     { message: 'stillScenePrompts must be a non-empty array when visualSource is "ai-stills"', path: ['stillScenePrompts'] },
+  )
+  .refine(
+    (plan) =>
+      plan.visualSource !== 'hybrid' ||
+      (plan.stillScenePrompts?.length ?? 0) > 0 ||
+      (plan.longScenes?.length ?? 0) > 0 ||
+      (plan.shortScenes?.length ?? 0) > 0 ||
+      (plan.stockFootageQueries?.length ?? 0) > 0,
+    { message: 'hybrid plans must include at least one scene or query array', path: ['visualSource'] },
   )
   .superRefine((plan, ctx) => {
     if (!plan.sceneMeanings) return;
@@ -148,14 +203,16 @@ export function isStandaloneEditorialCard(card: EditorialCardSpec | null | undef
 }
 
 export function countBilledAiStills(
-  plan: Pick<ProductionPlan, 'visualSource' | 'stillScenePrompts' | 'longScenes' | 'editorialCards'>,
+  plan: Pick<ProductionPlan, 'visualSource' | 'stillScenePrompts' | 'longScenes' | 'shortScenes' | 'editorialCards'>,
 ): number {
-  if (plan.visualSource !== 'ai-stills') return 0;
-  const total = plan.stillScenePrompts?.length ?? plan.longScenes?.length ?? 0;
-  if (!plan.editorialCards?.length) return total;
+  if (plan.visualSource === 'stock-footage') return 0;
+  const total = plan.stillScenePrompts?.length ?? plan.longScenes?.length ?? plan.shortScenes?.length ?? 0;
   let billed = 0;
   for (let i = 0; i < total; i += 1) {
-    if (!isStandaloneEditorialCard(plan.editorialCards[i])) billed += 1;
+    if (isStandaloneEditorialCard(plan.editorialCards?.[i])) continue;
+    const kind = plan.longScenes?.[i]?.visualKind ?? plan.shortScenes?.[i]?.visualKind;
+    if (plan.visualSource === 'hybrid' && kind === 'stock-clip') continue;
+    billed += 1;
   }
   return billed;
 }

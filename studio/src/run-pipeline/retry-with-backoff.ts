@@ -2,6 +2,8 @@
 // Defined now as reusable middleware; only the `intake` stage exercises it this
 // week, since it's the only stage that makes a real external (LLM) call.
 
+import { RunCancelledError } from './cancellation-registry';
+
 // Optional extra context a thrower can attach — e.g. studio/src/llm/client.ts
 // attaches { provider, model } so a caller that needs to write a UsageEvent
 // row on failure (Week 2 Task 4) doesn't have to re-resolve the registry.
@@ -99,7 +101,7 @@ export async function withRetryAndCircuitBreaker<T>(
     try {
       return await fn(attempt);
     } catch (error) {
-      if (error instanceof NonTransientStageError) {
+      if (error instanceof NonTransientStageError || error instanceof RunCancelledError || (error instanceof Error && error.name === 'AbortError')) {
         throw error;
       }
       lastError = error;

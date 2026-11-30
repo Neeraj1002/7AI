@@ -4,6 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { env } from '../config/env';
 import { NonTransientStageError, TransientStageError } from '../run-pipeline/retry-with-backoff';
+import { RunCancelledError } from '../run-pipeline/cancellation-registry';
 import { priceStill, resolveImagePricing } from './registry';
 import { STILL_SIZE_PORTRAIT, STILL_QUALITY, type StillSize } from './sizes';
 import { stillCacheKey, stillCachePath, cachedStillExists, fileSha256 } from './cache';
@@ -158,6 +159,7 @@ export async function generateStillsViaProvider(
     const anchorByGroup = new Map<string, { imagePath: string; sha256: string; blocked?: boolean }>();
     params.onProgress?.({ done: 0, total });
     for (let index = 0; index < params.scenePrompts.length; index += 1) {
+      if (params.signal?.aborted) throw new RunCancelledError('Still generation aborted');
       const prompt = params.scenePrompts[index];
       const ref = params.sceneRefs?.[index];
       let resolvedRefPath = ref?.referenceImagePath;
