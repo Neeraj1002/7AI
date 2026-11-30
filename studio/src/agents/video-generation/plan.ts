@@ -148,10 +148,10 @@ export function isStandaloneEditorialCard(card: EditorialCardSpec | null | undef
 }
 
 export function countBilledAiStills(
-  plan: Pick<ProductionPlan, 'visualSource' | 'stillScenePrompts' | 'editorialCards'>,
+  plan: Pick<ProductionPlan, 'visualSource' | 'stillScenePrompts' | 'longScenes' | 'editorialCards'>,
 ): number {
   if (plan.visualSource !== 'ai-stills') return 0;
-  const total = plan.stillScenePrompts?.length ?? 0;
+  const total = plan.stillScenePrompts?.length ?? plan.longScenes?.length ?? 0;
   if (!plan.editorialCards?.length) return total;
   let billed = 0;
   for (let i = 0; i < total; i += 1) {

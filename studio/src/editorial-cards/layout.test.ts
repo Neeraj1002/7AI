@@ -83,4 +83,32 @@ describe('editorial-cards layout validation', () => {
       }
     }
   });
+
+  it('rejects overflowing prompt-output title, timeline title, and timeline marker', () => {
+    const longTitle = 'Very Long Editorial Comparison Title That Exceeds Two Wrapped Lines Easily';
+    const promptOverflow = validateCardLayout(
+      {
+        kind: 'prompt-output',
+        title: longTitle,
+        labelA: 'A',
+        textA: 'Short A',
+        labelB: 'B',
+        textB: 'Short B',
+      },
+      { format: 'short' },
+    );
+    expect(promptOverflow.ok).toBe(false);
+
+    const markerOverflow = validateCardLayout(
+      {
+        kind: 'timeline',
+        items: [
+          { marker: 'ExtremelyLongMarkerText', label: 'First step' },
+          { marker: 'Step 2', label: 'Second step' },
+        ],
+      },
+      { format: 'long' },
+    );
+    expect(markerOverflow.ok).toBe(false);
+  });
 });

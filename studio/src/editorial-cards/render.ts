@@ -380,8 +380,12 @@ function renderPromptOutput(
   if (card.title) {
     ctx.fillStyle = palette.text;
     ctx.font = `${titleFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
-    ctx.fillText(card.title, box.x, topY);
-    topY += titleFont + 28;
+    const titleLines = wrapCanvasLines(ctx, card.title, box.width, 2, 'title', card.kind);
+    for (const line of titleLines) {
+      ctx.fillText(line, box.x, topY);
+      topY += Math.round(titleFont * 1.18);
+    }
+    topY += 16;
   }
 
   const gap = 28;
@@ -446,8 +450,12 @@ function renderTimeline(
     ctx.fillStyle = palette.text;
     ctx.font = `${titleFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
     ctx.textAlign = 'left';
-    ctx.fillText(card.title, box.x, topY);
-    topY += titleFont + 40;
+    const titleLines = wrapCanvasLines(ctx, card.title, box.width, 2, 'title', card.kind);
+    for (const line of titleLines) {
+      ctx.fillText(line, box.x, topY);
+      topY += Math.round(titleFont * 1.18);
+    }
+    topY += 24;
   }
 
   const count = card.items.length;
@@ -479,7 +487,8 @@ function renderTimeline(
       ctx.textAlign = 'center';
       ctx.fillStyle = item.highlight ? palette.accent : palette.muted;
       ctx.font = `${markerFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
-      ctx.fillText(item.marker, cx, trackY - 78);
+      const markerLines = wrapCanvasLines(ctx, item.marker, colW - 24, 1, `timeline[${i}].marker`, card.kind);
+      ctx.fillText(markerLines[0], cx, trackY - 78);
 
       ctx.fillStyle = palette.text;
       ctx.font = `${labelFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
@@ -522,7 +531,8 @@ function renderTimeline(
       ctx.textAlign = 'left';
       ctx.fillStyle = item.highlight ? palette.accent : palette.muted;
       ctx.font = `${markerFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
-      ctx.fillText(item.marker, tx, cy - 38);
+      const markerLines = wrapCanvasLines(ctx, item.marker, maxW, 1, `timeline[${i}].marker`, card.kind);
+      ctx.fillText(markerLines[0], tx, cy - 38);
 
       ctx.fillStyle = palette.text;
       ctx.font = `${labelFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;

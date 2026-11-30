@@ -310,6 +310,10 @@ export function validateCardLayout(
     } else if (card.kind === 'prompt-output') {
       const bodyFont = isLong ? 44 : 32;
       minFontPx = bodyFont;
+      if (card.title) {
+        const titleWrap = wrapWordsDeterministic(card.title, isLong ? 34 : 22, 2);
+        if (!titleWrap.ok) return { ok: false, reason: `title: ${titleWrap.reason}`, wordCount, minReadableSec };
+      }
       const maxChars = isLong ? 24 : 28;
       const maxLines = isLong ? 8 : 5;
       const wrapA = wrapWordsDeterministic(card.textA, maxChars, maxLines);
@@ -319,11 +323,16 @@ export function validateCardLayout(
     } else if (card.kind === 'timeline') {
       const labelFont = isLong ? 44 : 34;
       minFontPx = labelFont;
+      if (card.title) {
+        const titleWrap = wrapWordsDeterministic(card.title, isLong ? 34 : 22, 2);
+        if (!titleWrap.ok) return { ok: false, reason: `title: ${titleWrap.reason}`, wordCount, minReadableSec };
+      }
       const maxChars = isLong ? Math.max(12, Math.floor(54 / card.items.length)) : 24;
+      const maxMarkerChars = isLong ? Math.max(8, Math.floor(42 / card.items.length)) : 14;
       const maxLines = isLong ? 4 : 2;
       for (let i = 0; i < card.items.length; i += 1) {
         const item = card.items[i];
-        const mWrap = wrapWordsDeterministic(item.marker, 14, 1);
+        const mWrap = wrapWordsDeterministic(item.marker, maxMarkerChars, 1);
         if (!mWrap.ok) return { ok: false, reason: `timeline[${i}].marker: ${mWrap.reason}`, wordCount, minReadableSec };
         const lWrap = wrapWordsDeterministic(item.label, maxChars, maxLines);
         if (!lWrap.ok) return { ok: false, reason: `timeline[${i}].label: ${lWrap.reason}`, wordCount, minReadableSec };

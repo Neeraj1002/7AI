@@ -95,6 +95,9 @@ export function addScenesToChapters(
   const wanted = new Map(splits.map((s) => [s.chapterIndex, s.neededCount]));
   const nextScenes: NonNullable<ProductionPlan['longScenes']> = [];
   const nextMeanings: NonNullable<ProductionPlan['sceneMeanings']>['scenes'] = [];
+  const nextEditorialCards: NonNullable<ProductionPlan['editorialCards']> = [];
+  const nextContinuityGroups: NonNullable<ProductionPlan['continuityGroups']> = [];
+  const nextFocalBoxes: NonNullable<ProductionPlan['focalBoxes']> = [];
 
   for (let ci = 0; ci < chapters.length; ci += 1) {
     const oldIdx = plan.longScenes.map((s, i) => (s.chapterIndex === ci ? i : -1)).filter((i) => i >= 0);
@@ -104,6 +107,9 @@ export function addScenesToChapters(
       oldIdx.forEach((i) => {
         nextScenes.push(plan.longScenes![i]);
         if (plan.sceneMeanings) nextMeanings.push(plan.sceneMeanings.scenes[i]);
+        if (plan.editorialCards) nextEditorialCards.push(plan.editorialCards[i] ?? null);
+        if (plan.continuityGroups) nextContinuityGroups.push(plan.continuityGroups[i] ?? null);
+        if (plan.focalBoxes) nextFocalBoxes.push(plan.focalBoxes[i] ?? null);
       });
       continue;
     }
@@ -118,7 +124,8 @@ export function addScenesToChapters(
       } else {
         source = Math.min(oldIdx.length - 1, Math.floor((j * oldIdx.length) / target));
       }
-      const base = plan.longScenes![oldIdx[source]];
+      const srcIdx = oldIdx[source];
+      const base = plan.longScenes![srcIdx];
       const sourceMeaning = oldMeanings[source];
       const critical = isCriticalFramingScene(extractSceneFramingHint(sourceMeaning));
       const reuse = !usedSources.has(source);
@@ -129,6 +136,9 @@ export function addScenesToChapters(
           ? CRITICAL_CONTINUATION_PROMPT
           : `${base.prompt}${VARIANT_SUFFIX}`;
       nextScenes.push({ chapterIndex: ci, words: slot.anchor, prompt: nextPrompt });
+      if (plan.editorialCards) nextEditorialCards.push(reuse ? (plan.editorialCards[srcIdx] ?? null) : null);
+      if (plan.continuityGroups) nextContinuityGroups.push(plan.continuityGroups[srcIdx] ?? null);
+      if (plan.focalBoxes) nextFocalBoxes.push(reuse ? (plan.focalBoxes[srcIdx] ?? null) : null);
       if (plan.sceneMeanings) {
         if (reuse) {
           nextMeanings.push({
@@ -152,5 +162,8 @@ export function addScenesToChapters(
     longScenes: nextScenes,
     stillScenePrompts: nextScenes.map((s) => s.prompt),
     ...(plan.sceneMeanings && { sceneMeanings: { version: 1 as const, scenes: nextMeanings } }),
+    ...(plan.editorialCards && { editorialCards: nextEditorialCards }),
+    ...(plan.continuityGroups && { continuityGroups: nextContinuityGroups }),
+    ...(plan.focalBoxes && { focalBoxes: nextFocalBoxes }),
   };
 }

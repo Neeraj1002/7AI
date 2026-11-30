@@ -18,7 +18,7 @@ import { NonTransientStageError, getStageErrorContext } from '../../run-pipeline
 import type { VideoSpend } from './spend';
 import type { BrandAssets } from '../../types';
 import { isStandaloneEditorialCard, ProductionPlanSchema, type AudioLayer, type CaptionStyle, type ProductionPlan } from './plan';
-import { compositeCardOverlay, renderEditorialCard } from '../../editorial-cards';
+import { compositeCardOverlay, LayoutValidationError, renderEditorialCard, validateCardDwell } from '../../editorial-cards';
 import { DATA_DIR } from '../../config/paths';
 import { QUALITY_SPEC, END_TAIL_SECONDS } from './quality-spec';
 import { probeMediaSeconds, voiceLengthMismatch, finalLengthMismatch } from './duration-guards';
@@ -614,9 +614,13 @@ export async function generateVideo(params: {
       params.spend.stillsCostUsd = Number(stills.costUsd);
     }
 
-    // Sprint 6 Task 10: Render deterministic editorial cards ($0 image-gen cost) and composite lower-thirds.
+    // Sprint 6 Task 10: Render deterministic editorial cards ($0 image-gen cost).
+    // Standalone cards replace their scene's image directly before bindSceneAssets;
+    // place-date-lower-third overlays are rendered here and composited AFTER bindSceneAssets
+    // so neighbour-substituted fallback stills still receive their lower-third.
+    const lowerThirdOverlays = new Map<number, string>();
+    const cardsDir = path.join(outputDir, 'cards');
     if (params.plan.editorialCards?.some(Boolean)) {
-      const cardsDir = path.join(outputDir, 'cards');
       const pathByScene = new Map<number, string>();
       const curIdxs = stills.promptIndexes ?? stills.imagePaths.map((_, k) => k);
       curIdxs.forEach((sceneIdx, k) => pathByScene.set(sceneIdx, stills.imagePaths[k]));
@@ -633,18 +637,7 @@ export async function generateVideo(params: {
         if (isStandaloneEditorialCard(card)) {
           pathByScene.set(i, rendered.imagePath);
         } else {
-          const basePath = pathByScene.get(i);
-          if (basePath) {
-            const compositedPath = path.join(cardsDir, `composited-${params.attemptNumber}-scene-${i}.png`);
-            await compositeCardOverlay({
-              baseImagePath: basePath,
-              overlayImagePath: rendered.imagePath,
-              outputPath: compositedPath,
-              width: RENDER_PROFILES.short.width,
-              height: RENDER_PROFILES.short.height,
-            });
-            pathByScene.set(i, compositedPath);
-          }
+          lowerThirdOverlays.set(i, rendered.imagePath);
         }
       }
 
@@ -703,6 +696,20 @@ export async function generateVideo(params: {
       sceneIds: scenePrompts.map((_, i) => params.plan.sceneRequirements?.[i]?.sceneId ?? `short:${i}`),
     });
     const resolvedStillPaths = boundShortAssets.map((a) => a.imagePath);
+    for (const [sceneIdx, overlayPath] of lowerThirdOverlays.entries()) {
+      const basePath = resolvedStillPaths[sceneIdx];
+      if (!basePath) continue;
+      const compositedPath = path.join(cardsDir, `composited-${params.attemptNumber}-scene-${sceneIdx}.png`);
+      await compositeCardOverlay({
+        baseImagePath: basePath,
+        overlayImagePath: overlayPath,
+        outputPath: compositedPath,
+        width: RENDER_PROFILES.short.width,
+        height: RENDER_PROFILES.short.height,
+      });
+      resolvedStillPaths[sceneIdx] = compositedPath;
+      boundShortAssets[sceneIdx] = { ...boundShortAssets[sceneIdx], imagePath: compositedPath };
+    }
     shortAssets = boundShortAssets;
 
     // Sprint 4 Task 8 (R6) — with the faster default pacing there can be more
@@ -714,6 +721,17 @@ export async function generateVideo(params: {
       stillCount: resolvedStillPaths.length,
       totalDurationMs: asr.audioDurationSeconds * 1000,
     });
+    if (params.plan.editorialCards?.some(Boolean)) {
+      for (let i = 0; i < resolvedStillPaths.length; i += 1) {
+        const card = params.plan.editorialCards[i];
+        if (!card) continue;
+        const windowSec = Math.max(0.1, (windows[i].endMs - windows[i].startMs) / 1000);
+        const dwell = validateCardDwell(card, windowSec);
+        if (!dwell.ok) {
+          throw new LayoutValidationError(card.kind, dwell.reason!, { sceneIndex: i, windowSec });
+        }
+      }
+    }
     shortWindows = windows;
     const stillsVideoPath = path.join(outputDir, `${params.attemptNumber}-stills.mp4`);
     // Sprint 4 Task 8 (R6) — the still count fed into buildKenBurnsVideo now

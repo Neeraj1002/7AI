@@ -402,9 +402,28 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
 
       const settledRepairCosts = new Map<number, { costUsd: number; model: string }>();
       let retry: Awaited<ReturnType<typeof generateStills>>;
+      const anchorPathByGroup = new Map<string, { sceneIndex: number; imagePath: string }>();
+      if (activePlan.continuityGroups) {
+        const curIndexes = stills.promptIndexes ?? stills.imagePaths.map((_, k) => k);
+        curIndexes.forEach((sIdx, k) => {
+          const g = activePlan.continuityGroups?.[sIdx];
+          if (g && !anchorPathByGroup.has(g)) {
+            anchorPathByGroup.set(g, { sceneIndex: sIdx, imagePath: stills.imagePaths[k] });
+          }
+        });
+      }
       try {
         retry = await generateStills({
           scenePrompts: failing.map((r) => strongerPrompt(styled[r.sceneIndex], r.issues, activePlan.sceneRequirements?.[r.sceneIndex])),
+          sceneRefs: activePlan.continuityGroups
+            ? failing.map((r) => {
+                const g = activePlan.continuityGroups?.[r.sceneIndex];
+                if (!g) return undefined;
+                const anchor = anchorPathByGroup.get(g);
+                if (!anchor || anchor.sceneIndex === r.sceneIndex) return { continuityGroup: g, isAnchor: true };
+                return { continuityGroup: g, referenceImagePath: anchor.imagePath };
+              })
+            : undefined,
           size: STILL_SIZE_LANDSCAPE,
           cacheDir,
           idempotencyKeys: repairOpKeys,
@@ -558,6 +577,9 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
       stills.imagePaths[k] = composed.outputPath;
     }
   }
+
+  // Snapshot billed AI still count before step 4d merges $0 standalone editorial cards.
+  const aiVisualsStillCount = stills.imagePaths.length;
 
   // 4d. Render deterministic editorial cards ($0 image-gen cost) and composite lower-thirds.
   if (activePlan.editorialCards?.some(Boolean)) {
@@ -720,7 +742,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
         ...(stillCheckSummary && { stillCheck: stillCheckSummary }),
         aiVisualsProvider: stills.provider,
         aiVisualsModel: stills.model,
-        aiVisualsStillCount: stills.imagePaths.length,
+        aiVisualsStillCount,
         ...((stills.skippedPromptCount ?? 0) > 0 && { aiVisualsSkippedStills: stills.skippedPromptCount }),
         aiVisualsCostUsd: stillsPaidUsd.toFixed(6),
         audioLayer: plan.audioLayer,
