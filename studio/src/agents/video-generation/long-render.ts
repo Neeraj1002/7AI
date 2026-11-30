@@ -150,6 +150,7 @@ export type ChapterSegmentPlan = {
     frames: number;
     move?: FramingMove;
     framingHint?: SceneFramingHint;
+    focalBox?: import('./framing').FocalBox;
   }>;
 };
 
@@ -164,6 +165,7 @@ export function chapterSegmentSignature(chapter: ChapterSegmentPlan, profile: Re
           s.imageSha256,
           s.frames,
           s.move ?? selectFramingMove(s.sceneIndex, s.framingHint),
+          s.focalBox ?? s.framingHint?.focalBox ?? null,
         ]),
       ) + JSON.stringify(profile),
     )
@@ -201,7 +203,12 @@ export async function renderChapterSegments(params: {
       prevMove = move;
       await ffmpeg([
         '-loop', '1', '-i', scene.imagePath,
-        '-vf', kenBurnsFilter({ move, frames: scene.frames, profile: params.profile }),
+        '-vf', kenBurnsFilter({
+          move,
+          frames: scene.frames,
+          profile: params.profile,
+          focalBox: scene.focalBox ?? scene.framingHint?.focalBox,
+        }),
         '-frames:v', String(scene.frames),
         '-an',
         ...videoEncodeArgs(params.profile),

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
 import { chapterSceneSlots } from './plan-long';
-import { ProductionPlanSchema, type ProductionPlan } from './plan';
+import { ProductionPlanSchema, validateEditorialPlanCards, type ProductionPlan } from './plan';
 import { isCriticalSceneRequirement, requirementFingerprint, type SceneRequirement } from './text-policy';
 import type { TimedScene } from './long-render';
 
@@ -28,6 +28,7 @@ export const sha256 = (value: string | Buffer) => createHash('sha256').update(va
 export function validateScenePlan(plan: ProductionPlan, chapters: Array<{ text: string }>): void {
   const parsed = ProductionPlanSchema.safeParse(plan);
   if (!parsed.success) throw new NonTransientStageError(`Invalid production plan: ${parsed.error.issues[0]?.message}`);
+  validateEditorialPlanCards(plan, 'long');
   const scenes = plan.longScenes ?? [];
   if (!scenes.length) throw new NonTransientStageError('Long-form production plan has no scenes');
   let previous = -1;

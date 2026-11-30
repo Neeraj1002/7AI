@@ -3,12 +3,20 @@ import { QUALITY_SPEC } from './quality-spec';
 
 export type FramingMove = 'hold' | 'push-in' | 'pull-out' | 'pan-right' | 'pan-left';
 
+export type FocalBox = {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+};
+
 export type SceneFramingHint = {
   role?: string;
   purpose?: string;
   textMode?: 'none' | 'generated' | 'overlay';
   hasExactText?: boolean;
   critical?: boolean;
+  focalBox?: FocalBox;
 };
 
 const CRITICAL_ROLES = new Set(['clue', 'reveal', 'overlay', 'evidence', 'diagram']);
@@ -37,6 +45,24 @@ export function selectFramingMove(
   return move;
 }
 
+export function normalizeFocalBox(raw: unknown): FocalBox | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const nums = [obj.x0, obj.y0, obj.x1, obj.y1];
+  if (!nums.every((n) => typeof n === 'number' && Number.isFinite(n))) return undefined;
+  const clamp01 = (n: number) => Math.max(0, Math.min(1, n));
+  const x0 = clamp01(nums[0] as number);
+  const y0 = clamp01(nums[1] as number);
+  const x1 = clamp01(nums[2] as number);
+  const y1 = clamp01(nums[3] as number);
+  return {
+    x0: Math.min(x0, x1),
+    y0: Math.min(y0, y1),
+    x1: Math.max(x0, x1),
+    y1: Math.max(y0, y1),
+  };
+}
+
 export function extractSceneFramingHint(raw: unknown): SceneFramingHint | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const obj = raw as Record<string, unknown>;
@@ -51,16 +77,18 @@ export function extractSceneFramingHint(raw: unknown): SceneFramingHint | undefi
       ? obj.hasExactText
       : typeof obj.exactText === 'string' && obj.exactText.trim().length > 0;
   const critical = typeof obj.critical === 'boolean' ? obj.critical : undefined;
-  if (!role && !purpose && !textMode && !hasExactText && !critical) return undefined;
-  return { role, purpose, textMode, hasExactText, critical };
+  const focalBox = normalizeFocalBox(obj.focalBox);
+  if (!role && !purpose && !textMode && !hasExactText && !critical && !focalBox) return undefined;
+  return { role, purpose, textMode, hasExactText, critical, ...(focalBox && { focalBox }) };
 }
 
 export function kenBurnsFilter(params: {
   move: FramingMove;
   frames: number;
   profile: RenderProfile;
+  focalBox?: FocalBox;
 }): string {
-  const { move, frames, profile } = params;
+  const { move, frames, profile, focalBox } = params;
   const w = profile.width;
   const h = profile.height;
   if (move === 'hold') {
@@ -69,19 +97,26 @@ export function kenBurnsFilter(params: {
   }
   // 2x the output: real headroom for the zoom without softening.
   const pre = `scale=${w * 2}:${h * 2}:force_original_aspect_ratio=increase,crop=${w * 2}:${h * 2}`;
-  const centreX = `x='iw/2-(iw/zoom/2)'`;
-  const centreY = `y='ih/2-(ih/zoom/2)'`;
+  const norm = focalBox ? normalizeFocalBox(focalBox) : undefined;
+  const cx = norm ? ((norm.x0 + norm.x1) / 2).toFixed(4) : null;
+  const cy = norm ? ((norm.y0 + norm.y1) / 2).toFixed(4) : null;
+  const targetX = cx
+    ? `x='max(0,min(iw-iw/zoom,iw*${cx}-(iw/zoom/2)))'`
+    : `x='iw/2-(iw/zoom/2)'`;
+  const targetY = cy
+    ? `y='max(0,min(ih-ih/zoom,ih*${cy}-(ih/zoom/2)))'`
+    : `y='ih/2-(ih/zoom/2)'`;
   const common = `d=${frames}:s=${w}x${h}:fps=${profile.fps}`;
   const ease = `(0.5-0.5*cos(PI*on/${frames}))`;
   let zoompan: string;
   if (move === 'push-in') {
-    zoompan = `zoompan=z='1+0.15*${ease}':${centreX}:${centreY}:${common}`;
+    zoompan = `zoompan=z='1+0.15*${ease}':${targetX}:${targetY}:${common}`;
   } else if (move === 'pull-out') {
-    zoompan = `zoompan=z='1.15-0.15*${ease}':${centreX}:${centreY}:${common}`;
+    zoompan = `zoompan=z='1.15-0.15*${ease}':${targetX}:${targetY}:${common}`;
   } else if (move === 'pan-right') {
-    zoompan = `zoompan=z='1.12':x='(iw-iw/zoom)*${ease}':${centreY}:${common}`;
+    zoompan = `zoompan=z='1.12':x='(iw-iw/zoom)*${ease}':${targetY}:${common}`;
   } else {
-    zoompan = `zoompan=z='1.12':x='(iw-iw/zoom)*(1-${ease})':${centreY}:${common}`;
+    zoompan = `zoompan=z='1.12':x='(iw-iw/zoom)*(1-${ease})':${targetY}:${common}`;
   }
   return `${pre},${zoompan},format=${QUALITY_SPEC.video.pixFmt}`;
 }

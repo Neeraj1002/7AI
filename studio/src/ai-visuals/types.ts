@@ -32,6 +32,10 @@ export type GenerateStillsParams = {
   // and pre-dispatch hook invoked only on cache miss right before the provider call.
   idempotencyKeys?: string[];
   onBeforeStillDispatch?: (info: { index: number; prompt: string; idempotencyKey?: string }) => Promise<void> | void;
+  // Sprint 6 Task 10 (G8): optional per-scene continuity grouping or explicit reference image path.
+  // The first scene in a continuityGroup acts as the anchor (images.generate); subsequent scenes
+  // in the same group condition on that anchor via images.edit.
+  sceneRefs?: Array<{ continuityGroup?: string; isAnchor?: boolean; referenceImagePath?: string } | undefined>;
   // Sprint 4 Task 12 (R4): called with 0 of N before the first still and again after every still that
   // is finished (generated, taken from the cache, or skipped by the provider's safety system), so the
   // count reaches N. It must not throw; the caller decides how often to store it.

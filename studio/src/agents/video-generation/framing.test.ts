@@ -109,4 +109,51 @@ describe('framing planner (Sprint 6 Task 9, R3)', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it('builds clamped zoompan expressions for extreme corner focalBox values without out-of-bounds crop', async () => {
+    const topLeft = kenBurnsFilter({
+      move: 'push-in',
+      frames: 60,
+      profile: RENDER_PROFILES.long,
+      focalBox: { x0: 0.02, y0: 0.02, x1: 0.08, y1: 0.08 },
+    });
+    expect(topLeft).toContain("x='max(0,min(iw-iw/zoom,iw*0.0500-(iw/zoom/2)))'");
+    expect(topLeft).toContain("y='max(0,min(ih-ih/zoom,ih*0.0500-(ih/zoom/2)))'");
+
+    const bottomRight = kenBurnsFilter({
+      move: 'pull-out',
+      frames: 60,
+      profile: RENDER_PROFILES.short,
+      focalBox: { x0: 0.92, y0: 0.92, x1: 0.98, y1: 0.98 },
+    });
+    expect(bottomRight).toContain("x='max(0,min(iw-iw/zoom,iw*0.9500-(iw/zoom/2)))'");
+    expect(bottomRight).toContain("y='max(0,min(ih-ih/zoom,ih*0.9500-(ih/zoom/2)))'");
+
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'focalbox-ffmpeg-'));
+    try {
+      const srcPng = path.join(dir, 'corner.png');
+      const outMp4 = path.join(dir, 'corner.mp4');
+      await execFileAsync(env.FFMPEG_PATH, [
+        '-y', '-f', 'lavfi',
+        '-i', 'color=c=navy:s=1920x1080,drawbox=x=1750:y=950:w=140:h=100:color=yellow:t=fill',
+        '-frames:v', '1', srcPng,
+      ]);
+      await execFileAsync(env.FFMPEG_PATH, [
+        '-y', '-loop', '1', '-i', srcPng,
+        '-vf', kenBurnsFilter({
+          move: 'push-in',
+          frames: 30,
+          profile: RENDER_PROFILES.long,
+          focalBox: { x0: 0.92, y0: 0.92, x1: 0.98, y1: 0.98 },
+        }),
+        '-frames:v', '30', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', outMp4,
+      ]);
+      const { stdout: nb } = await execFileAsync(env.FFPROBE_PATH, [
+        '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=nb_frames', '-of', 'default=noprint_wrappers=1:nokey=1', outMp4,
+      ]);
+      expect(parseInt(nb.trim(), 10)).toBe(30);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

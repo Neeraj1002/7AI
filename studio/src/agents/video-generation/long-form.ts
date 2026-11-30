@@ -29,6 +29,8 @@ import {
   type ChapterSegmentPlan,
 } from './long-render';
 import type { ProductionPlan } from './plan';
+import { isStandaloneEditorialCard } from './plan';
+import { compositeCardOverlay, renderEditorialCard } from '../../editorial-cards';
 import { bindSceneAssets, createSceneMapping, UnresolvedCriticalSceneError, validateScenePlan } from './scene-mapping';
 import type { VideoSpend } from './spend';
 import { addScenesToChapters, rebalanceShotLengths } from './shot-balance';
@@ -212,20 +214,26 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
   const finalScenes = activePlan.longScenes!;
 
   // 4. Stills: landscape, cached on disk by prompt hash, each booked as it is generated.
+  //    Standalone editorial cards (P17/G7) cost $0 and bypass AI still generation.
+  const aiSceneIndexes = finalScenes
+    .map((_, i) => i)
+    .filter((i) => !isStandaloneEditorialCard(activePlan.editorialCards?.[i]));
   const stillModel = resolveAiVisualsPurpose('still-generation').model;
   const stillPriceUsd = resolveImagePricing(stillModel).perImageUsd;
-  await guard(stillPriceUsd);
+  if (aiSceneIndexes.length > 0) {
+    await guard(stillPriceUsd);
+  }
   await params.weeklyGate?.();
   const styled = buildStyledScenePrompts(
     finalScenes.map((s) => s.prompt),
     params.sceneStyle ?? {},
     activePlan.sceneRequirements,
   );
-  const stillHooks = params.spendReservation
+  const stillHooks = params.spendReservation && aiSceneIndexes.length > 0
     ? createStillDispatchHooks({
         ctx: params.spendReservation,
         operationKind: 'still_generation',
-        sceneKeys: timeline.map((t) => t.sceneId),
+        sceneKeys: aiSceneIndexes.map((i) => timeline[i].sceneId),
         model: stillModel,
       })
     : undefined;
@@ -241,22 +249,43 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
     // The next picture is about to be paid for: stop here if it would pass the limit.
     await guard(stillPriceUsd);
   };
-  try {
-    stills = await generateStills({
-      scenePrompts: styled,
-      size: STILL_SIZE_LANDSCAPE,
-      cacheDir: stillsCacheDir(params.pipelineRunId),
-      idempotencyKeys: stillHooks?.idempotencyKeys,
-      onBeforeStillDispatch: stillHooks?.onBeforeStillDispatch,
-      onProgress: params.onStillsProgress,
-      onStillGenerated,
-    });
-  } catch (error) {
-    await stillHooks?.markPendingUncertain(error);
-    // A stop between two stills keeps every finished one in the cache; nothing to unwind here.
-    const ctx = getStageErrorContext(error);
-    if (spend && ctx && typeof ctx.model === 'string') spend.stillsModel = ctx.model;
-    throw error;
+  if (aiSceneIndexes.length === 0) {
+    stills = {
+      imagePaths: [],
+      promptIndexes: [],
+      cachedCount: 0,
+      provider: 'openai',
+      model: stillModel,
+      costUsd: '0.000000',
+    };
+  } else {
+    try {
+      const generated = await generateStills({
+        scenePrompts: aiSceneIndexes.map((i) => styled[i]),
+        sceneRefs: activePlan.continuityGroups
+          ? aiSceneIndexes.map((i) =>
+              activePlan.continuityGroups?.[i] ? { continuityGroup: activePlan.continuityGroups[i]! } : undefined,
+            )
+          : undefined,
+        size: STILL_SIZE_LANDSCAPE,
+        cacheDir: stillsCacheDir(params.pipelineRunId),
+        idempotencyKeys: stillHooks?.idempotencyKeys,
+        onBeforeStillDispatch: stillHooks?.onBeforeStillDispatch,
+        onProgress: params.onStillsProgress,
+        onStillGenerated,
+      });
+      const localIndexes = generated.promptIndexes ?? generated.imagePaths.map((_, k) => k);
+      stills = {
+        ...generated,
+        promptIndexes: localIndexes.map((k) => aiSceneIndexes[k]),
+      };
+    } catch (error) {
+      await stillHooks?.markPendingUncertain(error);
+      // A stop between two stills keeps every finished one in the cache; nothing to unwind here.
+      const ctx = getStageErrorContext(error);
+      if (spend && ctx && typeof ctx.model === 'string') spend.stillsModel = ctx.model;
+      throw error;
+    }
   }
 
   // 4b. Every picture is looked at before the render (R6). Pictures with a logo, readable text, an invented
@@ -373,9 +402,28 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
 
       const settledRepairCosts = new Map<number, { costUsd: number; model: string }>();
       let retry: Awaited<ReturnType<typeof generateStills>>;
+      const anchorPathByGroup = new Map<string, { sceneIndex: number; imagePath: string }>();
+      if (activePlan.continuityGroups) {
+        const curIndexes = stills.promptIndexes ?? stills.imagePaths.map((_, k) => k);
+        curIndexes.forEach((sIdx, k) => {
+          const g = activePlan.continuityGroups?.[sIdx];
+          if (g && !anchorPathByGroup.has(g)) {
+            anchorPathByGroup.set(g, { sceneIndex: sIdx, imagePath: stills.imagePaths[k] });
+          }
+        });
+      }
       try {
         retry = await generateStills({
           scenePrompts: failing.map((r) => strongerPrompt(styled[r.sceneIndex], r.issues, activePlan.sceneRequirements?.[r.sceneIndex])),
+          sceneRefs: activePlan.continuityGroups
+            ? failing.map((r) => {
+                const g = activePlan.continuityGroups?.[r.sceneIndex];
+                if (!g) return undefined;
+                const anchor = anchorPathByGroup.get(g);
+                if (!anchor || anchor.sceneIndex === r.sceneIndex) return { continuityGroup: g, isAnchor: true };
+                return { continuityGroup: g, referenceImagePath: anchor.imagePath };
+              })
+            : undefined,
           size: STILL_SIZE_LANDSCAPE,
           cacheDir,
           idempotencyKeys: repairOpKeys,
@@ -530,6 +578,52 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
     }
   }
 
+  // Snapshot billed AI still count before step 4d merges $0 standalone editorial cards.
+  const aiVisualsStillCount = stills.imagePaths.length;
+
+  // 4d. Render deterministic editorial cards ($0 image-gen cost) and composite lower-thirds.
+  if (activePlan.editorialCards?.some(Boolean)) {
+    const cardsDir = path.join(workDir, 'cards');
+    const pathByScene = new Map<number, string>();
+    const currentIdxs = stills.promptIndexes ?? stills.imagePaths.map((_, k) => k);
+    currentIdxs.forEach((sceneIdx, k) => pathByScene.set(sceneIdx, stills.imagePaths[k]));
+
+    for (let i = 0; i < finalScenes.length; i += 1) {
+      const card = activePlan.editorialCards[i];
+      if (!card) continue;
+      const dwellSec = timeline[i].endSec - timeline[i].startSec;
+      const rendered = await renderEditorialCard({
+        card,
+        format: 'long',
+        outputDir: cardsDir,
+        durationSeconds: dwellSec,
+      });
+      if (isStandaloneEditorialCard(card)) {
+        pathByScene.set(i, rendered.imagePath);
+      } else {
+        const basePath = pathByScene.get(i);
+        if (basePath) {
+          const compositedPath = path.join(cardsDir, `composited-${params.attemptNumber}-scene-${i}.png`);
+          await compositeCardOverlay({
+            baseImagePath: basePath,
+            overlayImagePath: rendered.imagePath,
+            outputPath: compositedPath,
+            width: profile.width,
+            height: profile.height,
+          });
+          pathByScene.set(i, compositedPath);
+        }
+      }
+    }
+
+    const orderedEntries = Array.from(pathByScene.entries()).sort((a, b) => a[0] - b[0]);
+    stills = {
+      ...stills,
+      promptIndexes: orderedEntries.map(([idx]) => idx),
+      imagePaths: orderedEntries.map(([, p]) => p),
+    };
+  }
+
   // Bind actual image bytes to each slot, recording any moderation substitution (prohibited for critical scenes).
   const assets = await bindSceneAssets({
     sceneCount: finalScenes.length,
@@ -574,7 +668,10 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
     scenes: timeline
       .filter((t) => t.chapterIndex === ci)
       .map((t) => {
-        const framingHint = extractSceneFramingHint(activePlan.sceneMeanings?.scenes[t.sceneIndex]);
+        const baseHint = extractSceneFramingHint(activePlan.sceneMeanings?.scenes[t.sceneIndex]);
+        const hasCard = Boolean(activePlan.editorialCards?.[t.sceneIndex]);
+        const framingHint = hasCard ? { ...(baseHint ?? {}), critical: true } : baseHint;
+        const focalBox = activePlan.focalBoxes?.[t.sceneIndex] ?? undefined;
         const move = selectFramingMove(t.sceneIndex, framingHint, prevMove);
         prevMove = move;
         return {
@@ -584,6 +681,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
           frames: frames[t.sceneIndex],
           move,
           framingHint,
+          ...(focalBox && { focalBox }),
         };
       }),
   }));
@@ -644,7 +742,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
         ...(stillCheckSummary && { stillCheck: stillCheckSummary }),
         aiVisualsProvider: stills.provider,
         aiVisualsModel: stills.model,
-        aiVisualsStillCount: stills.imagePaths.length,
+        aiVisualsStillCount,
         ...((stills.skippedPromptCount ?? 0) > 0 && { aiVisualsSkippedStills: stills.skippedPromptCount }),
         aiVisualsCostUsd: stillsPaidUsd.toFixed(6),
         audioLayer: plan.audioLayer,

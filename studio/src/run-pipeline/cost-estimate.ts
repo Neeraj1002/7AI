@@ -54,12 +54,15 @@ export function estimateRunCost(params: {
   videoKind: VideoKind;
   targetSeconds: number;
   secondsPerStill?: number | null;
+  editorialCardCount?: number;
 }): CostEstimate {
   const long = params.videoKind === 'long';
   const words = Math.round((params.targetSeconds / 60) * (long ? LONG_WORDS_PER_MINUTE : SHORT_WORDS_PER_MINUTE));
-  const stillCount = long
+  const rawStillCount = long
     ? longStillCount(params.targetSeconds, params.secondsPerStill)
     : Math.min(20, Math.max(6, Math.ceil(params.targetSeconds / (params.secondsPerStill ?? SHORT_SECONDS_PER_STILL))));
+  // Standalone editorial cards render deterministically at $0 image-gen API cost.
+  const stillCount = Math.max(0, rawStillCount - Math.max(0, params.editorialCardCount ?? 0));
 
   const imageModel = resolveAiVisualsPurpose('still-generation').model;
   const stillsUsd = stillCount * resolveImagePricing(imageModel).perImageUsd;
