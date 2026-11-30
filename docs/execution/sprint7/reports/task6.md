@@ -2,7 +2,8 @@
 
 **Date**: 2026-11-30
 **Status**: Complete
-**Branch / worktree / PR**: `SPRINT7_PR1_CORE` / `D:\Study Material\7AI-SPRINT7_PR1_CORE` / PR pending
+**Branch / worktree / PR**: `SPRINT7_PR1_CORE` / `D:\Study Material\7AI-SPRINT7_PR1_CORE` / PR #174 (`https://github.com/Neeraj1002/7AI/pull/174`)
+**CI Status**: Green (`Typecheck, lint, build and studio tests` 6m7s + `App typecheck, lint and tests` 2m3s — Run `https://github.com/Neeraj1002/7AI/actions/runs/46379974905`)
 **Task doc**: `docs/execution/sprint7/tasks/task6.md` (r1, committed at `70cc9c8`)
 **Tests**: All Passing (`pipeline-e2e.smoke.test.ts`, `runs.cancel.test.ts`, full `studio` + `app` suites)
 
