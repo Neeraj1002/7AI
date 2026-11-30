@@ -88,6 +88,16 @@ export default function NewBriefScreen() {
   const [sources, setSources] = useState<string[]>([]);
   const [dismissedLinks, setDismissedLinks] = useState<string[]>([]);
   const briefReadiness = evaluateBriefReadiness({ briefText, sources });
+  const settledBrief = useDebouncedValue(briefText.trim(), 400);
+  const readinessQuery = useQuery({
+    ...trpc.runs.checkBriefReadiness.queryOptions(
+      selectedChannelId && settledBrief.length > 0
+        ? { channelId: selectedChannelId, briefText: settledBrief, sources }
+        : skipToken,
+    ),
+    retry: false,
+  });
+  const readinessWarnings = readinessQuery.data?.warnings ?? briefReadiness.warnings;
   const detectedBriefLinks = extractLinksFromBriefText(briefText).filter(
     (link) => !sources.includes(link) && !dismissedLinks.includes(link),
   );
@@ -357,7 +367,7 @@ export default function NewBriefScreen() {
         scrollEnabled
       />
       <Text style={styles.tip}>Tip: the more specific the angle, the better the script.</Text>
-      {briefReadiness.warnings.map((w, idx) => (
+      {readinessWarnings.map((w, idx) => (
         <View key={idx} style={styles.warnStrip}>
           <Feather name="alert-triangle" size={16} color={color.warnText} />
           <Text style={styles.warnStripText}>{w}</Text>
