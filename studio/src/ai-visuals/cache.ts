@@ -14,10 +14,23 @@ export function stillsCacheDir(runId: string): string {
   return path.join(CACHE_ROOT, runId);
 }
 
-export function stillCacheKey(params: { model: string; size: string; quality: string; prompt: string }): string {
+export async function fileSha256(filePath: string): Promise<string> {
+  const bytes = await fs.readFile(filePath);
+  return crypto.createHash('sha256').update(bytes).digest('hex');
+}
+
+export function stillCacheKey(params: {
+  model: string;
+  size: string;
+  quality: string;
+  prompt: string;
+  referenceImageSha256?: string;
+}): string {
+  const parts = [params.model, params.size, params.quality, params.prompt];
+  if (params.referenceImageSha256) parts.push(params.referenceImageSha256);
   return crypto
     .createHash('sha256')
-    .update([params.model, params.size, params.quality, params.prompt].join('\u0000'))
+    .update(parts.join('\u0000'))
     .digest('hex');
 }
 

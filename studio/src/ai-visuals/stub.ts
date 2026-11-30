@@ -63,8 +63,11 @@ export async function stubGenerateStills(params: GenerateStillsParams): Promise<
   const imagePaths: string[] = [];
   const size = params.size ?? STILL_SIZE_PORTRAIT;
 
+  const anchorByGroup = new Map<string, string>();
   params.onProgress?.({ done: 0, total: params.scenePrompts.length });
   for (let i = 0; i < params.scenePrompts.length; i += 1) {
+    const ref = params.sceneRefs?.[i];
+    const anchorPath = ref?.referenceImagePath ?? (ref?.continuityGroup && !ref.isAnchor ? anchorByGroup.get(ref.continuityGroup) : undefined);
     const imageFilename = `${randomUUID()}.png`;
     // A solid, per-still-distinct color background with the real scene
     // prompt drawn as text — genuinely topic-identifiable (if crude),
@@ -75,7 +78,8 @@ export async function stubGenerateStills(params: GenerateStillsParams): Promise<
     // review (E3) actually exercise its ai-stills-aware carve-out against
     // content that looks like a legitimate (if crude) attempt at the
     // scene, not against meaningless placeholder noise.
-    const safeText = params.scenePrompts[i].replace(/['";:()%]/g, ' ');
+    const refNote = anchorPath ? ` [ref:${ref?.continuityGroup ?? 'img'}]` : ref?.continuityGroup ? ` [anchor:${ref.continuityGroup}]` : '';
+    const safeText = `${params.scenePrompts[i]}${refNote}`.replace(/['";:()%]/g, ' ');
     // A simple pictogram (two rectangles — a tower body + a lit cap) above
     // the text, not just a bare text card — enough for a real reviewer to
     // treat this as an attempted illustration rather than a text-only
@@ -100,7 +104,11 @@ export async function stubGenerateStills(params: GenerateStillsParams): Promise<
       ],
       { cwd: AI_VISUALS_TMP_DIR },
     );
-    imagePaths.push(path.join(AI_VISUALS_TMP_DIR, imageFilename));
+    const outPath = path.join(AI_VISUALS_TMP_DIR, imageFilename);
+    if (ref?.continuityGroup && (!anchorByGroup.has(ref.continuityGroup) || ref.isAnchor)) {
+      anchorByGroup.set(ref.continuityGroup, outPath);
+    }
+    imagePaths.push(outPath);
     params.onProgress?.({ done: i + 1, total: params.scenePrompts.length });
   }
 

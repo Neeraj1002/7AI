@@ -17,7 +17,8 @@ import { env } from '../../config/env';
 import { NonTransientStageError, getStageErrorContext } from '../../run-pipeline/retry-with-backoff';
 import type { VideoSpend } from './spend';
 import type { BrandAssets } from '../../types';
-import { ProductionPlanSchema, type AudioLayer, type CaptionStyle, type ProductionPlan } from './plan';
+import { isStandaloneEditorialCard, ProductionPlanSchema, type AudioLayer, type CaptionStyle, type ProductionPlan } from './plan';
+import { compositeCardOverlay, renderEditorialCard } from '../../editorial-cards';
 import { DATA_DIR } from '../../config/paths';
 import { QUALITY_SPEC, END_TAIL_SECONDS } from './quality-spec';
 import { probeMediaSeconds, voiceLengthMismatch, finalLengthMismatch } from './duration-guards';
@@ -346,7 +347,13 @@ function escapeConcatListPath(p: string): string {
 // directly (not the zoompan input), so there is exactly one multiplication,
 // not two.
 export async function buildKenBurnsVideo(params: {
-  stills: Array<{ imagePath: string; durationSeconds: number; framingHint?: SceneFramingHint; move?: FramingMove }>;
+  stills: Array<{
+    imagePath: string;
+    durationSeconds: number;
+    framingHint?: SceneFramingHint;
+    move?: FramingMove;
+    focalBox?: import('./framing').FocalBox;
+  }>;
   outputPath: string;
 }): Promise<void> {
   const segmentPaths: string[] = [];
@@ -368,7 +375,12 @@ export async function buildKenBurnsVideo(params: {
         '-i',
         still.imagePath,
         '-vf',
-        kenBurnsFilter({ move, frames, profile }),
+        kenBurnsFilter({
+          move,
+          frames,
+          profile,
+          focalBox: still.focalBox ?? still.framingHint?.focalBox,
+        }),
         '-frames:v',
         String(frames),
         '-c:v',
@@ -540,41 +552,108 @@ export async function generateVideo(params: {
       // here too rather than trusting every caller re-validates.
       throw new NonTransientStageError("ProductionPlan.visualSource is 'ai-stills' but stillScenePrompts is empty");
     }
-    const stillHooks = params.spendReservation
+    const aiSceneIndexes = scenePrompts
+      .map((_, i) => i)
+      .filter((i) => !isStandaloneEditorialCard(params.plan.editorialCards?.[i]));
+    const stillHooks = params.spendReservation && aiSceneIndexes.length > 0
       ? createStillDispatchHooks({
           ctx: params.spendReservation,
           operationKind: 'still_generation',
-          sceneKeys: scenePrompts.map((_, i) => params.plan.sceneRequirements?.[i]?.sceneId ?? `short:${i}`),
+          sceneKeys: aiSceneIndexes.map((i) => params.plan.sceneRequirements?.[i]?.sceneId ?? `short:${i}`),
         })
       : undefined;
     const styledShortPrompts = buildStyledScenePrompts(scenePrompts, params.sceneStyle ?? {}, params.plan.sceneRequirements);
     shortStyledPrompts = styledShortPrompts;
     let stills: Awaited<ReturnType<typeof generateStills>>;
-    try {
-      // Sprint 4 Task 3 (R9/R11): style, negative and safety text ride on each scene prompt.
-      // Sprint 6 Task 7: pass resolved scene requirements so textMode ('none' | 'generated' | 'overlay') is respected.
-      stills = await generateStills({
-        scenePrompts: styledShortPrompts,
-        idempotencyKeys: stillHooks?.idempotencyKeys,
-        onBeforeStillDispatch: stillHooks?.onBeforeStillDispatch,
-        onStillGenerated: stillHooks ? (info) => stillHooks.settleStill(info) : undefined,
-        onProgress: params.onStillsProgress,
-      });
-    } catch (error) {
-      await stillHooks?.markPendingUncertain(error);
-      // Stills generated before the failure were billed (ai-visuals/client.ts reports them).
-      const ctx = getStageErrorContext(error);
-      if (params.spend && ctx) {
-        if (typeof ctx.model === 'string') params.spend.stillsModel = ctx.model;
-        params.spend.stillsCount += Number(ctx.partialStillCount ?? 0);
-        params.spend.stillsCostUsd += Number(ctx.partialCostUsd ?? 0);
+    if (aiSceneIndexes.length === 0) {
+      stills = {
+        imagePaths: [],
+        promptIndexes: [],
+        cachedCount: 0,
+        provider: 'openai',
+        model: 'editorial-cards-only',
+        costUsd: '0.000000',
+      };
+    } else {
+      try {
+        // Sprint 4 Task 3 (R9/R11): style, negative and safety text ride on each scene prompt.
+        // Sprint 6 Task 7: pass resolved scene requirements so textMode ('none' | 'generated' | 'overlay') is respected.
+        const generated = await generateStills({
+          scenePrompts: aiSceneIndexes.map((i) => styledShortPrompts[i]),
+          sceneRefs: params.plan.continuityGroups
+            ? aiSceneIndexes.map((i) =>
+                params.plan.continuityGroups?.[i] ? { continuityGroup: params.plan.continuityGroups[i]! } : undefined,
+              )
+            : undefined,
+          idempotencyKeys: stillHooks?.idempotencyKeys,
+          onBeforeStillDispatch: stillHooks?.onBeforeStillDispatch,
+          onStillGenerated: stillHooks ? (info) => stillHooks.settleStill(info) : undefined,
+          onProgress: params.onStillsProgress,
+        });
+        const localIdxs = generated.promptIndexes ?? generated.imagePaths.map((_, k) => k);
+        stills = {
+          ...generated,
+          promptIndexes: localIdxs.map((k) => aiSceneIndexes[k]),
+        };
+      } catch (error) {
+        await stillHooks?.markPendingUncertain(error);
+        // Stills generated before the failure were billed (ai-visuals/client.ts reports them).
+        const ctx = getStageErrorContext(error);
+        if (params.spend && ctx) {
+          if (typeof ctx.model === 'string') params.spend.stillsModel = ctx.model;
+          params.spend.stillsCount += Number(ctx.partialStillCount ?? 0);
+          params.spend.stillsCostUsd += Number(ctx.partialCostUsd ?? 0);
+        }
+        throw error;
       }
-      throw error;
     }
+    const aiVisualsStillCount = stills.imagePaths.length;
     if (params.spend) {
       params.spend.stillsModel = stills.model;
-      params.spend.stillsCount = stills.imagePaths.length;
+      params.spend.stillsCount = aiVisualsStillCount;
       params.spend.stillsCostUsd = Number(stills.costUsd);
+    }
+
+    // Sprint 6 Task 10: Render deterministic editorial cards ($0 image-gen cost) and composite lower-thirds.
+    if (params.plan.editorialCards?.some(Boolean)) {
+      const cardsDir = path.join(outputDir, 'cards');
+      const pathByScene = new Map<number, string>();
+      const curIdxs = stills.promptIndexes ?? stills.imagePaths.map((_, k) => k);
+      curIdxs.forEach((sceneIdx, k) => pathByScene.set(sceneIdx, stills.imagePaths[k]));
+
+      for (let i = 0; i < scenePrompts.length; i += 1) {
+        const card = params.plan.editorialCards[i];
+        if (!card) continue;
+        const rendered = await renderEditorialCard({
+          card,
+          format: 'short',
+          outputDir: cardsDir,
+          captionsEnabled,
+        });
+        if (isStandaloneEditorialCard(card)) {
+          pathByScene.set(i, rendered.imagePath);
+        } else {
+          const basePath = pathByScene.get(i);
+          if (basePath) {
+            const compositedPath = path.join(cardsDir, `composited-${params.attemptNumber}-scene-${i}.png`);
+            await compositeCardOverlay({
+              baseImagePath: basePath,
+              overlayImagePath: rendered.imagePath,
+              outputPath: compositedPath,
+              width: RENDER_PROFILES.short.width,
+              height: RENDER_PROFILES.short.height,
+            });
+            pathByScene.set(i, compositedPath);
+          }
+        }
+      }
+
+      const orderedEntries = Array.from(pathByScene.entries()).sort((a, b) => a[0] - b[0]);
+      stills = {
+        ...stills,
+        promptIndexes: orderedEntries.map(([idx]) => idx),
+        imagePaths: orderedEntries.map(([, p]) => p),
+      };
     }
 
     // Sprint 6 Task 7: Deterministic overlay composition for Short scenes with textMode === 'overlay',
@@ -647,9 +726,13 @@ export async function generateVideo(params: {
         durationSeconds: Math.max(0.1, (windows[i].endMs - windows[i].startMs) / 1000),
         framingHint: (() => {
           const hint = extractSceneFramingHint(params.plan.sceneMeanings?.scenes[i]);
-          if (i === 0 && hookLine) return { ...(hint ?? {}), textMode: 'overlay' as const };
+          const hasCard = Boolean(params.plan.editorialCards?.[i]);
+          if (hasCard || (i === 0 && hookLine)) {
+            return { ...(hint ?? {}), ...(hasCard && { critical: true }), ...(i === 0 && hookLine && { textMode: 'overlay' as const }) };
+          }
           return hint;
         })(),
+        ...(params.plan.focalBoxes?.[i] && { focalBox: params.plan.focalBoxes[i]! }),
       })),
       outputPath: stillsVideoPath,
     });
@@ -660,7 +743,7 @@ export async function generateVideo(params: {
     visualPath = stillsVideoPath;
     stillsVideoPathArtifact = stillsVideoPath;
     stillImagePaths = resolvedStillPaths;
-    aiVisualsMeta = { provider: stills.provider, model: stills.model, stillCount: resolvedStillPaths.length, costUsd: stills.costUsd, skipped: stills.skippedPromptCount ?? 0 };
+    aiVisualsMeta = { provider: stills.provider, model: stills.model, stillCount: aiVisualsStillCount, costUsd: stills.costUsd, skipped: stills.skippedPromptCount ?? 0 };
   } else {
     // Sprint 4 Task 8 (R5) — a shot list, one clip per story beat. Old stage
     // outputs / the regen path without stockFootageQueries fall back to the

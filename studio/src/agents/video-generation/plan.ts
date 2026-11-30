@@ -6,9 +6,17 @@ import { llmUsageContext } from '../../run-pipeline/stage-failure';
 import { MOOD_TAGS } from '../../audio-bed';
 import { QUALITY_SPEC } from './quality-spec';
 import {
+  EditorialCardSpecSchema,
+  validateCardLayout,
+  type CardFormat,
+  type EditorialCardSpec,
+} from '../../editorial-cards';
+import {
   extractChannelTextRestrictions,
   resolveAllScenePolicies,
   SceneRequirementSchema,
+  TextPolicyConflictError,
+  type ChannelTextPolicyInput,
   type SceneRequirementInput,
 } from './text-policy';
 import { buildShortPlannerSystemPrompt as buildSystemPrompt } from '../../prompts/system-prompts';
@@ -51,6 +59,14 @@ export const SceneMeaningSchema = z.object({
 });
 export type SceneMeaning = z.infer<typeof SceneMeaningSchema>;
 
+export const FocalBoxSchema = z.object({
+  x0: z.number().min(0).max(1),
+  y0: z.number().min(0).max(1),
+  x1: z.number().min(0).max(1),
+  y1: z.number().min(0).max(1),
+});
+export type FocalBoxPlan = z.infer<typeof FocalBoxSchema>;
+
 export const ProductionPlanSchema = z
   .object({
     visualSource: z.enum(VISUAL_SOURCES),
@@ -85,6 +101,10 @@ export const ProductionPlanSchema = z
     // exact strings + placement, prohibited elements, resolved textMode, clue/reveal pairing + min dwell).
     // Legacy plans omit this and receive defaults without inventing critical details.
     sceneRequirements: z.array(SceneRequirementSchema).optional(),
+    // Sprint 6 Task 10: optional per-scene editorial cards (P17/G7), continuity groups (G8), and focal boxes.
+    editorialCards: z.array(z.union([EditorialCardSpecSchema, z.null()])).optional(),
+    continuityGroups: z.array(z.union([z.string().trim().min(1).max(60), z.null()])).optional(),
+    focalBoxes: z.array(z.union([FocalBoxSchema, z.null()])).optional(),
     captionStyle: z.enum(CAPTION_STYLES),
     audioLayer: z.enum(AUDIO_LAYERS),
     pacingNotes: z.string().min(1),
@@ -123,7 +143,48 @@ export const ProductionPlanSchema = z
   });
 export type ProductionPlan = z.infer<typeof ProductionPlanSchema>;
 
-// Sprint 4 Task 8 (R6) — platform-default still count, estimated from the
+export function isStandaloneEditorialCard(card: EditorialCardSpec | null | undefined): boolean {
+  return Boolean(card && card.kind !== 'place-date-lower-third');
+}
+
+export function countBilledAiStills(
+  plan: Pick<ProductionPlan, 'visualSource' | 'stillScenePrompts' | 'editorialCards'>,
+): number {
+  if (plan.visualSource !== 'ai-stills') return 0;
+  const total = plan.stillScenePrompts?.length ?? 0;
+  if (!plan.editorialCards?.length) return total;
+  let billed = 0;
+  for (let i = 0; i < total; i += 1) {
+    if (!isStandaloneEditorialCard(plan.editorialCards[i])) billed += 1;
+  }
+  return billed;
+}
+
+export function validateEditorialPlanCards(
+  plan: Pick<ProductionPlan, 'editorialCards'>,
+  format: CardFormat,
+  policy?: ChannelTextPolicyInput,
+  captionsEnabled = true,
+): void {
+  if (!plan.editorialCards?.length) return;
+  for (let i = 0; i < plan.editorialCards.length; i += 1) {
+    const card = plan.editorialCards[i];
+    if (!card) continue;
+    if (policy?.banAllOnScreenText) {
+      throw new TextPolicyConflictError([
+        {
+          sceneId: `scene_${i}`,
+          reason: `Editorial card (${card.kind}) is forbidden when channel policy bans all on-screen text`,
+          restriction: 'banAllOnScreenText',
+        },
+      ]);
+    }
+    const res = validateCardLayout(card, { format, captionsEnabled });
+    if (!res.ok) {
+      throw new NonTransientStageError(`Editorial card at scene ${i} (${card.kind}) failed layout validation: ${res.reason}`);
+    }
+  }
+}
 // sanctioned script's word count (TTS hasn't run yet at planning time):
 // ~2.7 words/s narration, one still per ~2.5s, clamped to 6-20. Replaces the
 // old fixed "3-6" (one still every ~5-6s, slow for Shorts). A channel profile's
@@ -278,6 +339,7 @@ export async function planVideoProduction(params: {
   if (rawReqs?.length) {
     plan = { ...plan, sceneRequirements: resolveAllScenePolicies(rawReqs, channelPolicy) };
   }
+  validateEditorialPlanCards(plan, 'short', channelPolicy);
 
   return { plan, llm };
 }

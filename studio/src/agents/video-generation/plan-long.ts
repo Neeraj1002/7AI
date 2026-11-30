@@ -14,14 +14,18 @@ import {
 import { NonTransientStageError } from "../../run-pipeline/retry-with-backoff";
 import { llmUsageContext } from "../../run-pipeline/stage-failure";
 import { countWords, type ScriptChapter } from "../script-generation/long-form";
+import { EditorialCardSpecSchema, type EditorialCardSpec } from "../../editorial-cards";
 import {
   AUDIO_LAYERS,
+  FocalBoxSchema,
   ProductionPlanSchema,
   type AudioLayer,
+  type FocalBoxPlan,
   type ProductionPlan,
   SCENE_PURPOSES,
   type ScenePurpose,
   type SceneMeaning,
+  validateEditorialPlanCards,
 } from "./plan";
 import {
   extractChannelTextRestrictions,
@@ -105,7 +109,16 @@ export type LongPlanningCallMetadata = {
 };
 function batchReplySchema(ids: string[]) {
   return z.object({
-    scenes: z.object(Object.fromEntries(ids.map(id => [id, z.object({ prompt: z.string().trim().min(1), purpose: z.enum(SCENE_PURPOSES) }).strict()]))).strict(),
+    scenes: z.object(Object.fromEntries(ids.map(id => [
+      id,
+      z.object({
+        prompt: z.string().trim().min(1),
+        purpose: z.enum(SCENE_PURPOSES),
+        editorialCard: EditorialCardSpecSchema.nullable().optional(),
+        continuityGroup: z.string().trim().min(1).max(60).nullable().optional(),
+        focalBox: FocalBoxSchema.nullable().optional(),
+      }).strict(),
+    ]))).strict(),
     audioLayer: z.enum(AUDIO_LAYERS).optional(),
   }).strict();
 }
@@ -124,7 +137,14 @@ function rejectDuplicateSceneIds(json: string, ids: string[]): void {
 export const LongPlanningCheckpointSchema = z.object({
   inputHash: z.string(),
   contractVersion: z.number().int().optional(),
-  scenes: z.record(z.string(), z.object({ words: z.string().trim().min(1), prompt: z.string().trim().min(1), purpose: z.enum(SCENE_PURPOSES).optional() })),
+  scenes: z.record(z.string(), z.object({
+    words: z.string().trim().min(1),
+    prompt: z.string().trim().min(1),
+    purpose: z.enum(SCENE_PURPOSES).optional(),
+    editorialCard: EditorialCardSpecSchema.nullable().optional(),
+    continuityGroup: z.string().trim().min(1).max(60).nullable().optional(),
+    focalBox: FocalBoxSchema.nullable().optional(),
+  })),
   audioLayer: z.enum(AUDIO_LAYERS).optional(),
 });
 export type LongPlanningCheckpoint = z.infer<typeof LongPlanningCheckpointSchema>;
@@ -151,7 +171,17 @@ async function planChapter(params: {
   calls: LLMResponse[]; reusedSceneCount: number; onCall?: (llm: LLMResponse, metadata: LongPlanningCallMetadata) => Promise<void>;
   beforeCall?: () => Promise<void>;
   retryGuard?: RetryGuard;
-}): Promise<{ scenes: { words: string; prompt: string; purpose: ScenePurpose }[]; audioLayer?: AudioLayer }> {
+}): Promise<{
+  scenes: {
+    words: string;
+    prompt: string;
+    purpose: ScenePurpose;
+    editorialCard?: EditorialCardSpec | null;
+    continuityGroup?: string | null;
+    focalBox?: FocalBoxPlan | null;
+  }[];
+  audioLayer?: AudioLayer;
+}> {
   const ids = params.anchors.map((_, j) => "scene_" + (params.offset + j));
   const words = params.chapter.text.trim().split(/\s+/);
   const chapterSlots = chapterSceneSlots(params.chapter.text, params.totalCount);
@@ -232,7 +262,17 @@ async function planChapter(params: {
     };
     // Even rejected replies are metered with their validation/recovery outcome before throwing.
     await params.onCall?.(llm, metadata);
-    if (reply) return { scenes: ids.map((id, j) => ({ words: params.anchors[j], prompt: reply!.scenes[id].prompt, purpose: reply!.scenes[id].purpose })), audioLayer: reply.audioLayer };
+    if (reply) return {
+      scenes: ids.map((id, j) => ({
+        words: params.anchors[j],
+        prompt: reply!.scenes[id].prompt,
+        purpose: reply!.scenes[id].purpose,
+        ...(reply!.scenes[id].editorialCard !== undefined && { editorialCard: reply!.scenes[id].editorialCard }),
+        ...(reply!.scenes[id].continuityGroup !== undefined && { continuityGroup: reply!.scenes[id].continuityGroup }),
+        ...(reply!.scenes[id].focalBox !== undefined && { focalBox: reply!.scenes[id].focalBox }),
+      })),
+      audioLayer: reply.audioLayer,
+    };
     const context = { ...llmUsageContext(llm), ...metadata, failureKind: outcome,
       rawReply: llm.text, replyLength: llm.text.length, parseError, attempts: attempt,
       ...(firstFailure ? { firstRawReply: firstFailure.llm.text, firstParseError: firstFailure.parseError,
@@ -311,6 +351,9 @@ export async function planLongVideoProduction(params: {
   if (saved) await params.onCheckpoint?.(structuredClone(checkpoint));
   const scenes: Array<{ chapterIndex: number; words: string; prompt: string }> = [];
   const meanings: SceneMeaning[] = [];
+  const editorialCards: Array<EditorialCardSpec | null> = [];
+  const continuityGroups: Array<string | null> = [];
+  const focalBoxes: Array<FocalBoxPlan | null> = [];
   let audioLayer: AudioLayer | undefined = params.audioLayerOverride ?? checkpoint.audioLayer;
   for (let i = 0; i < params.chapters.length; i += 1) {
     const anchors = sceneAnchors(params.chapters[i].text, counts[i]);
@@ -335,7 +378,14 @@ export async function planLongVideoProduction(params: {
         return;
       }
       reply.scenes.forEach((scene, j) => {
-        checkpoint.scenes[key(offset + j)] = { words: scene.words.trim(), prompt: scene.prompt.trim(), purpose: scene.purpose };
+        checkpoint.scenes[key(offset + j)] = {
+          words: scene.words.trim(),
+          prompt: scene.prompt.trim(),
+          purpose: scene.purpose,
+          ...(scene.editorialCard !== undefined && { editorialCard: scene.editorialCard }),
+          ...(scene.continuityGroup !== undefined && { continuityGroup: scene.continuityGroup }),
+          ...(scene.focalBox !== undefined && { focalBox: scene.focalBox }),
+        };
       });
       audioLayer ??= reply.audioLayer;
       checkpoint.audioLayer = audioLayer;
@@ -353,6 +403,9 @@ export async function planLongVideoProduction(params: {
       const savedScene = checkpoint.scenes[key(slot)];
       scenes.push({ chapterIndex: i, words: savedScene.words, prompt: savedScene.prompt });
       meanings.push({ sceneId: key(slot), narrationSpan: { chapterIndex: i, startWord: chapterSlots[slot].startWord, endWordExclusive: chapterSlots[slot].endWordExclusive }, purpose: savedScene.purpose ?? 'unspecified' });
+      editorialCards.push(savedScene.editorialCard ?? null);
+      continuityGroups.push(savedScene.continuityGroup ?? null);
+      focalBoxes.push(savedScene.focalBox ?? null);
     }
   }
 
@@ -363,11 +416,15 @@ export async function planLongVideoProduction(params: {
     longScenes: scenes,
     sceneMeanings: { version: 1, scenes: meanings },
     ...(resolvedRequirements && { sceneRequirements: resolvedRequirements }),
+    ...(editorialCards.some(Boolean) && { editorialCards }),
+    ...(continuityGroups.some(Boolean) && { continuityGroups }),
+    ...(focalBoxes.some(Boolean) && { focalBoxes }),
     // Long-form captions are an uploaded SRT, never burned in; the field is kept for the shared schema.
     captionStyle: "sentence-grouped",
     audioLayer: audioLayer ?? "calm",
     pacingNotes: `Long-form: ${scenes.length} stills over ${params.chapters.length} chapters, about one every ${Math.round(params.targetSeconds / scenes.length)} seconds.`,
     rationale: `Planned chapter by chapter (${counts.join(", ")} stills per chapter, ${total} requested).`,
   });
+  validateEditorialPlanCards(plan, 'long', channelPolicy);
   return { plan, calls };
 }

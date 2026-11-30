@@ -96,7 +96,7 @@ describe('stills disk cache (Sprint 4 Task 9, R5.4)', () => {
     expect((await fs.readdir(dir)).length).toBe(2);
   });
 
-  it('the key changes with model, size, quality and prompt', () => {
+  it('the key changes with model, size, quality, prompt and referenceImageSha256', () => {
     const base = { model: 'm', size: STILL_SIZE_LANDSCAPE, quality: 'low', prompt: 'p' };
     const keys = new Set([
       stillCacheKey(base),
@@ -104,8 +104,10 @@ describe('stills disk cache (Sprint 4 Task 9, R5.4)', () => {
       stillCacheKey({ ...base, size: STILL_SIZE_PORTRAIT }),
       stillCacheKey({ ...base, quality: 'high' }),
       stillCacheKey({ ...base, prompt: 'q' }),
+      stillCacheKey({ ...base, referenceImageSha256: 'abc123' }),
+      stillCacheKey({ ...base, referenceImageSha256: 'def456' }),
     ]);
-    expect(keys.size).toBe(5);
+    expect(keys.size).toBe(7);
   });
 
   it('without a cacheDir nothing changes: portrait by default, no cache fields', async () => {

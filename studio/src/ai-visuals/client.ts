@@ -6,7 +6,7 @@ import { env } from '../config/env';
 import { NonTransientStageError, TransientStageError } from '../run-pipeline/retry-with-backoff';
 import { priceStill, resolveImagePricing } from './registry';
 import { STILL_SIZE_PORTRAIT, STILL_QUALITY, type StillSize } from './sizes';
-import { stillCacheKey, stillCachePath, cachedStillExists } from './cache';
+import { stillCacheKey, stillCachePath, cachedStillExists, fileSha256 } from './cache';
 import type { GenerateStillsParams, GeneratedStillsResult } from './types';
 import { DATA_DIR } from '../config/paths';
 
@@ -98,6 +98,40 @@ async function generateOneStill(model: string, prompt: string, size: StillSize, 
   }
 }
 
+async function editOneStill(
+  model: string,
+  prompt: string,
+  referenceImagePath: string,
+  size: StillSize,
+  idempotencyKey?: string,
+): Promise<OpenAI.Images.ImagesResponse> {
+  const imageBytes = await fs.readFile(referenceImagePath);
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      const imageFile = await OpenAI.toFile(imageBytes, path.basename(referenceImagePath), { type: 'image/png' });
+      const body = {
+        model,
+        image: imageFile,
+        prompt,
+        size,
+        quality: STILL_QUALITY,
+        n: 1 as const,
+      };
+      return (await (idempotencyKey
+        ? getClient().images.edit(body, { idempotencyKey })
+        : getClient().images.edit(body))) as OpenAI.Images.ImagesResponse;
+    } catch (error) {
+      if (error instanceof OpenAI.APIError && error.status === 429 && error.code !== 'insufficient_quota' && attempt < RATE_LIMIT_MAX_ATTEMPTS) {
+        const waitMs = rateLimitWaitMs(error.message);
+        console.warn(`[ai-visuals] rate limited on edit (attempt ${attempt}/${RATE_LIMIT_MAX_ATTEMPTS}) — waiting ${(waitMs / 1000).toFixed(0)}s, keeping stills generated so far`);
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
 export async function generateStillsViaProvider(
   params: GenerateStillsParams & { model: string },
 ): Promise<GeneratedStillsResult> {
@@ -121,17 +155,52 @@ export async function generateStillsViaProvider(
     if (params.cacheDir) await fs.mkdir(params.cacheDir, { recursive: true });
     const total = params.scenePrompts.length;
     let finished = 0;
+    const anchorByGroup = new Map<string, { imagePath: string; sha256: string; blocked?: boolean }>();
     params.onProgress?.({ done: 0, total });
     for (let index = 0; index < params.scenePrompts.length; index += 1) {
       const prompt = params.scenePrompts[index];
+      const ref = params.sceneRefs?.[index];
+      let resolvedRefPath = ref?.referenceImagePath;
+      let referenceImageSha256: string | undefined;
+
+      if (!resolvedRefPath && ref?.continuityGroup && !ref.isAnchor) {
+        const anchor = anchorByGroup.get(ref.continuityGroup);
+        if (anchor?.blocked) {
+          skippedPromptCount += 1;
+          finished += 1;
+          params.onProgress?.({ done: finished, total });
+          console.warn(`[ai-visuals] still skipped — continuity anchor '${ref.continuityGroup}' was moderation_blocked`);
+          continue;
+        }
+        if (anchor) {
+          resolvedRefPath = anchor.imagePath;
+          referenceImageSha256 = anchor.sha256;
+        }
+      }
+      if (resolvedRefPath && !referenceImageSha256) {
+        referenceImageSha256 = await fileSha256(resolvedRefPath);
+      }
+
       // Sprint 4 Task 9 (R5.4): a still already paid for (an earlier attempt, a restart) costs nothing.
       const cachePath = params.cacheDir
-        ? stillCachePath(params.cacheDir, stillCacheKey({ model: params.model, size, quality: STILL_QUALITY, prompt }))
+        ? stillCachePath(
+            params.cacheDir,
+            stillCacheKey({
+              model: params.model,
+              size,
+              quality: STILL_QUALITY,
+              prompt,
+              ...(referenceImageSha256 && { referenceImageSha256 }),
+            }),
+          )
         : undefined;
       if (cachePath && (await cachedStillExists(cachePath)) &&
         (!params.validateCachedStill || await params.validateCachedStill(cachePath))) {
         imagePaths.push(cachePath);
         promptIndexes.push(index);
+        if (ref?.continuityGroup && (!anchorByGroup.has(ref.continuityGroup) || ref.isAnchor)) {
+          anchorByGroup.set(ref.continuityGroup, { imagePath: cachePath, sha256: await fileSha256(cachePath) });
+        }
         cachedCount += 1;
         finished += 1;
         params.onProgress?.({ done: finished, total });
@@ -141,12 +210,17 @@ export async function generateStillsViaProvider(
       await params.onBeforeStillDispatch?.({ index, prompt, idempotencyKey });
       let response: OpenAI.Images.ImagesResponse;
       try {
-        response = await generateOneStill(params.model, prompt, size, idempotencyKey);
+        response = resolvedRefPath
+          ? await editOneStill(params.model, prompt, resolvedRefPath, size, idempotencyKey)
+          : await generateOneStill(params.model, prompt, size, idempotencyKey);
       } catch (error) {
         // A provider safety refusal of one scene (e.g. a minor in a medical
         // setting) is a property of that prompt, not an outage: skip the still
         // and keep the rest. Not billed, so not added to the cost either.
         if (error instanceof OpenAI.APIError && error.code === 'moderation_blocked') {
+          if (ref?.continuityGroup && (!anchorByGroup.has(ref.continuityGroup) || ref.isAnchor)) {
+            anchorByGroup.set(ref.continuityGroup, { imagePath: '', sha256: '', blocked: true });
+          }
           skippedPromptCount += 1;
           finished += 1;
           params.onProgress?.({ done: finished, total });
@@ -163,12 +237,13 @@ export async function generateStillsViaProvider(
       // Write within the destination directory and publish with one rename:
       // a killed process never leaves a half-written image that looks cached.
       const partial = `${imagePath}.${randomUUID()}.partial`;
+      const pngBuffer = Buffer.from(image.b64_json, 'base64');
       try {
         // Flush to disk before the rename: the response is paid for, so a crash after this
         // point must leave a complete cached still for the restart to reuse.
         const handle = await fs.open(partial, 'wx');
         try {
-          await handle.writeFile(Buffer.from(image.b64_json, 'base64'));
+          await handle.writeFile(pngBuffer);
           await handle.sync();
         } finally {
           await handle.close();
@@ -176,6 +251,9 @@ export async function generateStillsViaProvider(
         await fs.rename(partial, imagePath);
       } finally {
         await fs.unlink(partial).catch(() => undefined);
+      }
+      if (ref?.continuityGroup && (!anchorByGroup.has(ref.continuityGroup) || ref.isAnchor)) {
+        anchorByGroup.set(ref.continuityGroup, { imagePath, sha256: await fileSha256(imagePath) });
       }
       imagePaths.push(imagePath);
       promptIndexes.push(index);

@@ -10,13 +10,19 @@ import { STILL_QUALITY } from './sizes';
 // call, not just that this module's own wrapper returns without throwing.
 
 const imagesGenerateMock = vi.fn();
+const imagesEditMock = vi.fn();
 
 vi.mock('openai', () => {
   class MockAPIError extends Error {}
   class MockOpenAI {
-    images = { generate: imagesGenerateMock };
+    images = { generate: imagesGenerateMock, edit: imagesEditMock };
   }
-  return { default: Object.assign(MockOpenAI, { APIError: MockAPIError }) };
+  return {
+    default: Object.assign(MockOpenAI, {
+      APIError: MockAPIError,
+      toFile: vi.fn(async (buf: Buffer, name: string) => ({ buf, name })),
+    }),
+  };
 });
 
 import OpenAI from 'openai';
@@ -25,7 +31,9 @@ import { generateStillsViaProvider, rateLimitWaitMs } from './client';
 describe('generateStillsViaProvider (Sprint 2 Task 2, E1)', () => {
   beforeEach(() => {
     imagesGenerateMock.mockReset();
+    imagesEditMock.mockReset();
     imagesGenerateMock.mockResolvedValue({ data: [{ b64_json: Buffer.from('fake png bytes').toString('base64') }] });
+    imagesEditMock.mockResolvedValue({ data: [{ b64_json: Buffer.from('edited png bytes').toString('base64') }] });
   });
 
   it('issues one real request per scene prompt, each carrying that exact prompt', async () => {
@@ -173,5 +181,72 @@ describe('confirmed image quota exhaustion', () => {
     const failure = await generateStillsViaProvider({ scenePrompts: ['scene'], model: 'gpt-image-1.5' }).catch((e: unknown) => e);
     expect(imagesGenerateMock).toHaveBeenCalledTimes(1);
     expect(failure).toMatchObject({ context: { recoveryKind: 'provider_capacity', statusCode: 429, providerErrorCode: 'insufficient_quota' } });
+  });
+});
+
+describe('reference-anchored visual continuity (Sprint 6 Task 10, G8)', () => {
+  beforeEach(() => {
+    imagesGenerateMock.mockReset();
+    imagesEditMock.mockReset();
+  });
+
+  it('calls images.generate for anchor and images.edit for dependent scenes, metering image_tokens + output_tokens', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'g8-continuity-'));
+    try {
+      imagesGenerateMock.mockResolvedValueOnce({
+        data: [{ b64_json: Buffer.from('anchor-bytes-v1').toString('base64') }],
+        usage: { input_tokens: 30, input_tokens_details: { image_tokens: 0, text_tokens: 30 }, output_tokens: 150 },
+      });
+      imagesEditMock.mockResolvedValueOnce({
+        data: [{ b64_json: Buffer.from('dependent-bytes').toString('base64') }],
+        usage: { input_tokens: 230, input_tokens_details: { image_tokens: 200, text_tokens: 30 }, output_tokens: 160 },
+      });
+
+      const res = await generateStillsViaProvider({
+        scenePrompts: ['protagonist entering workshop', 'protagonist inspecting brass lock'],
+        sceneRefs: [{ continuityGroup: 'protagonist' }, { continuityGroup: 'protagonist' }],
+        model: 'gpt-image-2.5-flare-2026-09-08',
+        cacheDir: dir,
+      });
+
+      expect(imagesGenerateMock).toHaveBeenCalledTimes(1);
+      expect(imagesEditMock).toHaveBeenCalledTimes(1);
+      expect(res.imagePaths).toHaveLength(2);
+      // Anchor: (150*30 + 30*5)/1M = 0.00465; Dependent: (160*30 + 30*5 + 200*8)/1M = 0.00655; Total = 0.0112
+      expect(Number(res.costUsd)).toBeCloseTo(0.0112, 6);
+
+      // Re-run with same anchor -> cache hit on both ($0)
+      const cachedRes = await generateStillsViaProvider({
+        scenePrompts: ['protagonist entering workshop', 'protagonist inspecting brass lock'],
+        sceneRefs: [{ continuityGroup: 'protagonist' }, { continuityGroup: 'protagonist' }],
+        model: 'gpt-image-2.5-flare-2026-09-08',
+        cacheDir: dir,
+      });
+      expect(cachedRes.cachedCount).toBe(2);
+      expect(imagesGenerateMock).toHaveBeenCalledTimes(1);
+      expect(imagesEditMock).toHaveBeenCalledTimes(1);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips dependent scenes when anchor is moderation_blocked instead of silently inventing a new anchor', async () => {
+    const blocked = new OpenAI.APIError(undefined, undefined, 'blocked', undefined);
+    Object.assign(blocked, { code: 'moderation_blocked' });
+    imagesGenerateMock.mockRejectedValueOnce(blocked);
+    imagesGenerateMock.mockResolvedValueOnce({
+      data: [{ b64_json: Buffer.from('independent-scene').toString('base64') }],
+    });
+
+    const res = await generateStillsViaProvider({
+      scenePrompts: ['blocked anchor', 'dependent shot', 'independent shot'],
+      sceneRefs: [{ continuityGroup: 'hero' }, { continuityGroup: 'hero' }, undefined],
+      model: 'gpt-image-2.5-flare-2026-09-08',
+    });
+
+    expect(imagesGenerateMock).toHaveBeenCalledTimes(2);
+    expect(imagesEditMock).not.toHaveBeenCalled();
+    expect(res.skippedPromptCount).toBe(2);
+    expect(res.imagePaths).toHaveLength(1);
   });
 });
