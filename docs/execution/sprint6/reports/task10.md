@@ -99,10 +99,11 @@
   - `studio/src/editorial-cards/render.test.ts`
   - `studio/src/editorial-cards/integration.test.ts`
   - `studio/src/agents/video-generation/plan-editorial.test.ts`
+  - `studio/src/agents/video-generation/long-form-cards.test.ts`
   - `docs/execution/sprint6/reports/task10.md`
 - **Modified**:
   - `studio/src/ai-visuals/types.ts`, `cache.ts`, `client.ts`, `stub.ts`, `cache.test.ts`, `client.test.ts`
-  - `studio/src/agents/video-generation/framing.ts`, `framing.test.ts`, `long-render.ts`, `plan.ts`, `plan-long.ts`, `scene-mapping.ts`, `long-form.ts`, `index.ts`
+  - `studio/src/agents/video-generation/framing.ts`, `framing.test.ts`, `long-render.ts`, `plan.ts`, `plan-long.ts`, `scene-mapping.ts`, `shot-balance.ts`, `long-form.ts`, `index.ts`
   - `studio/src/prompts/system-prompts.ts`, `studio/src/agents/prompt-goldens.json`
   - `studio/src/run-pipeline/cost-estimate.ts`
   - `docs/execution/sprint6/tasks/task10.md` (synced in `8a7a351`)
@@ -116,9 +117,11 @@ All commands run in `D:/Study Material/7AI-SPRINT6_TASK10_BE/studio`:
 - `npm run typecheck`: **0 errors**
 - `npm run lint`: **0 errors / 0 warnings**
 - `npm run build`: **0 errors**
-- `npx vitest run src/editorial-cards/ src/agents/video-generation/plan-editorial.test.ts`: **4 files passed, 11 tests passed** (including real FFmpeg + `@napi-rs/canvas` 13s multi-scene integration test at exact 390 frames and `-14 LUFS`)
-- `npx vitest run src/ai-visuals/`: **3 files passed, 27 tests passed** (mocked OpenAI SDK `images.generate` / `images.edit`)
-- `npx vitest run src/agents/video-generation/ src/run-pipeline/cost-estimate.test.ts src/agents/prompt-goldens.test.ts`: **all existing suites passed** (including `long-form.replay.test.ts`, `framing.test.ts`, `long-render.test.ts`, `plan-long.test.ts`, `still-check.test.ts`)
+- `npx vitest run src/editorial-cards/ src/ai-visuals/ src/agents/video-generation/plan-editorial.test.ts src/agents/video-generation/long-form-cards.test.ts src/agents/video-generation/framing.test.ts src/agents/video-generation/shot-balance.test.ts src/run-pipeline/cost-estimate.test.ts src/agents/prompt-goldens.test.ts`: **12 files, 68 tests passed** (including `long-form-cards.test.ts` verifying `usage.metadata.aiVisualsStillCount === 1` with 1 standalone card + 1 AI still, `plan-editorial.test.ts` verifying `countBilledAiStills` long-form fallback and `addScenesToChapters` array remapping, `layout.test.ts` verifying title/marker wrapping rejection, and real FFmpeg + `@napi-rs/canvas` 13s multi-scene render at exact 390 frames and `-14 LUFS`)
+- `npx vitest run src/agents/video-generation/`: **all existing suites passed** (including `long-form.replay.test.ts`, `long-render.test.ts`, `plan-long.test.ts`, `still-check.test.ts`)
+- **PR #173 GitHub Actions CI** (`64ab444`): **All passing** — `https://github.com/Neeraj1002/7AI/actions/runs/46345779986`
+  - `App typecheck, lint and tests`: **pass** (1m16s)
+  - `Typecheck, lint, build and studio tests`: **pass** (6m26s)
 
 **What remains unverified offline**:
 - Live OpenAI `gpt-image-2.5-flare-2026-09-08` `images.edit` visual continuity quality (to be checked with a small live run after merge).
