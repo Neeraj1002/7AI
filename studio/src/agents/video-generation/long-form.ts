@@ -13,6 +13,7 @@ import type { AudioSilenceWindow } from './audio-mix';
 import { env } from '../../config/env';
 import { DATA_DIR } from '../../config/paths';
 import { NonTransientStageError, getStageErrorContext } from '../../run-pipeline/retry-with-backoff';
+import { RunCancelledError } from '../../run-pipeline/cancellation-registry';
 import { END_TAIL_SECONDS } from './quality-spec';
 import { buildStyledScenePrompts, type SceneStyle } from './scene-prompts';
 import { LONG_WORDS_PER_MINUTE, countWords, joinChapterTexts, measuredWordsPerMinute, type ScriptChapter } from '../script-generation/long-form';
@@ -259,10 +260,14 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
           orientation: 'landscape',
           minDurationSeconds: minDur,
           excludeSourceIds: usedStockIds,
+          signal: params.signal,
         });
         usedStockIds.push(clip.sourceId);
         stockClips[i] = { sourceId: clip.sourceId, clipPath: clip.clipPath };
-      } catch {
+      } catch (error) {
+        if (params.signal?.aborted || error instanceof RunCancelledError || (error instanceof Error && error.name === 'AbortError')) {
+          throw error;
+        }
         resolvedKinds[i] = 'ai-still';
       }
     }

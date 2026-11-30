@@ -10,6 +10,7 @@ import { searchStockFootage } from '../../stock-footage';
 import { generateStills } from '../../ai-visuals';
 import { alignShortScenes } from './scene-alignment';
 import { execFileWithAbort } from '../../run-pipeline/abort-exec';
+import { RunCancelledError } from '../../run-pipeline/cancellation-registry';
 import { buildStyledScenePrompts, type SceneStyle } from './scene-prompts';
 import { bindSceneAssets, createShortSceneMapping, UnresolvedCriticalSceneError, type BoundSceneAsset } from './scene-mapping';
 import { composeTextOverlay, verifyComposedOverlay } from './text-overlay';
@@ -857,12 +858,16 @@ export async function generateVideo(params: {
           orientation: 'portrait',
           minDurationSeconds: winSec,
           excludeSourceIds: usedStockIds,
+          signal: params.signal,
         });
         usedStockIds.push(clip.sourceId);
         stockIdsUsed.push(clip.sourceId);
         stockQueriesUsed.push(query);
         stockClips[i] = { sourceId: clip.sourceId, clipPath: clip.clipPath };
-      } catch {
+      } catch (error) {
+        if (params.signal?.aborted || error instanceof RunCancelledError || (error instanceof Error && error.name === 'AbortError')) {
+          throw error;
+        }
         resolvedKinds[i] = 'ai-still';
       }
     }
@@ -874,10 +879,47 @@ export async function generateVideo(params: {
       aiIdx.map((i) => shortScenes[i].prompt ?? shortScenes[i].words),
       aiIdx[0] === 0 ? params.opening?.firstStillPrompt : undefined,
     );
-    const styledSub = buildStyledScenePrompts(aiPrompts, params.sceneStyle ?? {});
+    const stillHooks = params.spendReservation && aiIdx.length > 0
+      ? createStillDispatchHooks({
+          ctx: params.spendReservation,
+          operationKind: 'still_generation',
+          sceneKeys: aiIdx.map((i) => params.plan.sceneRequirements?.[i]?.sceneId ?? `short:${i}`),
+        })
+      : undefined;
+    const styledSub = buildStyledScenePrompts(
+      aiPrompts,
+      params.sceneStyle ?? {},
+      aiIdx.map((i) => params.plan.sceneRequirements?.[i]),
+    );
     let stills: Awaited<ReturnType<typeof generateStills>> | undefined;
     if (styledSub.length > 0) {
-      stills = await generateStills({ scenePrompts: styledSub, onProgress: params.onStillsProgress });
+      try {
+        stills = await generateStills({
+          scenePrompts: styledSub,
+          sceneRefs: params.plan.continuityGroups
+            ? aiIdx.map((sceneIdx) => {
+                const group = params.plan.continuityGroups?.[sceneIdx];
+                if (!group) return undefined;
+                const firstInGroup = params.plan.continuityGroups!.indexOf(group);
+                return { continuityGroup: group, isAnchor: firstInGroup === sceneIdx };
+              })
+            : undefined,
+          idempotencyKeys: stillHooks?.idempotencyKeys,
+          onBeforeStillDispatch: stillHooks?.onBeforeStillDispatch,
+          onStillGenerated: stillHooks ? (info) => stillHooks.settleStill(info) : undefined,
+          onProgress: params.onStillsProgress,
+          signal: params.signal,
+        });
+      } catch (error) {
+        await stillHooks?.markPendingUncertain(error);
+        const ctx = getStageErrorContext(error);
+        if (params.spend && ctx) {
+          if (typeof ctx.model === 'string') params.spend.stillsModel = ctx.model;
+          params.spend.stillsCount += Number(ctx.partialStillCount ?? 0);
+          params.spend.stillsCostUsd += Number(ctx.partialCostUsd ?? 0);
+        }
+        throw error;
+      }
       if (params.spend) {
         params.spend.stillsModel = stills.model;
         params.spend.stillsCount = stills.imagePaths.length;
@@ -900,6 +942,53 @@ export async function generateVideo(params: {
           pathByScene.set(i, rendered.imagePath);
         } else {
           lowerThirdOverlays.set(i, rendered.imagePath);
+        }
+      }
+    }
+
+    const overlayDir = path.join(outputDir, 'overlays');
+    for (const [sceneIdx, imgPath] of pathByScene.entries()) {
+      const req = params.plan.sceneRequirements?.[sceneIdx];
+      if (req?.textMode === 'overlay' && req.exactText.length > 0) {
+        const composedPath = path.join(overlayDir, `${params.attemptNumber}-scene-${sceneIdx}.png`);
+        const composed = await composeTextOverlay({
+          inputImagePath: imgPath,
+          outputImagePath: composedPath,
+          requirement: req,
+          format: 'short',
+          captionsEnabled,
+        });
+        const verified = await verifyComposedOverlay({
+          composedImagePath: composed.outputPath,
+          expectedWidth: composed.width,
+          expectedHeight: composed.height,
+          requirement: req,
+          format: 'short',
+          captionsEnabled,
+          placements: composed.placements,
+        });
+        if (!verified.ok) {
+          throw new UnresolvedCriticalSceneError({
+            sceneId: req.sceneId,
+            sceneIndex: sceneIdx,
+            reason: verified.reason ?? 'overlay verification failed',
+          });
+        }
+        for (const p of composed.placements) {
+          shortOverlayBoxes.push({ sceneId: req.sceneId, box: p.box });
+        }
+        pathByScene.set(sceneIdx, composed.outputPath);
+      }
+    }
+
+    if (params.plan.editorialCards?.some(Boolean)) {
+      for (let i = 0; i < shortScenes.length; i += 1) {
+        const card = params.plan.editorialCards[i];
+        if (!card) continue;
+        const windowSec = Math.max(0.1, (windows[i].endMs - windows[i].startMs) / 1000);
+        const dwell = validateCardDwell(card, windowSec);
+        if (!dwell.ok) {
+          throw new LayoutValidationError(card.kind, dwell.reason!, { sceneIndex: i, windowSec });
         }
       }
     }
