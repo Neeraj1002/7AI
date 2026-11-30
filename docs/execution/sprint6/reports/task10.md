@@ -2,7 +2,7 @@
 
 **Date**: 2026-11-30
 **Status**: Complete
-**Branch / worktree / PR**: `SPRINT6_TASK10_BE` / `D:/Study Material/7AI-SPRINT6_TASK10_BE` / PR pending
+**Branch / worktree / PR**: `SPRINT6_TASK10_BE` / `D:/Study Material/7AI-SPRINT6_TASK10_BE` / PR #173 (`https://github.com/Neeraj1002/7AI/pull/173`)
 **Task doc**: committed in `8a7a351` (`SPRINT6_TASK10_BE_DOC: add task doc`); revisions picked up: `r1` (2026-11-29, identical to `D:/Study Material/7AI/docs/execution/sprint6/tasks/task10.md`)
 **Files Created**: 7
 **Files Modified**: 17
