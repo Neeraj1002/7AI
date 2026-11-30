@@ -117,6 +117,62 @@ export function extractSceneFramingHint(raw: unknown): SceneFramingHint | undefi
   };
 }
 
+export function buildSceneFramingHint(params: {
+  sceneMeaning?: unknown;
+  sceneRequirement?: {
+    editorialRole?: string;
+    textMode?: 'none' | 'generated' | 'overlay';
+    exactText?: string | ReadonlyArray<{ text: string; required?: boolean }>;
+    disclosureOffsetMs?: number;
+  } | null;
+  editorialCard?: { kind: string; compositeMode?: string } | null;
+  forceOverlay?: boolean;
+}): SceneFramingHint | undefined {
+  const base = extractSceneFramingHint(params.sceneMeaning);
+  const req = params.sceneRequirement;
+  const role = req?.editorialRole ?? base?.role;
+  const textMode = params.forceOverlay ? 'overlay' : (req?.textMode ?? base?.textMode);
+  const hasExactText = Boolean(
+    base?.hasExactText ||
+      (typeof req?.exactText === 'string'
+        ? req.exactText.trim().length > 0
+        : Array.isArray(req?.exactText) && req.exactText.some((e) => e.text.trim().length > 0)),
+  );
+  const disclosureOffsetMs =
+    typeof req?.disclosureOffsetMs === 'number' && Number.isFinite(req.disclosureOffsetMs) && req.disclosureOffsetMs >= 0
+      ? req.disclosureOffsetMs
+      : base?.disclosureOffsetMs;
+
+  const card = params.editorialCard;
+  const isOverStillCard =
+    card !== null &&
+    card !== undefined &&
+    (card.kind === 'place-date-lower-third' || card.compositeMode === 'over-still');
+  const critical = base?.critical || (Boolean(card) && !isOverStillCard);
+
+  if (
+    !role &&
+    !base?.purpose &&
+    !textMode &&
+    !hasExactText &&
+    !critical &&
+    !base?.focalBox &&
+    disclosureOffsetMs === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(role && { role }),
+    ...(base?.purpose && { purpose: base.purpose }),
+    ...(textMode && { textMode }),
+    ...(hasExactText && { hasExactText }),
+    ...(critical && { critical }),
+    ...(base?.focalBox && { focalBox: base.focalBox }),
+    ...(disclosureOffsetMs !== undefined && { disclosureOffsetMs }),
+  };
+}
+
 export function kenBurnsFilter(params: {
   move: FramingMove;
   frames: number;

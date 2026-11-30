@@ -677,8 +677,14 @@ function renderStatChart(
 
   const labelColW = isLong ? Math.round(innerW * 0.28) : innerW;
   const barAreaX = isLong ? innerX + labelColW + 24 : innerX;
-  const valReserveW = isLong ? 160 : 140;
-  const barAreaW = Math.max(120, (isLong ? innerW - labelColW - 24 : innerW) - valReserveW - 16);
+  const availBarRegion = isLong ? innerW - labelColW - 24 : innerW;
+  ctx.font = `${valFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+  const maxValPx = Math.max(0, ...card.items.map((it) => Math.ceil(ctx.measureText(it.displayValue).width)));
+  const valReserveW = Math.min(
+    Math.floor(availBarRegion * 0.45),
+    Math.max(isLong ? 160 : 140, maxValPx + 24),
+  );
+  const barAreaW = Math.max(120, availBarRegion - valReserveW - 16);
 
   if (drawChrome) {
     ctx.strokeStyle = 'rgba(163, 177, 198, 0.16)';
@@ -722,8 +728,11 @@ function renderStatChart(
       ctx.fill();
 
       ctx.font = `${valFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+      wrapCanvasLines(ctx, item.displayValue, valReserveW, 1, `items[${i}].displayValue`, card.kind);
       ctx.fillStyle = item.highlight ? palette.accent : palette.text;
-      ctx.fillText(item.displayValue, barAreaX + fillW + 16, barY + Math.floor((barH - valFont) / 2) - 2);
+      const valWidth = Math.ceil(ctx.measureText(item.displayValue).width);
+      const valX = Math.min(barAreaX + fillW + 16, box.x + box.width - padX - valWidth);
+      ctx.fillText(item.displayValue, valX, barY + Math.floor((barH - valFont) / 2) - 2);
     } else {
       const labelLines = wrapCanvasLines(ctx, item.label, innerW, 1, `items[${i}].label`, card.kind);
       ctx.fillText(labelLines[0], innerX, rowY + 6);
@@ -740,8 +749,11 @@ function renderStatChart(
       ctx.fill();
 
       ctx.font = `${valFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+      wrapCanvasLines(ctx, item.displayValue, valReserveW, 1, `items[${i}].displayValue`, card.kind);
       ctx.fillStyle = item.highlight ? palette.accent : palette.text;
-      ctx.fillText(item.displayValue, barAreaX + fillW + 14, barY + Math.floor((barH - valFont) / 2) - 2);
+      const valWidth = Math.ceil(ctx.measureText(item.displayValue).width);
+      const valX = Math.min(barAreaX + fillW + 14, box.x + box.width - padX - valWidth);
+      ctx.fillText(item.displayValue, valX, barY + Math.floor((barH - valFont) / 2) - 2);
     }
   }
 }

@@ -163,5 +163,17 @@ describe('editorial-cards layout validation', () => {
       { format: 'short' },
     );
     expect(zeroChart.ok).toBe(false);
+
+    const overflowValueChart = validateCardLayout(
+      {
+        kind: 'stat-chart',
+        items: [
+          { label: 'A', value: 10, displayValue: '1234567890123' },
+          { label: 'B', value: 20, displayValue: '20' },
+        ],
+      },
+      { format: 'short' },
+    );
+    expect(overflowValueChart.ok).toBe(false);
   });
 });

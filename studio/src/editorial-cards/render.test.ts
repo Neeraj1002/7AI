@@ -151,5 +151,18 @@ describe('editorial-cards @napi-rs/canvas renderer', () => {
       fs.readFile(splitLayers.stagePaths[1]),
     ]);
     expect(sp0.equals(sp1)).toBe(false);
+
+    const wideValueChart = {
+      kind: 'stat-chart' as const,
+      title: 'Revenue',
+      items: [
+        { label: 'Year 1', value: 500000, displayValue: '$500,000' },
+        { label: 'Year 2', value: 1234567, displayValue: '$1,234,567', highlight: true },
+      ],
+    };
+    const wideLong = await renderEditorialCard({ card: wideValueChart, format: 'long', outputDir: tmpDir });
+    const wideShort = await renderEditorialCard({ card: wideValueChart, format: 'short', outputDir: tmpDir });
+    expect((await fs.readFile(wideLong.imagePath)).length).toBeGreaterThan(2000);
+    expect((await fs.readFile(wideShort.imagePath)).length).toBeGreaterThan(2000);
   }, 20_000);
 });

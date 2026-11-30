@@ -2,11 +2,11 @@
 
 **Date**: 2026-11-30
 **Status**: Complete
-**Branch / worktree / PR**: `SPRINT7_TASK7_BE` / `D:/Study Material/7AI-SPRINT7_TASK7_BE` / PR pending creation (recorded below after push)
+**Branch / worktree / PR**: `SPRINT7_TASK7_BE` / `D:/Study Material/7AI-SPRINT7_TASK7_BE` / PR #177
 **Task doc**: committed in `c599999` (`SPRINT7_TASK7_BE_DOC: add task doc`); revisions picked up: `r1` (identical to source)
 **Files Created**: 2 (`studio/src/editorial-cards/motion.ts`, `studio/src/editorial-cards/motion.test.ts`)
 **Files Modified**: 19 (including `prompt-goldens.json` and report)
-**Tests**: All Passing (`226` test files / `1864` tests passed, `0` failed; `14` DB-gated suites / `85` tests skipped)
+**Tests**: All Passing (`226` test files / `1866` tests passed, `0` failed; `14` DB-gated suites / `85` tests skipped)
 
 ---
 
@@ -110,8 +110,9 @@ git -C "D:\Study Material\7AI-SPRINT7_TASK7_BE" diff origin/main -- studio/src a
 - `cd studio && npm run build`: **Passed**
 - `cd studio && npx vitest run src/editorial-cards/render.test.ts`: **Passed** (`4/4` tests)
 - `cd studio && npx vitest run src/agents/prompt-goldens.test.ts src/agents/video-intelligence/long-form-quality.test.ts src/agents/video-generation/long-render.test.ts`: **Passed** (`3` files, `40/40` tests)
-- `cd studio && npx vitest run --maxWorkers=2`: **Passed** (`226` test files passed, `14` DB-gated skipped; `1864` tests passed, `85` skipped)
+- `cd studio && npx vitest run --maxWorkers=2`: **Passed** (`226` test files passed, `14` DB-gated skipped; `1866` tests passed, `85` skipped)
   - Includes `hybrid-render.test.ts` real FFmpeg `over-still` 3.0s (`90` frames exact at `30 fps`) `stat-chart` render verifying `nb_read_frames === 90` and distinct raw RGB24 pixel buffers at frames `5`, `45`, and `80`.
+  - Includes post-review fixes: `buildSceneFramingHint` forwarding `sceneRequirements` (`editorialRole` + `disclosureOffsetMs`) in `long-form.ts` and `index.ts`, shared `renderShortStillOrCardSegment` in both Shorts `'ai-stills'` and `'hybrid'`, `drawbox=color=0x0E1117:t=fill[bg_solid]` in `motion.ts` `'standalone'` mode, and `stat-chart` `displayValue` pixel/char width clamping in `layout.ts` & `render.ts`.
 
 ---
 

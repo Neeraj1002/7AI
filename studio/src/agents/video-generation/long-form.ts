@@ -21,7 +21,7 @@ import { buildStyledScenePrompts, type SceneStyle } from './scene-prompts';
 import { LONG_WORDS_PER_MINUTE, countWords, joinChapterTexts, measuredWordsPerMinute, type ScriptChapter } from '../script-generation/long-form';
 import { narrateChapters, type ChapterSceneRoleSummary, type NarrationPaid } from './long-narration';
 import { buildSrtFromScript } from './subtitles-srt';
-import { extractSceneFramingHint, selectFramingMove, type FramingMove } from './framing';
+import { buildSceneFramingHint, selectFramingMove, type FramingMove } from './framing';
 import { renderProfileFor } from './render-profile';
 import {
   allocateFrames,
@@ -800,10 +800,12 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
     scenes: timeline
       .filter((t) => t.chapterIndex === ci)
       .map((t) => {
-        const baseHint = extractSceneFramingHint(activePlan.sceneMeanings?.scenes[t.sceneIndex]);
         const card = activePlan.editorialCards?.[t.sceneIndex];
-        const isOverStill = card ? resolveCardCompositeMode(card) === 'over-still' : false;
-        const framingHint = card && !isOverStill ? { ...(baseHint ?? {}), critical: true } : baseHint;
+        const framingHint = buildSceneFramingHint({
+          sceneMeaning: activePlan.sceneMeanings?.scenes[t.sceneIndex],
+          sceneRequirement: activePlan.sceneRequirements?.[t.sceneIndex],
+          editorialCard: card,
+        });
         const focalBox = activePlan.focalBoxes?.[t.sceneIndex] ?? undefined;
         const move = selectFramingMove(t.sceneIndex, framingHint, prevMove);
         prevMove = move;

@@ -74,4 +74,19 @@ describe('editorial-cards/motion', () => {
     expect(filter).toContain("enable='gte(t,1.400)'");
     expect(filter).toContain('[outv]');
   });
+
+  it('paints solid backdrop in standalone mode to prevent duplicate card text ghosting during entrance slide', () => {
+    const filter = buildMotionOverlayFilterGraph({
+      baseLabel: 'base',
+      chromeInputIndex: 1,
+      stageInputStartIndex: 2,
+      stageStartSecs: [0.35, 1.4],
+      entranceSec: 0.35,
+      compositeMode: 'standalone',
+      outLabel: 'outv',
+      durationSec: 3.0,
+    });
+    expect(filter).toContain('[base]drawbox=color=0x0E1117:t=fill[bg_solid]');
+    expect(filter).toContain('[bg_solid][chrome_in]overlay=');
+  });
 });

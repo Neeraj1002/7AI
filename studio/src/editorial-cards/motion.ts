@@ -138,6 +138,10 @@ export function buildMotionOverlayFilterGraph(params: {
   if (params.compositeMode === 'over-still') {
     chains.push(`[${base}]eq=brightness=-0.10:saturation=0.85,vignette=PI/5[bg_dim]`);
     base = 'bg_dim';
+  } else {
+    // Paint a clean solid editorial backdrop so sliding chromePath never exposes duplicate static card text underneath.
+    chains.push(`[${base}]drawbox=color=0x0E1117:t=fill[bg_solid]`);
+    base = 'bg_solid';
   }
 
   const d = Math.max(0.05, params.entranceSec).toFixed(3);

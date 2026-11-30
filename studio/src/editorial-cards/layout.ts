@@ -426,7 +426,7 @@ export function validateCardLayout(
         }
         const labelWrap = wrapWordsDeterministic(item.label, isLong ? 26 : 18, 2);
         if (!labelWrap.ok) return { ok: false, reason: `items[${i}].label: ${labelWrap.reason}`, wordCount, minReadableSec };
-        const valWrap = wrapWordsDeterministic(item.displayValue, isLong ? 16 : 12, 1);
+        const valWrap = wrapWordsDeterministic(item.displayValue, isLong ? 12 : 10, 1);
         if (!valWrap.ok) return { ok: false, reason: `items[${i}].displayValue: ${valWrap.reason}`, wordCount, minReadableSec };
       }
     } else if (card.kind === 'split-compare') {
