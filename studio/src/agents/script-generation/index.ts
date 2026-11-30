@@ -1,4 +1,5 @@
 import { renderScriptContext, type ScriptContext } from '../../content-evidence/script-context';
+import { StorySpineSchema, renderStorySpineBlock, type StorySpine } from '../../story-tests/beat-sheet';
 import type { ResolvedDirection } from '../../channel-profile/resolve';
 import { z } from 'zod';
 import { buildJsonRepairMessages, callLLM, CallLedger, describeJsonError, extractJsonObjectText, LLMCutOffError, spendLimitBeforeRetryError, type LLMMessage, type LLMResponse, type RetryGuard } from '../../llm';
@@ -48,6 +49,7 @@ export const ScriptGenerationStoredSchema = ScriptGenerationOutputSchema.extend(
   // True when the word count stayed outside +-20% of the target after the one repair attempt.
   lengthOutOfRange: z.boolean().optional(),
   evidenceRef: EvidenceRefSchema.optional(),
+  storySpine: StorySpineSchema.optional(),
 });
 export type ScriptGenerationOutput = z.infer<typeof ScriptGenerationStoredSchema>;
 
@@ -98,6 +100,7 @@ export type GenerateScriptParams = {
   retryGuard?: RetryGuard;
   // Sprint 5 Task 8 (R7): the narrating voice's measured pace; the word count is planned from it. Long-form only.
   wordsPerMinute?: number;
+  storySpine?: StorySpine;
 };
 
 // Sprint 6 Task 3: the founder's chosen angle reaches the writer as one constraint line in a fixed template. The title and
@@ -143,6 +146,9 @@ export function buildUserMessage(params: GenerateScriptParams): string {
   }
   if (params.scriptStructure) {
     lines.push(`Format structure: ${params.scriptStructure}`);
+  }
+  if (params.storySpine) {
+    lines.push(renderStorySpineBlock(params.storySpine));
   }
   // Sprint 3 Task 9 (R4), now fed by the resolved target (Sprint 4 Task 2 R6).
   //

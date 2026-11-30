@@ -21,6 +21,7 @@ import { findByChannel } from '../../models/repositories/agent-credential.reposi
 import { startPipelineInBackground, continuePipelineInBackground } from '../../run-pipeline/pipeline-runner';
 import { requestCancellation, isCancellationRequested, isActivelyDriven } from '../../run-pipeline/cancellation-registry';
 import { canResolveGate } from '../../run-pipeline/gate-ownership';
+import { checkBriefReadiness } from '../../run-pipeline/brief-preflight';
 import { persistAngleChoice, AngleChoiceError } from '../../run-pipeline/story-tests-stage';
 import { buildStoryTestsView } from '../../story-tests/view';
 import { buildLearningRecord } from '../../story-tests/learning';
@@ -979,6 +980,12 @@ export const runsRouter = router({
         intakeWarnings = chapterPlan.warnings;
         for (const warning of intakeWarnings) console.warn(`[runs.create] ${warning}`);
       }
+      const readiness = checkBriefReadiness({
+        briefText: input.briefText,
+        sources: input.sources,
+        factPolicy: request.profile?.script?.factPolicy ?? 'brief-only',
+      });
+      for (const warning of readiness.warnings) console.warn(`[runs.create] ${warning}`);
       let maxCostUsd: number | undefined;
       let storedEstimate: { estimateUsd: number; retryAllowanceUsd?: number } | undefined;
       if (isLong) {
@@ -1036,7 +1043,7 @@ export const runsRouter = router({
         ...(maxCostUsd !== undefined && { maxCostUsd }),
         // Sprint 5 Task 8 (R8.1): what one clean attempt should cost, and the automatic-retry allowance (D1).
         ...(storedEstimate && storedEstimate),
-        ...(input.sources?.length && { sources: input.sources }),
+        ...(readiness.extractedSources.length > 0 && { sources: readiness.extractedSources }),
         ...(input.formatKey && { formatKey: input.formatKey }),
         ...(intakeWarnings.length > 0 && { intakeWarnings }),
         resolvedOptions,
@@ -1095,6 +1102,29 @@ export const runsRouter = router({
         rangeUsd: estimate.rangeUsd,
         remainingWeeklyUsd,
       };
+    }),
+
+  // Sprint 7 Task 3 (P10 / P23): pre-run advisory readiness check & inline URL extraction.
+  checkBriefReadiness: publicProcedure
+    .input(
+      z.object({
+        channelId: z.string().uuid(),
+        briefText: z.string(),
+        sources: z.array(z.string()).optional(),
+      }),
+    )
+    .query(async ({ input, ctx }) => {
+      const channel = await findChannelById(input.channelId);
+      if (!channel) badRequest(`Channel ${input.channelId} not found`);
+      if (channel.tenantId !== ctx.tenantId) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: `You are not allowed to check a brief for channel ${input.channelId}` });
+      }
+      const request = await resolveVideoRequest(channel, { videoKind: 'short' });
+      return checkBriefReadiness({
+        briefText: input.briefText,
+        sources: input.sources,
+        factPolicy: request.profile?.script?.factPolicy ?? 'brief-only',
+      });
     }),
 
   // Sprint 5 Task 8 (R7): where a script will land, judged against the run's target. Used by the Gate 1 edit

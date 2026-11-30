@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { synthesizeSpeech, transcribe, resolveMediaPurpose, resolveNarrationDirection, type TranscriptSegment } from '../../media';
+import { resolvePairedQuoteVoice } from '../../media/voice-catalog.config';
 import { env } from '../../config/env';
 import { execFileWithAbort } from '../../run-pipeline/abort-exec';
 import { NonTransientStageError, TransientStageError } from '../../run-pipeline/retry-with-backoff';
@@ -67,6 +68,31 @@ export function splitIntoChunks(text: string, maxChars = TTS_CHUNK_MAX_CHARS): s
   return chunks;
 }
 
+export type SpeakerRole = 'narrator' | 'quote';
+
+export function segmentChapterQuotes(text: string): Array<{ speakerRole: SpeakerRole; text: string }> {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  const pattern = /(\[quote\][\s\S]*?\[\/quote\]|["“][^"”]{20,}["”])/g;
+  const segments: Array<{ speakerRole: SpeakerRole; text: string }> = [];
+  let lastIndex = 0;
+  for (const match of trimmed.matchAll(pattern)) {
+    const idx = match.index ?? 0;
+    if (idx > lastIndex) {
+      const before = trimmed.slice(lastIndex, idx).trim();
+      if (before) segments.push({ speakerRole: 'narrator', text: before });
+    }
+    const rawQuote = match[0].replace(/^\[quote\]|\[\/quote\]$/g, '').trim();
+    if (rawQuote) segments.push({ speakerRole: 'quote', text: rawQuote });
+    lastIndex = idx + match[0].length;
+  }
+  if (lastIndex < trimmed.length) {
+    const tail = trimmed.slice(lastIndex).trim();
+    if (tail) segments.push({ speakerRole: 'narrator', text: tail });
+  }
+  return segments.length > 0 ? segments : [{ speakerRole: 'narrator', text: trimmed }];
+}
+
 export type NarrationChunk = {
   chapterIndex: number;
   chunkIndex: number;
@@ -75,6 +101,8 @@ export type NarrationChunk = {
   characterCount: number;
   startSec: number;
   endSec: number;
+  speakerRole?: SpeakerRole;
+  voice?: string;
 };
 
 export type ChapterTiming = { title: string; startSec: number; endSec: number };
@@ -126,10 +154,13 @@ export function chunkKey(
   ttsModel: string,
   effectiveDirection: string | null | undefined,
   text: string,
+  speakerRole: SpeakerRole = 'narrator',
 ): string {
+  const parts = [voice ?? '', ttsModel, effectiveDirection ?? '', text];
+  if (speakerRole !== 'narrator') parts.push(speakerRole);
   return crypto
     .createHash('sha256')
-    .update([voice ?? '', ttsModel, effectiveDirection ?? '', text].join('\u0000'))
+    .update(parts.join('\u0000'))
     .digest('hex')
     .slice(0, 32);
 }
@@ -161,8 +192,12 @@ async function silenceFile(dir: string, seconds: number): Promise<string> {
 
 // Joins the pieces in order into one mp3 at a common format (so a stub or a differently-encoded
 // chunk cannot desync the concat).
-async function joinAudio(inputs: string[], outputPath: string, signal?: AbortSignal): Promise<void> {
-  const labels = inputs.map((_, i) => `[${i}:a]aresample=24000,aformat=sample_fmts=fltp:channel_layouts=mono[a${i}]`);
+async function joinAudio(inputs: string[], outputPath: string, signal?: AbortSignal, normalizeSegments = false): Promise<void> {
+  const labels = inputs.map((p, i) => {
+    const isSilence = path.basename(p).startsWith('silence-');
+    const norm = normalizeSegments && !isSilence ? 'loudnorm=I=-16:TP=-1.5:LRA=11,' : '';
+    return `[${i}:a]${norm}aresample=24000,aformat=sample_fmts=fltp:channel_layouts=mono[a${i}]`;
+  });
   const filter = `${labels.join(';')};${inputs.map((_, i) => `[a${i}]`).join('')}concat=n=${inputs.length}:v=0:a=1[out]`;
   await execFileWithAbort(env.FFMPEG_PATH, [
     '-y', ...inputs.flatMap((p) => ['-i', p]), '-filter_complex', filter, '-map', '[out]', '-c:a', 'libmp3lame', '-b:a', '128k', outputPath,
@@ -178,6 +213,8 @@ export type ChapterSceneRoleSummary = {
 export async function narrateChapters(params: {
   chapters: ScriptChapter[];
   voice?: string;
+  quoteVoice?: string;
+  multiVoice?: boolean;
   direction?: string | null;
   presetKey?: string | null;
   chapterSceneRoles?: ChapterSceneRoleSummary[];
@@ -189,7 +226,7 @@ export async function narrateChapters(params: {
   signal?: AbortSignal;
 }): Promise<LongNarration> {
   await fs.mkdir(params.workDir, { recursive: true });
-  const ttsModel = resolveMediaPurpose('tts', params.voice).model;
+  const quoteVoice = params.multiVoice ? (params.quoteVoice ?? resolvePairedQuoteVoice(params.voice)) : undefined;
   const chunks: NarrationChunk[] = [];
   const words: TranscriptSegment[] = [];
   const pieces: string[] = [];
@@ -218,17 +255,27 @@ export async function narrateChapters(params: {
       chapterCount: params.chapters.length,
       scenePurposes: params.chapterSceneRoles?.[ci]?.purposes,
     });
-    const texts = splitIntoChunks(chapter.text);
-    if (texts.length === 0) throw new NonTransientStageError(`Chapter ${ci + 1} ("${chapter.title}") has no text to narrate`);
+    const rawSegments = params.multiVoice
+      ? segmentChapterQuotes(chapter.text)
+      : [{ speakerRole: 'narrator' as const, text: chapter.text }];
+    const segmentChunks: Array<{ speakerRole: SpeakerRole; text: string; voice: string | undefined }> = [];
+    for (const seg of rawSegments) {
+      const segVoice = seg.speakerRole === 'quote' ? quoteVoice : params.voice;
+      for (const piece of splitIntoChunks(seg.text)) {
+        segmentChunks.push({ speakerRole: seg.speakerRole, text: piece, voice: segVoice });
+      }
+    }
+    if (segmentChunks.length === 0) throw new NonTransientStageError(`Chapter ${ci + 1} ("${chapter.title}") has no text to narrate`);
 
-    for (let ki = 0; ki < texts.length; ki += 1) {
+    for (let ki = 0; ki < segmentChunks.length; ki += 1) {
       params.signal?.throwIfAborted();
-      const text = texts[ki];
+      const { text, speakerRole, voice: segVoice } = segmentChunks[ki];
+      const segTtsModel = resolveMediaPurpose('tts', segVoice).model;
       if (ki > 0) {
         pieces.push(await silenceFile(params.workDir, CHUNK_GAP_SECONDS));
         cursor += CHUNK_GAP_SECONDS;
       }
-      const key = chunkKey(params.voice, ttsModel, effectiveDirection, text);
+      const key = chunkKey(segVoice, segTtsModel, effectiveDirection, text, speakerRole);
       const audioPath = path.join(params.workDir, `${key}.mp3`);
       const metaPath = path.join(params.workDir, `${key}.json`);
       let meta: CachedChunk | undefined;
@@ -254,7 +301,7 @@ export async function narrateChapters(params: {
         if (!ttsMeta) {
           const tts = await withChunkRetry(`${label} TTS`, () =>
             synthesizeSpeech(text, {
-              voice: params.voice,
+              voice: segVoice,
               ...(effectiveDirection ? { direction: effectiveDirection } : {}),
             }),
           );
@@ -298,13 +345,14 @@ export async function narrateChapters(params: {
       const offsetMs = Math.round(cursor * 1000);
       for (const w of meta.words) words.push({ text: w.text, startMs: w.startMs + offsetMs, endMs: w.endMs + offsetMs });
       pieces.push(audioPath);
-      chunks.push({ chapterIndex: ci, chunkIndex: ki, text, audioPath, characterCount: meta.characterCount, startSec: cursor, endSec: cursor + duration });
+      chunks.push({ chapterIndex: ci, chunkIndex: ki, text, audioPath, characterCount: meta.characterCount, startSec: cursor, endSec: cursor + duration, speakerRole, voice: segVoice });
       cursor += duration;
     }
     chapterTimings.push({ title: chapter.title, startSec: chapterStart, endSec: cursor });
   }
 
-  await joinAudio(pieces, params.outputPath, params.signal);
+  const usedQuoteVoice = chunks.some((c) => c.speakerRole === 'quote');
+  await joinAudio(pieces, params.outputPath, params.signal, Boolean(params.multiVoice && usedQuoteVoice));
   const durationSeconds = await probeAudioDurationSeconds(params.outputPath);
   return { audioPath: params.outputPath, durationSeconds, chapterTimings, chunks, words, ...totals };
 }

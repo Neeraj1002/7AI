@@ -8,6 +8,8 @@ import { STILL_SIZE_LANDSCAPE } from '../../ai-visuals/sizes';
 import { stillsCacheDir } from '../../ai-visuals/cache';
 import { resolveAiVisualsPurpose, resolveImagePricing } from '../../ai-visuals/registry';
 import { pickAudioBedTracks } from '../../audio-bed';
+import { creditLinesForSfx, ensureSfxAssetFile, findSfxAsset, type SfxAsset } from '../../audio-bed/sfx-manifest';
+import { buildAudioCueSheet } from './sfx-cues';
 import { creditLinesForBeds } from '../../long-form/credits';
 import type { AudioSilenceWindow } from './audio-mix';
 import { env } from '../../config/env';
@@ -138,6 +140,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
   const narration = await narrateChapters({
     chapters: params.chapters,
     voice: params.voice,
+    multiVoice: true,
     presetKey: params.presetKey,
     chapterSceneRoles,
     workDir: path.join(workDir, 'narration'),
@@ -175,14 +178,35 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
       silenceWindows.push({ startSec: Math.max(0, nextStart - 1.4), endSec: nextStart, fadeSec: 0.35 });
     }
   }
+  const audioCues = buildAudioCueSheet({
+    chapterTimings: narration.chapterTimings,
+    silenceWindows,
+    totalDurationSec: narration.durationSeconds,
+  });
+  const sfxDir = path.join(workDir, 'sfx');
+  const resolvedSfxCues: Array<{ filePath: string; delayMs: number; gainDb: number }> = [];
+  const usedSfxAssets: SfxAsset[] = [];
+  for (const cue of audioCues) {
+    const asset = findSfxAsset(cue.kind);
+    if (!asset) continue;
+    try {
+      const filePath = await ensureSfxAssetFile(asset, sfxDir);
+      resolvedSfxCues.push({ filePath, delayMs: Math.round(cue.timestampSec * 1000), gainDb: cue.gainDb });
+      usedSfxAssets.push(asset);
+    } catch (err) {
+      console.warn(`[video_generation] optional SFX cue ${cue.assetId} omitted: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
   const mixed = await mixLongAudio({
     voicePath: narration.audioPath,
     voiceDurationSeconds: narration.durationSeconds,
     tailSeconds: END_TAIL_SECONDS,
     bedTracks,
     ...(silenceWindows.length > 0 && { silenceWindows }),
+    ...(resolvedSfxCues.length > 0 && { sfxCues: resolvedSfxCues }),
     workDir,
     outputPath: path.join(workDir, `mixed-${params.attemptNumber}.m4a`),
+    signal: params.signal,
   });
 
   // 3. Subtitles from the exact script text. Fails the run loudly if they cannot be built.
@@ -768,7 +792,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
   const transcriptionEntry = resolveMediaPurpose('transcription');
   const stillsPaidUsd = Number(stills.costUsd);
   const audioBeds = mixed.usedTracks.map((t) => t.label);
-  const bedCredits = creditLinesForBeds(mixed.usedTracks);
+  const bedCredits = [...new Set([...creditLinesForBeds(mixed.usedTracks), ...creditLinesForSfx(usedSfxAssets)])];
   return {
     output: {
       videoPath,

@@ -1,5 +1,6 @@
 import { NonTransientStageError } from '../run-pipeline/retry-with-backoff';
-import { assertEvidenceRef, buildEvidencePacket, validateEvidenceArguments, validateEvidencePacket,
+import type { FetchedSourceResult } from './fetcher';
+import { assertEvidenceRef, buildAuthorizedEvidencePacket, buildEvidencePacket, validateEvidenceArguments, validateEvidencePacket,
   type EvidencePacket, type FactPolicy } from './packet';
 
 export type EvidenceSelection = {
@@ -38,6 +39,7 @@ export function generationEvidenceSnapshot(params: {
   briefText: string;
   factPolicy: FactPolicy;
   sources?: string[];
+  fetchedSources?: FetchedSourceResult[];
   videoKind?: 'short' | 'long';
 }): EvidenceSelection {
   const previous = object(params.previousInput);
@@ -64,8 +66,18 @@ export function generationEvidenceSnapshot(params: {
       provenance: briefText && factPolicy && sources
         ? 'legacy-generation-input' : 'legacy-input-incomplete' };
   }
-  const evidence = buildEvidencePacket({ briefText: params.briefText,
-    factPolicy: params.videoKind === 'long' ? 'brief-only' : params.factPolicy, sources: params.sources });
+  const effectivePolicy = params.videoKind === 'long' ? 'brief-only' : params.factPolicy;
+  const evidence = params.fetchedSources?.length
+    ? buildAuthorizedEvidencePacket({
+        briefText: params.briefText,
+        factPolicy: effectivePolicy,
+        fetchedSources: params.fetchedSources,
+      })
+    : buildEvidencePacket({
+        briefText: params.briefText,
+        factPolicy: effectivePolicy,
+        sources: params.sources,
+      });
   return { evidence, briefText: evidence.briefText, factPolicy: evidence.factPolicy,
     sources: evidence.sources.map(s => s.citation), provenance: 'packet-v1' };
 }

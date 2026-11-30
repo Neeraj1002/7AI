@@ -4,6 +4,20 @@ import fs from "node:fs/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { env } from "../../config/env";
+import {
+  checkAsrScriptIntelligibility,
+  checkChunkJoinContinuity,
+  extractHighSignalProperNouns,
+  runAudioQa,
+  type AudioDefect,
+} from "./audio-qa";
+export {
+  checkAsrScriptIntelligibility,
+  checkChunkJoinContinuity,
+  extractHighSignalProperNouns,
+  runAudioQa,
+  type AudioDefect,
+};
 import { type LLMResponse, type RetryGuard } from "../../llm";
 import { callLLMJson, type CallLLMJsonResult, type JsonAttemptFailure } from "../../llm/json";
 import type { ChapterTiming } from "../../long-form/chapters";
@@ -304,6 +318,7 @@ export type VideoIntelligenceOutcome = {
   // deterministic fail); undefined only when the failure came before it.
   qualityMetrics?: QualityMetrics;
   visualDefects?: VisualDefect[];
+  audioDefects?: AudioDefect[];
   multipleDefects?: boolean;
   optionalSuggestions?: OptionalSuggestion[];
   technicalFindings?: TechnicalFinding[];
@@ -397,6 +412,12 @@ export async function reviewVideo(params: {
     silenceWindows: params.silenceWindows,
     uninspectedMoments: selection.uninspectedMoments,
   });
+  const audioQa = params.captionCues?.length
+    ? await runAudioQa({
+        scriptText: params.scriptText,
+        transcriptWords: params.captionCues,
+      })
+    : undefined;
 
   if (!technical.passed) {
     return {
@@ -464,12 +485,16 @@ Sampled frame timestamps: ${JSON.stringify(sampleTimestamps)}` : ''}`,
       ],
     }),
   );
-  return outcomeFromJson(json, deterministic.metrics, sampleTimestamps, sampledSceneMap, {
+  const outcome = outcomeFromJson(json, deterministic.metrics, sampleTimestamps, sampledSceneMap, {
     uninspectedMoments: selection.uninspectedMoments,
     uncertainChecks: technical.uncertainChecks,
     limits: selection.limits,
     clueExposureResults: technical.clueExposureResults,
   });
+  return {
+    ...outcome,
+    ...(audioQa && audioQa.defects.length > 0 && { audioDefects: audioQa.defects }),
+  };
 }
 
 // The model's reply (or its absence) as an outcome. Pure, so the not_run and re-ask paths are testable without a render.

@@ -18,7 +18,7 @@ import { FormatSheet } from '../../components/FormatSheet';
 import { SegmentedControl } from '../../components/SegmentedControl';
 import { flags } from '../../lib/feature-flags';
 import { LENGTHS, useOptionLists } from '../../lib/pipeline-options';
-import { MAX_SOURCES, formatKeyField, validateSources } from '../../lib/brief-extras';
+import { MAX_SOURCES, evaluateBriefReadiness, extractLinksFromBriefText, formatKeyField, validateSources } from '../../lib/brief-extras';
 import { canEditChannelProfile, formatLengthLabel, formatLengthNote } from '../../lib/formats';
 import { useAuth } from '../../lib/auth';
 import { DropdownField } from '../../components/DropdownField';
@@ -86,6 +86,21 @@ export default function NewBriefScreen() {
   const [musicOpen, setMusicOpen] = useState(false);
   // Sprint 4 FE E3 (sources) and E4 (format). Freeform = no format; `formatKey` is only ever sent when one is picked.
   const [sources, setSources] = useState<string[]>([]);
+  const [dismissedLinks, setDismissedLinks] = useState<string[]>([]);
+  const briefReadiness = evaluateBriefReadiness({ briefText, sources });
+  const settledBrief = useDebouncedValue(briefText.trim(), 400);
+  const readinessQuery = useQuery({
+    ...trpc.runs.checkBriefReadiness.queryOptions(
+      selectedChannelId && settledBrief.length > 0
+        ? { channelId: selectedChannelId, briefText: settledBrief, sources }
+        : skipToken,
+    ),
+    retry: false,
+  });
+  const readinessWarnings = readinessQuery.data?.warnings ?? briefReadiness.warnings;
+  const detectedBriefLinks = extractLinksFromBriefText(briefText).filter(
+    (link) => !sources.includes(link) && !dismissedLinks.includes(link),
+  );
   const [formatKey, setFormatKey] = useState<string | null>(null);
   const [formatsOpen, setFormatsOpen] = useState(false);
   // Sprint 4 FE N3 R1 — Type (Shorts | Video), the Video length and the Video's spend limit.
@@ -224,7 +239,7 @@ export default function NewBriefScreen() {
     // zod enums are still the real validation, this just satisfies the
     // client's stricter input type for a value that only ever actually
     // originates from that same server list or its static fallback.
-    const checked = validateSources(sources);
+    const checked = validateSources(extractLinksFromBriefText(briefText, sources));
     if (checked.error) {
       setServerPlace('general');
       setError(checked.error);
@@ -352,6 +367,33 @@ export default function NewBriefScreen() {
         scrollEnabled
       />
       <Text style={styles.tip}>Tip: the more specific the angle, the better the script.</Text>
+      {readinessWarnings.map((w, idx) => (
+        <View key={idx} style={styles.warnStrip}>
+          <Feather name="alert-triangle" size={16} color={color.warnText} />
+          <Text style={styles.warnStripText}>{w}</Text>
+        </View>
+      ))}
+      {detectedBriefLinks.length > 0 ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+          {detectedBriefLinks.map((link) => (
+            <View key={link} style={{ flexDirection: 'row', alignItems: 'center', gap: space.xs }}>
+              <FormatChip
+                label={`+ ${link.replace(/^https?:\/\//, '').slice(0, 28)}`}
+                active={false}
+                onPress={() => setSources((prev) => (prev.length < MAX_SOURCES ? [...prev, link] : prev))}
+              />
+              <Pressable
+                onPress={() => setDismissedLinks((prev) => [...prev, link])}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel={`Dismiss detected link ${link}`}
+              >
+                <Feather name="x" size={14} color={color.muted} />
+              </Pressable>
+            </View>
+          ))}
+        </ScrollView>
+      ) : null}
 
       <Text style={styles.label}>
         Sources <Text style={styles.optionalNote}>· optional</Text>

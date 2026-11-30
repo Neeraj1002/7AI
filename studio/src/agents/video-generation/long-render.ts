@@ -425,8 +425,10 @@ export async function mixLongAudio(params: {
   bedTracks?: AudioBedTrack[];
   chapterBedTracks?: ChapterBedSegment[];
   silenceWindows?: AudioSilenceWindow[];
+  sfxCues?: Array<{ filePath: string; delayMs: number; gainDb: number }>;
   workDir: string;
   outputPath: string;
+  signal?: AbortSignal;
 }): Promise<MixedAudio> {
   let bedPath: string | undefined;
   let bedChain: string[] = [];
@@ -446,6 +448,12 @@ export async function mixLongAudio(params: {
     usedTracks = built.usedTracks;
     bedGainDb = computeBedGainDb(await measureIntegratedLufs(params.voicePath), await measureIntegratedLufs(bedPath));
   }
+  const sfxStartIndex = bedPath ? 2 : 1;
+  const sfxInputs = (params.sfxCues ?? []).map((c, idx) => ({
+    inputIndex: sfxStartIndex + idx,
+    delayMs: c.delayMs,
+    gainDb: c.gainDb,
+  }));
   const graphBase = {
     voiceInputIndex: 0,
     bedInputIndex: bedPath ? 1 : undefined,
@@ -453,8 +461,14 @@ export async function mixLongAudio(params: {
     tailSeconds: params.tailSeconds,
     voiceDurationSeconds: params.voiceDurationSeconds,
     silenceWindows: params.silenceWindows,
+    ...(sfxInputs.length > 0 && { sfxInputs }),
   };
-  const inputs = ['-i', params.voicePath, ...(bedPath ? ['-i', bedPath] : [])];
+  const inputs = [
+    '-i',
+    params.voicePath,
+    ...(bedPath ? ['-i', bedPath] : []),
+    ...(params.sfxCues ?? []).flatMap((c) => ['-i', c.filePath]),
+  ];
 
   let measured: MeasuredLoudness | undefined;
   try {
@@ -473,7 +487,7 @@ export async function mixLongAudio(params: {
     '-map', '[outa]',
     '-c:a', QUALITY_SPEC.audio.codec, '-b:a', `${QUALITY_SPEC.audio.bitrateKbps}k`, '-ar', String(QUALITY_SPEC.audio.sampleRate),
     params.outputPath,
-  ]);
+  ], undefined, params.signal);
   return { audioPath: params.outputPath, durationSeconds: await probeSeconds(params.outputPath), bedChain, usedTracks, bedGainDb, measured };
 }
 
