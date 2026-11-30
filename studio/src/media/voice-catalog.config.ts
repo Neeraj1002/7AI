@@ -68,6 +68,34 @@ export const VOICE_CATALOG: VoiceCatalogEntry[] = [
   v('marin-documentary', 'Marin (documentary)', ['documentary', 'natural', 'warm'], { providerVoiceId: 'marin', defaultDirection: DOCUMENTARY }),
 ];
 
+// Sprint 7 Task 2 (G6): curated acoustic contrast pairing for secondary verbatim quote attribution.
+const PAIRED_QUOTE_VOICE_MAP: Record<string, string> = {
+  alloy: 'cedar',
+  ash: 'alloy',
+  ballad: 'sage',
+  'ballad-documentary': 'sage',
+  coral: 'onyx',
+  echo: 'nova',
+  fable: 'alloy',
+  marin: 'echo',
+  'marin-documentary': 'echo',
+  nova: 'onyx',
+  onyx: 'alloy',
+  sage: 'marin',
+  shimmer: 'cedar',
+  verse: 'sage',
+};
+
+export function resolvePairedQuoteVoice(primaryVoiceId?: string): string {
+  const enabledIds = new Set(VOICE_CATALOG.filter((e) => e.enabled).map((e) => e.id));
+  const candidate = primaryVoiceId ? PAIRED_QUOTE_VOICE_MAP[primaryVoiceId] : undefined;
+  if (candidate && enabledIds.has(candidate) && candidate !== primaryVoiceId) {
+    return candidate;
+  }
+  const fallback = VOICE_CATALOG.find((e) => e.enabled && e.id !== primaryVoiceId);
+  return fallback?.id ?? primaryVoiceId ?? 'alloy';
+}
+
 // The two fixed preview sentences: one sad, one hopeful (R10 Part B).
 export const VOICE_PREVIEW_SENTENCES = {
   sad: 'The factory floors grew quiet, and nobody could say whether the company would survive.',

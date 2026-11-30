@@ -41,9 +41,12 @@ import { makeLlmRetryGuard } from './llm-retry-guard';
 import { isInvalidGrant, noteYoutubeAuthFailure, YOUTUBE_RECONNECT_MESSAGE } from '../manage-channels/youtube-auth-health';
 import { failedCallMetadata, failureOutputFromError, failureUsageEvents, llmUsageRows, type FailureUsageFields } from './stage-failure';
 import { chosenAngleOf } from '../story-tests/view';
+import { buildStorySpine } from '../story-tests/beat-sheet';
 import { generateScript, constraintsWithAngle, ScriptGenerationStoredSchema, type ScriptGenerationOutput } from '../agents/script-generation';
 import { evidenceRef, factualBaseline } from '../content-evidence/packet';
+import { fetchSourceExcerpt, type FetchedSourceResult } from '../content-evidence/fetcher';
 import { generationEvidenceSnapshot, reviewEvidenceSnapshot } from '../content-evidence/stage-snapshot';
+import { extractUrlsFromText } from './brief-preflight';
 import { joinChapterTexts, parseChapterSheet } from '../agents/script-generation/long-form';
 export { runScriptReviewStage } from './script-review-stage';
 import { ScriptContextSchema } from '../content-evidence/script-context';
@@ -285,13 +288,38 @@ export async function runIntakeStage(runId: string): Promise<PipelineRun> {
     const pauseForAngle = storyTests?.angleStep.status === 'waiting';
     // Sprint 6 Task 3 (Part C): the pipeline-version tags, written now and never edited. Present with the feature on or off.
     const pipelineTags = buildPipelineTags({ storyTestsOn: true, buildCommit: await resolveCommit(), direction: (await loadResolvedConfig(run)).direction });
+    // Sprint 7 Task 3 (P10 + R2): extract inline URLs and fetch bounded SSRF-safe excerpts for script_generation.
+    const extractedSources = extractUrlsFromText(run.briefText, run.creationOptions?.sources ?? []);
+    const fetchedSources: FetchedSourceResult[] | undefined =
+      env.INTAKE_STAGE_STUB !== '1' && extractedSources.length > 0
+        ? await Promise.all(
+            extractedSources.map((url) =>
+              fetchSourceExcerpt(url).catch((err) => ({
+                citation: url,
+                status: 'citation-only' as const,
+                availability: 'unfetched' as const,
+                reason: err instanceof Error ? err.message : String(err),
+              })),
+            ),
+          )
+        : undefined;
 
     // Persist-before-advance: the stage's completion and the run's advance are
     // written together, in one transaction — this is what makes resumability
     // possible after a restart, without a window where currentStage lags what
     // pipeline_stages actually shows (B1 fix).
     const advanced = await prisma.$transaction(async (tx) => {
-      await completeStage(stage.id, { ...output, ...(storyTests && { storyTests }), pipelineTags }, tx);
+      await completeStage(
+        stage.id,
+        {
+          ...output,
+          ...(storyTests && { storyTests }),
+          ...(extractedSources.length > 0 && { extractedSources }),
+          ...(fetchedSources?.length && { fetchedSources }),
+          pipelineTags,
+        },
+        tx,
+      );
       return await updatePipelineRun(
         runId,
         {
@@ -347,13 +375,38 @@ export async function runScriptGenerationStage(runId: string): Promise<PipelineR
   // Sprint 4 Task 2: guide, length, fact policy and banned lists come from the
   // resolved config of the profile this run was created against.
   const config = await loadResolvedConfig(run);
-  const evidenceSelection = generationEvidenceSnapshot({ previousInput: previousAttempt?.input,
-    previousOutput: previousAttempt?.output, briefText: run.briefText, factPolicy: config.factPolicy,
-    sources: run.creationOptions?.sources, videoKind: config.videoKind });
+  const intakeOutput = (await findLatestCompletedAttempt(runId, 'intake'))?.output as
+    | { extractedSources?: string[]; fetchedSources?: FetchedSourceResult[] }
+    | null
+    | undefined;
+  const evidenceSelection = generationEvidenceSnapshot({
+    previousInput: previousAttempt?.input,
+    previousOutput: previousAttempt?.output,
+    briefText: run.briefText,
+    factPolicy: config.factPolicy,
+    sources: intakeOutput?.extractedSources ?? run.creationOptions?.sources,
+    fetchedSources: intakeOutput?.fetchedSources,
+    videoKind: config.videoKind,
+  });
   // Sprint 6 Task 3: a chosen angle adds one constraint line. No chosen angle (switch off, skipped, not run): the list is
   // the intake's own, unchanged.
   // The intake is read only with the switch on, so the old path does no new work.
-  const chosenAngle = chosenAngleOf((await findLatestCompletedAttempt(runId, 'intake'))?.output);
+  const chosenAngle = chosenAngleOf(intakeOutput);
+  const storySpine = buildStorySpine({
+    topic: run.intakeParsed.topic,
+    competingHooks: chosenAngle ? [chosenAngle.promise, `What happened with ${run.intakeParsed.topic}`] : undefined,
+    beats: [
+      {
+        openLoop: chosenAngle?.promise ?? `Why ${run.intakeParsed.topic} matters`,
+        want: `Understand ${run.intakeParsed.topic}`,
+        obstacle: 'Unverified assumptions and missing context',
+        turn: 'Examine the documented sequence of events',
+        payoff: 'Deliver the verified resolution cleanly',
+        pacingIntent: 'hook-fast',
+        ...(evidenceSelection.sources?.[0] ? { evidenceRef: 'source-1' } : {}),
+      },
+    ],
+  });
   const stageInput = {
     topic: run.intakeParsed.topic,
     constraints: constraintsWithAngle(run.intakeParsed.constraints, chosenAngle),
@@ -472,10 +525,15 @@ export async function runScriptGenerationStage(runId: string): Promise<PipelineR
         scriptStructure: stageInput.scriptStructure,
         ...(stageInput.evidence && { evidence: stageInput.evidence }),
         ...(stageInput.sources !== undefined && { sources: stageInput.sources }),
+        storySpine,
         ...(config.videoKind === 'long' && { videoKind: 'long' as const, wordsPerMinute: (await resolveVoicePace(run.tenantId, config.audioDefaultVoice)).wordsPerMinute }),
       });
       await bookCalls(calls.flatMap(llmUsageRows));
-      return stageInput.evidence ? { ...output, evidenceRef: evidenceRef(stageInput.evidence) } : output;
+      return {
+        ...output,
+        storySpine,
+        ...(stageInput.evidence ? { evidenceRef: evidenceRef(stageInput.evidence) } : {}),
+      };
     } catch (error) {
       await bookCalls(failureUsageEvents(error));
       throw error;
@@ -1695,6 +1753,7 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
           ...(outcome.reasonCode && { reasonCode: outcome.reasonCode }),
           ...(outcome.qualityMetrics && { qualityMetrics: outcome.qualityMetrics }),
           ...(outcome.visualDefects?.length && { visualDefects: outcome.visualDefects }),
+          ...(outcome.audioDefects?.length && { audioDefects: outcome.audioDefects }),
           ...(outcome.optionalSuggestions?.length && { optionalSuggestions: outcome.optionalSuggestions }),
           ...(outcome.technicalFindings?.length && { technicalFindings: outcome.technicalFindings }),
           ...(outcome.uninspectedMoments?.length && { uninspectedMoments: outcome.uninspectedMoments }),

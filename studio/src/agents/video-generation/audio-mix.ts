@@ -76,6 +76,12 @@ export function buildBedSilenceFilter(
   return `volume='1-0.937*${envelope}':eval=frame`;
 }
 
+export type SfxStemInput = {
+  inputIndex: number;
+  delayMs: number;
+  gainDb: number;
+};
+
 export function buildAudioFilterGraph(params: {
   voiceInputIndex: number;
   bedInputIndex?: number;
@@ -91,6 +97,7 @@ export function buildAudioFilterGraph(params: {
   tailSeconds?: number;
   voiceDurationSeconds?: number;
   silenceWindows?: AudioSilenceWindow[];
+  sfxInputs?: SfxStemInput[];
 }): string {
   const out = params.outLabel ?? 'outa';
   const { bed } = QUALITY_SPEC;
@@ -104,8 +111,25 @@ export function buildAudioFilterGraph(params: {
     ? `loudnorm=I=${QUALITY_SPEC.loudness.targetLufs}:TP=${QUALITY_SPEC.loudness.normalizeTruePeakDb}:LRA=${QUALITY_SPEC.loudness.normalizeLra}:print_format=json`
     : `${loudnormFilter(params.measured)},aresample=${QUALITY_SPEC.audio.sampleRate}`;
 
+  const sfxChains: string[] = [];
+  const sfxLabels: string[] = [];
+  (params.sfxInputs ?? []).forEach((sfx, idx) => {
+    const label = `sfx${idx}`;
+    const delay = Math.max(0, Math.round(sfx.delayMs));
+    sfxChains.push(`[${sfx.inputIndex}:a]${STEREO},adelay=${delay}|${delay},volume=${sfx.gainDb.toFixed(1)}dB[${label}]`);
+    sfxLabels.push(`[${label}]`);
+  });
+
   if (params.bedInputIndex === undefined) {
-    return `[${params.voiceInputIndex}:a]${STEREO}${voicePad},${finalStage}[${out}]`;
+    if (sfxChains.length === 0) {
+      return `[${params.voiceInputIndex}:a]${STEREO}${voicePad},${finalStage}[${out}]`;
+    }
+    return [
+      `[${params.voiceInputIndex}:a]${STEREO}${voicePad}[voice]`,
+      ...sfxChains,
+      `[voice]${sfxLabels.join('')}amix=inputs=${1 + sfxLabels.length}:duration=first:normalize=0[mix]`,
+      `[mix]${finalStage}[${out}]`,
+    ].join(';');
   }
   const silenceFilter = buildBedSilenceFilter(params.silenceWindows, params.voiceDurationSeconds);
   const bedChain = silenceFilter
@@ -116,7 +140,8 @@ export function buildAudioFilterGraph(params: {
     bedChain,
     `[bedq][key]sidechaincompress=threshold=${bed.sidechainThreshold}:ratio=${bed.sidechainRatio}:attack=${bed.sidechainAttackMs}:release=${bed.sidechainReleaseMs}[ducked]`,
     ...(bedFade ? [bedFade] : []),
-    `[voice][${bedFade ? 'duckedf' : 'ducked'}]amix=inputs=2:duration=first:normalize=0[mix]`,
+    ...sfxChains,
+    `[voice][${bedFade ? 'duckedf' : 'ducked'}]${sfxLabels.join('')}amix=inputs=${2 + sfxLabels.length}:duration=first:normalize=0[mix]`,
     `[mix]${finalStage}[${out}]`,
   ].join(';');
 }

@@ -5,6 +5,7 @@ import { sumUsageCostForRun } from '../models/repositories/usage-event.repositor
 import { findLatestCompletedAttempt } from '../models/repositories/pipeline-stage.repository';
 import { env } from '../config/env';
 import { loadResolvedConfig } from './resolved-config';
+import { checkBriefReadiness } from './brief-preflight';
 import {
   defaultPreflightDeps,
   describePreflightIssues,
@@ -39,6 +40,16 @@ export async function preflightGate(
   const channel = await findChannelById(run.channelId);
   if (!channel) return null; // the stage reports a missing channel itself
   const config = await loadResolvedConfig(run);
+  if (stage === 'intake') {
+    const readiness = checkBriefReadiness({
+      briefText: run.briefText,
+      sources: run.creationOptions?.sources,
+      factPolicy: config.factPolicy,
+    });
+    for (const warning of readiness.warnings) {
+      console.warn(`[preflight] run ${run.id}: ${warning}`);
+    }
+  }
   const credential = stage === 'intake' || stage === 'publishing' ? await findByChannel(channel.id) : null;
   const issues = await runPreflight(
     {
