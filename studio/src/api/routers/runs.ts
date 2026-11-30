@@ -2066,16 +2066,43 @@ export const runsRouter = router({
         throw new TRPCError({ code: 'FORBIDDEN', message: `You are not allowed to repurpose run ${input.runId}` });
       }
       const videoStage = await findLatestCompletedAttempt(input.runId, 'video_generation');
-      const videoOut = videoStage?.output as { videoPath?: string; sceneMapping?: { scenes?: Array<{ sceneId: string; startSec: number; endSec: number }> } } | null;
+      const videoOut = videoStage?.output as { videoPath?: string } | null;
       if (!videoOut?.videoPath) {
         throw new TRPCError({ code: 'PRECONDITION_FAILED', message: `Run ${input.runId} has no completed video yet` });
       }
+      const attempt = videoStage?.attemptNumber ?? 1;
+      const videoDir = path.dirname(videoOut.videoPath);
+      const mappingPath = path.join(videoDir, `${attempt}.scene-mapping.json`);
+      const transcriptPath = path.join(videoDir, `${attempt}.transcript.json`);
+      let scenes: Array<{
+        sceneId: string;
+        startSec: number;
+        endSec: number;
+        focalBox?: { x0: number; y0: number; x1: number; y1: number };
+      }> = [];
+      try {
+        const rawMapping = JSON.parse(await fs.promises.readFile(mappingPath, 'utf-8')) as {
+          scenes?: typeof scenes;
+        };
+        scenes = rawMapping.scenes ?? [];
+      } catch {
+        scenes = [];
+      }
+      let words: Array<{ text: string; startMs: number; endMs: number }> = [];
+      try {
+        const rawTranscript = JSON.parse(await fs.promises.readFile(transcriptPath, 'utf-8')) as {
+          words?: typeof words;
+          segments?: typeof words;
+        };
+        words = rawTranscript.words ?? rawTranscript.segments ?? [];
+      } catch {
+        words = [];
+      }
       const pubStage = await findLatestCompletedAttempt(input.runId, 'publishing');
       const parentYoutubeVideoId = (pubStage?.output as { youtubeVideoId?: string } | null)?.youtubeVideoId ?? null;
-      const scenes = videoOut.sceneMapping?.scenes ?? [];
       const candidates = selectShortClipsFromLong({
         scenes,
-        words: [],
+        words,
         maxCandidates: input.maxCandidates ?? 3,
       });
       const renderedClipPaths: string[] = [];

@@ -19,8 +19,8 @@
 
 1. **Post-Publish Extras (`P11`, `extras.ts`, `youtube-client.ts`, `state-machine.ts`, `runs.ts`)**:
    - Implemented idempotent playlist assignment and first top-level comment posting with `403` scope degradation (`needs_reconnect_or_manual`) and `founderPinHandover` URLs, never retrying `uploadResumableVideo`.
-2. **Long-to-Short Companion Clipper (`repurpose.ts`, `runs.ts`, `repurpose.test.ts`)**:
-   - Implemented `selectShortClipsFromLong` (sentence-boundary `30–55 s` windows, `focalBox` crop expressions) and real FFmpeg `1080x1920` rendering verified with `measureQualityMetrics` (`-14 LUFS` target, `<= -1.0 dBTP`).
+2. **Long-to-Short Companion Clipper (`repurpose.ts`, `runs.ts`, `repurpose.test.ts`, `runs.repurpose.test.ts`)**:
+   - Implemented `selectShortClipsFromLong` (sentence-boundary `30–55 s` windows, Task 10 `normalizeFocalBox` `{ x0, y0, x1, y1 }` crop expressions) and wired `runs.repurposeToShorts` to load `${attemptNumber}.scene-mapping.json` and `${attemptNumber}.transcript.json` from `path.dirname(videoOut.videoPath)` alongside real FFmpeg `1080x1920` rendering verified with `measureQualityMetrics` (`-14 LUFS` target, `<= -1.0 dBTP`).
 3. **Signed Mobile Video Share (`P13`, `share-token.ts`, `video-route.ts`, `server.ts`, `app/`)**:
    - Wired `mintShareLink` + `/runs/:id/video?share=...` (`Content-Disposition: attachment`, `401`/`403` on expired/tampered/wrong-tenant tokens) and `"Share / Export Video"` in `app/app/(app)/run/[id].tsx` + `app/lib/share-video.ts`.
 

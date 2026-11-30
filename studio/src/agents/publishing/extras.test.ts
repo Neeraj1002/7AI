@@ -78,7 +78,7 @@ describe('Sprint 7 Task 5: post-publish extras, Long-to-Short clipper & signed s
 
     const candidates = selectShortClipsFromLong({
       scenes: [
-        { sceneId: '0:0', startSec: 0, endSec: 12, pacingIntent: 'hook-fast', focalBox: { x: 0.25, y: 0.1, width: 0.5, height: 0.8 } },
+        { sceneId: '0:0', startSec: 0, endSec: 12, pacingIntent: 'hook-fast', focalBox: { x0: 0.25, y0: 0.1, x1: 0.75, y1: 0.9 } },
         { sceneId: '0:1', startSec: 12, endSec: 25, pacingIntent: 'standard' },
         { sceneId: '0:2', startSec: 25, endSec: 38, pacingIntent: 'reveal-hold' },
         { sceneId: '1:0', startSec: 38, endSec: 52, pacingIntent: 'standard' },

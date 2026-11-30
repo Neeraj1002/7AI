@@ -1,12 +1,8 @@
-import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
-import path from 'node:path';
-import { createCanvas } from '@napi-rs/canvas';
 import type { TranscriptSegment } from '../media';
 import { normalizeToken } from '../agents/video-generation/captions-ass';
-import { drawMapRouteCanvas } from './map-render';
-import { PRIMARY_CARD_FONT_FAMILY, registerEditorialFonts } from './render';
-import { DEFAULT_CARD_PALETTE, type EditorialCardPalette, type EditorialCardSpec } from './types';
+import { renderEditorialCard } from './render';
+import type { CardFormat, EditorialCardPalette, EditorialCardSpec } from './types';
 
 export type TimedCardLayer = {
   stageIndex: number;
@@ -60,43 +56,43 @@ export function resolveCardLayerTimings(params: {
   }));
 }
 
-function cardStageItems(card: EditorialCardSpec): { title?: string; items: string[]; isLowerThird: boolean } {
+function cardStageItems(card: EditorialCardSpec): string[] {
+  switch (card.kind) {
+    case 'timeline':
+      return card.items.map((it) => `${it.marker}: ${it.label}`);
+    case 'quote-highlight':
+      return card.highlightSpan ? [card.quote, card.highlightSpan] : [card.quote];
+    case 'prompt-output':
+      return [`${card.labelA}: ${card.textA}`, `${card.labelB}: ${card.textB}`];
+    case 'map-route':
+      return card.waypoints.map((w) => w.label);
+    case 'place-date-lower-third':
+    case 'chapter-slate':
+      return [];
+  }
+}
+
+function stageCardSpec(card: EditorialCardSpec, stageIndex: number): EditorialCardSpec {
   switch (card.kind) {
     case 'timeline':
       return {
-        title: card.title,
-        items: card.items.map((it) => `${it.marker}: ${it.label}`),
-        isLowerThird: false,
+        ...card,
+        items: card.items.map((it, idx) => ({
+          ...it,
+          highlight: idx <= stageIndex,
+        })),
       };
     case 'quote-highlight':
-      return {
-        title: card.attribution,
-        items: card.highlightSpan ? [card.quote, card.highlightSpan] : [card.quote],
-        isLowerThird: false,
-      };
+      return stageIndex === 0 ? { ...card, highlightSpan: undefined } : card;
     case 'prompt-output':
-      return {
-        title: card.title,
-        items: [`${card.labelA}: ${card.textA}`, `${card.labelB}: ${card.textB}`],
-        isLowerThird: false,
-      };
-    case 'place-date-lower-third':
-      return {
-        items: [card.place, card.date].filter((v): v is string => Boolean(v)),
-        isLowerThird: true,
-      };
+      return stageIndex === 0 ? { ...card, textB: '…' } : card;
     case 'map-route':
       return {
-        title: card.title,
-        items: card.waypoints.map((w) => w.label),
-        isLowerThird: false,
+        ...card,
+        waypoints: card.waypoints.slice(0, Math.min(card.waypoints.length, stageIndex + 1)),
       };
-    case 'chapter-slate':
-      return {
-        title: card.title,
-        items: [card.subtitle ?? card.title],
-        isLowerThird: false,
-      };
+    default:
+      return card;
   }
 }
 
@@ -108,84 +104,41 @@ export async function renderAnimatedCardLayers(params: {
   startSec: number;
   endSec: number;
   words?: TranscriptSegment[];
-  palette?: EditorialCardPalette;
+  palette?: Partial<EditorialCardPalette>;
 }): Promise<TimedCardLayer[]> {
-  registerEditorialFonts();
-  const { card, width, height, cacheDir } = params;
+  const { card, width, cacheDir } = params;
+  const items = cardStageItems(card);
+  if (items.length === 0) return [];
   await fs.mkdir(cacheDir, { recursive: true });
-  const { title, items, isLowerThird } = cardStageItems(card);
   const timings = resolveCardLayerTimings({
     items,
     startSec: params.startSec,
     endSec: params.endSec,
     words: params.words,
   });
-  const palette = params.palette ?? DEFAULT_CARD_PALETTE;
-  const fg = palette.text;
-  const accent = palette.accent;
-  const bg = 'rgba(15, 23, 42, 0.86)';
+  const format: CardFormat = width >= 1200 ? 'long' : 'short';
 
   const layers: TimedCardLayer[] = [];
   for (const t of timings) {
-    const hash = createHash('sha256')
-      .update(JSON.stringify({ card, width, height, palette, stageIndex: t.stageIndex }))
-      .digest('hex')
-      .slice(0, 16);
-    const pngPath = path.join(cacheDir, `card-${hash}-s${t.stageIndex}.png`);
-    try {
-      const st = await fs.stat(pngPath);
-      if (st.size > 0) {
-        layers.push({ ...t, pngPath });
-        continue;
-      }
-    } catch {
-      // Render below.
-    }
-
-    const canvas = createCanvas(width, height);
-    const ctx = canvas.getContext('2d');
-    ctx.clearRect(0, 0, width, height);
-
-    if (card.kind === 'map-route') {
-      drawMapRouteCanvas(ctx, card, width, height, palette, PRIMARY_CARD_FONT_FAMILY, t.stageIndex + 1);
-    } else {
-      const padX = Math.round(width * 0.08);
-      const boxW = width - padX * 2;
-      const boxY = isLowerThird ? Math.round(height * 0.72) : Math.round(height * 0.18);
-      const boxH = isLowerThird ? Math.round(height * 0.18) : Math.round(height * 0.62);
-
-      ctx.fillStyle = bg;
-      ctx.fillRect(padX, boxY, boxW, boxH);
-      ctx.fillStyle = accent;
-      ctx.fillRect(padX, boxY, 8, boxH);
-
-      let cursorY = boxY + 48;
-      if (title) {
-        ctx.fillStyle = accent;
-        ctx.font = `bold 28px "${PRIMARY_CARD_FONT_FAMILY}"`;
-        ctx.fillText(title, padX + 28, cursorY, boxW - 56);
-        cursorY += 46;
-      }
-
-      const visibleCount = t.stageIndex + 1;
-      for (let k = 0; k < visibleCount; k += 1) {
-        const isCurrent = k === t.stageIndex;
-        ctx.fillStyle = isCurrent ? fg : 'rgba(245, 247, 250, 0.72)';
-        ctx.font = `bold 24px "${PRIMARY_CARD_FONT_FAMILY}"`;
-        const prefix = card.kind === 'timeline' ? `${k + 1}. ` : '• ';
-        ctx.fillText(`${prefix}${items[k]}`, padX + 28, cursorY, boxW - 56);
-        cursorY += 44;
-      }
-    }
-
-    await fs.writeFile(pngPath, canvas.toBuffer('image/png'));
-    layers.push({ ...t, pngPath });
+    const stagedCard = stageCardSpec(card, t.stageIndex);
+    const rendered = await renderEditorialCard({
+      card: stagedCard,
+      format,
+      outputDir: cacheDir,
+      palette: params.palette,
+    });
+    layers.push({
+      stageIndex: t.stageIndex,
+      pngPath: rendered.imagePath,
+      startSec: t.startSec,
+      endSec: t.endSec,
+    });
   }
   return layers;
 }
 
 /**
- * Builds an FFmpeg video-only filter chain overlaying staged RGBA PNG plates
+ * Builds an FFmpeg video-only filter chain overlaying staged PNG plates
  * onto `[baseLabel]` using `enable='between(t,start,end)'` (keeps audio strictly separate).
  */
 export function buildTimedOverlayFilter(params: {

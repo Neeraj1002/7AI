@@ -751,7 +751,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
     const animDir = path.join(workDir, 'animated-cards');
     for (const t of timeline) {
       const card = activePlan.editorialCards[t.sceneIndex];
-      if (!card || card.kind === 'chapter-slate') continue;
+      if (!card || card.kind === 'chapter-slate' || card.kind === 'place-date-lower-third') continue;
       const durSec = Math.max(0.5, t.endSec - t.startSec);
       const sceneWords = narration.words
         .filter((w) => w.startMs / 1000 >= t.startSec - 0.05 && w.startMs / 1000 < t.endSec)

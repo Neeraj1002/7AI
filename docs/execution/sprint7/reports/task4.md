@@ -18,7 +18,7 @@
 ## What Was Done
 
 1. **Progressive Word-Synced Card Layers (`editorial-cards/animate.ts`, `long-render.ts`, `long-form.ts`)**:
-   - Implemented `resolveCardLayerTimings`, `renderAnimatedCardLayers`, and `buildTimedOverlayFilter`, verified by real FFmpeg rendering of a 4-node progressive `timeline` at `120` exact frames (`30 fps`) with verified frame-to-frame pixel progression.
+   - Implemented `resolveCardLayerTimings`, `renderAnimatedCardLayers` (delegating to `renderEditorialCard` so animated stages reuse Task 10's exact font/wrapping/`>= 8px` at 360px layout, while `place-date-lower-third` stays composited via `compositeCardOverlay`), and `buildTimedOverlayFilter`, verified by real FFmpeg rendering of a 4-node progressive `timeline` at `120` exact frames (`30 fps`) with verified frame-to-frame pixel progression. Shorts retain single-plate editorial card rendering (`video-generation/index.ts`).
 2. **Offline Geo / Route Map Cards (`editorial-cards/map-render.ts`, `types.ts`, `layout.ts`, `render.ts`)**:
    - Added `'map-route'` schema and layout validation (`validateMapWaypoints` rejecting invalid lat/lon or empty labels) plus bundled offline landmass polygons and deterministic `@napi-rs/canvas` rendering.
 3. **Packaging Hypotheses & Opening Alignment (`packaging/hypotheses.ts`, `packaging/build.ts`)**:

@@ -18,7 +18,7 @@ describe('Sprint 7 Task 5: Long-to-Short companion clipper', () => {
 
   it('selects non-overlapping 30-55s sentence-aligned clips with focalBox crop', () => {
     const scenes = [
-      { sceneId: '0:0', startSec: 0, endSec: 18, pacingIntent: 'hook-fast' as const, focalBox: { x: 0.6, y: 0.2, width: 0.2, height: 0.3 } },
+      { sceneId: '0:0', startSec: 0, endSec: 18, pacingIntent: 'hook-fast' as const, focalBox: { x0: 0.6, y0: 0.2, x1: 0.8, y1: 0.5 } },
       { sceneId: '0:1', startSec: 18, endSec: 36, pacingIntent: 'reveal-hold' as const },
       { sceneId: '1:0', startSec: 40, endSec: 60, pacingIntent: 'standard' as const },
       { sceneId: '1:1', startSec: 60, endSec: 78, pacingIntent: 'reveal-hold' as const },

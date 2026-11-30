@@ -1,6 +1,7 @@
 import { env } from '../../config/env';
 import { execFileWithAbort } from '../../run-pipeline/abort-exec';
 import type { TranscriptSegment } from '../../media';
+import { normalizeFocalBox, type FocalBox } from './framing';
 import { QUALITY_SPEC } from './quality-spec';
 import type { PacingIntent } from './pacing';
 
@@ -9,7 +10,7 @@ export type LongSceneInput = {
   startSec: number;
   endSec: number;
   pacingIntent?: PacingIntent;
-  focalBox?: { x: number; y: number; width: number; height: number };
+  focalBox?: FocalBox;
 };
 
 export type RepurposedShortCandidate = {
@@ -74,9 +75,9 @@ export function selectShortClipsFromLong(params: {
         Math.min(3, slice.length * 0.5) -
         Math.abs(dur - 42) * 0.05;
 
-      const focal = slice.find((s) => s.focalBox)?.focalBox;
-      const cropXExpression = focal
-        ? `max(0,min(iw-ow,(${(focal.x + focal.width / 2).toFixed(4)})*iw-ow/2))`
+      const normFocal = slice.map((s) => normalizeFocalBox(s.focalBox)).find(Boolean);
+      const cropXExpression = normFocal
+        ? `max(0,min(iw-ow,(${((normFocal.x0 + normFocal.x1) / 2).toFixed(4)})*iw-ow/2))`
         : '(iw-ow)/2';
 
       candidates.push({
