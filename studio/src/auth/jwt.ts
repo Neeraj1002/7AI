@@ -106,3 +106,40 @@ export function verifyThumbnailLinkToken(token: string): ThumbnailLinkPayload | 
     return null;
   }
 }
+
+// Sprint 6 Task 9 FE: a short-lived signed link for GET /dashboard/presets/export,
+// so expo-web-browser can download CSV/JSON without an Authorization header.
+const EXPORT_LINK_TTL_SECONDS = 60 * 60;
+export type ExportLinkFormat = 'csv' | 'json';
+export type ExportLinkPayload = {
+  purpose: 'preset-export-link';
+  tenantId: string;
+  channelId?: string;
+  videoKind?: 'short' | 'long';
+  format: ExportLinkFormat;
+};
+
+export function signExportLinkToken(params: {
+  tenantId: string;
+  channelId?: string;
+  videoKind?: 'short' | 'long';
+  format: ExportLinkFormat;
+}): string {
+  const payload: ExportLinkPayload = {
+    purpose: 'preset-export-link',
+    tenantId: params.tenantId,
+    format: params.format,
+    ...(params.channelId ? { channelId: params.channelId } : {}),
+    ...(params.videoKind ? { videoKind: params.videoKind } : {}),
+  };
+  return jwt.sign(payload, requireSecret(), { expiresIn: EXPORT_LINK_TTL_SECONDS });
+}
+
+export function verifyExportLinkToken(token: string): ExportLinkPayload | null {
+  try {
+    const decoded = jwt.verify(token, requireSecret()) as ExportLinkPayload;
+    return decoded.purpose === 'preset-export-link' ? decoded : null;
+  } catch {
+    return null;
+  }
+}

@@ -7,6 +7,7 @@ import { appRouter } from './router';
 import { createContext } from './trpc';
 import { registerVideoRoute } from './video-route';
 import { registerWatermarkRoute } from './watermark-route';
+import { registerDashboardExportRoute } from './dashboard-export-route';
 import { requestMagicLink, verifyMagicLink, resolveRequestIdentity, isAuthConfigured } from '../auth';
 import { exchangeYoutubeAuthCode } from '../manage-channels/youtube-oauth-connect';
 import {
@@ -91,7 +92,9 @@ export async function startApiServer(): Promise<void> {
       // able to submit that report.
       request.url.startsWith('/bugs') ||
       // Sprint 6 Task 1: a signed thumbnail link carries its own proof; the route verifies it and answers 404 otherwise.
-      /^\/runs\/[^/?]+\/thumbnail\/[^/?]+\/[^/?]+\?(?:.*&)?t=/.test(request.url)
+      /^\/runs\/[^/?]+\/thumbnail\/[^/?]+\/[^/?]+\?(?:.*&)?t=/.test(request.url) ||
+      // Sprint 6 Task 9 FE: a signed preset export link carries its own proof; the route verifies it and answers 401 otherwise.
+      /^\/dashboard\/presets\/export\?(?:.*&)?t=/.test(request.url)
     )
       return;
 
@@ -173,6 +176,7 @@ export async function startApiServer(): Promise<void> {
 
   await registerVideoRoute(fastify);
   await registerWatermarkRoute(fastify);
+  await registerDashboardExportRoute(fastify);
 
   // Testing-phase utility — a lightweight, unauthenticated bug inbox for
   // manual app testing. GET serves the form (reading runId/screen from its

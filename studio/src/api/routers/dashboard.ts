@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { router, publicProcedure } from '../trpc';
+import { isAuthConfigured, signExportLinkToken } from '../../auth';
+import { formatAttributionMarkdown } from '../../agents/performance-analytics/attribution';
 import {
   getOperationalDashboard,
   getCostDashboard,
@@ -50,10 +52,46 @@ export const dashboardRouter = router({
   // Sprint 6 Task 9 (P21): preset, hook & repair outcome attribution.
   presets: publicProcedure
     .input(z.object({ channelId: z.string().uuid().optional(), videoKind: z.enum(['short', 'long']).optional() }).optional())
-    .query(async ({ input, ctx }) =>
-      getPresetAttributionDashboard(ctx.tenantId, {
+    .query(async ({ input, ctx }) => {
+      const dashboard = await getPresetAttributionDashboard(ctx.tenantId, {
         channelId: input?.channelId,
         videoKind: input?.videoKind,
-      }),
-    ),
+      });
+      return {
+        ...dashboard,
+        markdownSummary: formatAttributionMarkdown(dashboard),
+      };
+    }),
+  // Sprint 6 Task 9 FE (R1): short-lived signed export link for expo-web-browser CSV/JSON download.
+  presetExportLink: publicProcedure
+    .input(
+      z
+        .object({
+          channelId: z.string().uuid().optional(),
+          videoKind: z.enum(['short', 'long']).optional(),
+          format: z.enum(['csv', 'json']).default('csv'),
+        })
+        .optional(),
+    )
+    .query(({ input, ctx }) => {
+      const channelId = input?.channelId;
+      const videoKind = input?.videoKind;
+      const format = input?.format ?? 'csv';
+      const params = new URLSearchParams();
+      params.set('format', format);
+      if (videoKind) params.set('videoKind', videoKind);
+      if (channelId) params.set('channelId', channelId);
+      if (isAuthConfigured()) {
+        params.set(
+          't',
+          signExportLinkToken({
+            tenantId: ctx.tenantId,
+            channelId,
+            videoKind,
+            format,
+          }),
+        );
+      }
+      return { urlPath: `/dashboard/presets/export?${params.toString()}` };
+    }),
 });
