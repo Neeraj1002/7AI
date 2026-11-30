@@ -57,6 +57,8 @@ export function resolveSceneVisualKind(params: {
   isCritical?: boolean;
   hasEditorialCard?: boolean;
   allowCriticalStockOverride?: boolean;
+  allowStockBroll?: boolean;
+  purpose?: ScenePurpose;
 }): VisualKind {
   if (params.hasEditorialCard) return 'editorial-card';
   if (params.isCritical && !params.allowCriticalStockOverride) {
@@ -67,6 +69,13 @@ export function resolveSceneVisualKind(params: {
   }
   if (params.visualSource === 'stock-footage') {
     return 'stock-clip';
+  }
+  if (params.plannedKind === 'stock-clip') {
+    const stockAllowed =
+      params.allowStockBroll === true ||
+      (params.allowStockBroll !== false &&
+        (params.purpose === 'context' || params.purpose === 'transition'));
+    return stockAllowed ? 'stock-clip' : 'ai-still';
   }
   return params.plannedKind ?? 'ai-still';
 }
@@ -199,7 +208,11 @@ export const ProductionPlanSchema = z
 export type ProductionPlan = z.infer<typeof ProductionPlanSchema>;
 
 export function isStandaloneEditorialCard(card: EditorialCardSpec | null | undefined): boolean {
-  return Boolean(card && card.kind !== 'place-date-lower-third');
+  return Boolean(
+    card &&
+      card.kind !== 'place-date-lower-third' &&
+      (!('compositeMode' in card) || card.compositeMode !== 'over-still'),
+  );
 }
 
 export function countBilledAiStills(

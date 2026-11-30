@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createCanvas, GlobalFonts, loadImage, type SKRSContext2D } from '@napi-rs/canvas';
+import { createCanvas, GlobalFonts, loadImage, type Canvas, type SKRSContext2D } from '@napi-rs/canvas';
 import { DATA_DIR } from '../config/paths';
 import {
   CARD_DIMENSIONS,
@@ -12,10 +12,14 @@ import {
 import {
   DEFAULT_CARD_PALETTE,
   LayoutValidationError,
+  resolveCardCompositeMode,
+  type CardBox,
+  type CardCompositeMode,
   type CardFormat,
   type CardLayoutPlan,
   type EditorialCardPalette,
   type EditorialCardSpec,
+  type MotionCardLayers,
 } from './types';
 import { drawMapRouteCanvas } from './map-render';
 
@@ -45,10 +49,21 @@ export function cardCacheKey(params: {
   width: number;
   height: number;
   palette: EditorialCardPalette;
+  compositeMode?: CardCompositeMode;
+  stageIndex?: number | 'chrome';
 }): string {
   return crypto
     .createHash('sha256')
-    .update(JSON.stringify([params.card, params.width, params.height, params.palette]))
+    .update(
+      JSON.stringify([
+        params.card,
+        params.width,
+        params.height,
+        params.palette,
+        params.compositeMode ?? 'standalone',
+        params.stageIndex ?? 'full',
+      ]),
+    )
     .digest('hex');
 }
 
@@ -123,7 +138,33 @@ function fillCardBackdrop(
   width: number,
   height: number,
   palette: EditorialCardPalette,
+  compositeMode: CardCompositeMode = 'standalone',
+  glassBox?: CardBox,
 ): void {
+  if (compositeMode === 'over-still') {
+    ctx.clearRect(0, 0, width, height);
+    if (glassBox) {
+      const pad = 16;
+      const gx = Math.max(8, glassBox.x - pad);
+      const gy = Math.max(8, glassBox.y - pad);
+      const gw = Math.min(width - gx - 8, glassBox.width + pad * 2);
+      const gh = Math.min(height - gy - 8, glassBox.height + pad * 2);
+      ctx.save();
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+      ctx.shadowBlur = 24;
+      ctx.shadowOffsetY = 8;
+      drawRoundedRect(ctx, gx, gy, gw, gh, 22);
+      ctx.fillStyle = 'rgba(14, 17, 23, 0.84)';
+      ctx.fill();
+      ctx.restore();
+      drawRoundedRect(ctx, gx, gy, gw, gh, 22);
+      ctx.strokeStyle = palette.border;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+    return;
+  }
+
   const grad = ctx.createLinearGradient(0, 0, width, height);
   grad.addColorStop(0, palette.bg);
   grad.addColorStop(1, palette.surface);
@@ -547,6 +588,315 @@ function renderTimeline(
   }
 }
 
+function renderStatChart(
+  ctx: SKRSContext2D,
+  card: Extract<EditorialCardSpec, { kind: 'stat-chart' }>,
+  width: number,
+  height: number,
+  format: CardFormat,
+  palette: EditorialCardPalette,
+  options?: { compositeMode?: CardCompositeMode; chromeOnly?: boolean; stageIndex?: number },
+): void {
+  const box = computeMainCardBox(width, height, format);
+  const compositeMode = options?.compositeMode ?? resolveCardCompositeMode(card);
+  const drawChrome = options?.stageIndex === undefined;
+  const drawBars = !options?.chromeOnly;
+
+  if (drawChrome) {
+    fillCardBackdrop(ctx, width, height, palette, compositeMode, box);
+  } else {
+    ctx.clearRect(0, 0, width, height);
+  }
+
+  const isLong = format === 'long';
+  const titleFont = isLong ? 50 : 42;
+  const subFont = isLong ? 30 : 26;
+  const labelFont = isLong ? 38 : 32;
+  const valFont = isLong ? 40 : 32;
+  const padX = isLong ? 40 : 28;
+  const innerX = box.x + padX;
+  const innerW = box.width - padX * 2;
+  let topY = box.y + (isLong ? 34 : 28);
+
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+
+  if (card.title) {
+    ctx.font = `${titleFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+    const titleLines = wrapCanvasLines(ctx, card.title, innerW - (card.unit ? 160 : 0), 2, 'title', card.kind);
+    if (drawChrome) {
+      ctx.fillStyle = palette.text;
+      for (const line of titleLines) {
+        ctx.fillText(line, innerX, topY);
+        topY += Math.round(titleFont * 1.18);
+      }
+    } else {
+      topY += titleLines.length * Math.round(titleFont * 1.18);
+    }
+  }
+  if (card.unit && drawChrome) {
+    const unitFont = isLong ? 24 : 22;
+    ctx.font = `${unitFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+    const uw = Math.ceil(ctx.measureText(card.unit).width) + 28;
+    const uh = unitFont + 14;
+    const ux = box.x + box.width - padX - uw;
+    const uy = box.y + (isLong ? 34 : 28);
+    drawRoundedRect(ctx, ux, uy, uw, uh, 8);
+    ctx.fillStyle = palette.surface;
+    ctx.fill();
+    ctx.strokeStyle = palette.border;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fillStyle = palette.accent;
+    ctx.textAlign = 'center';
+    ctx.fillText(card.unit, ux + uw / 2, uy + 7);
+    ctx.textAlign = 'left';
+  }
+  if (card.subtitle) {
+    ctx.font = `${subFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+    const subLines = wrapCanvasLines(ctx, card.subtitle, innerW, 2, 'subtitle', card.kind);
+    if (drawChrome) {
+      ctx.fillStyle = palette.muted;
+      for (const line of subLines) {
+        ctx.fillText(line, innerX, topY + 4);
+        topY += Math.round(subFont * 1.2);
+      }
+    } else {
+      topY += subLines.length * Math.round(subFont * 1.2);
+    }
+  }
+  if (card.title || card.subtitle) {
+    topY += isLong ? 24 : 20;
+  }
+
+  const chartBottom = box.y + box.height - (isLong ? 34 : 28);
+  const chartH = Math.max(200, chartBottom - topY);
+  const count = card.items.length;
+  const rowH = Math.floor(chartH / count);
+  const maxVal = Math.max(...card.items.map((it) => it.value), 1);
+
+  const labelColW = isLong ? Math.round(innerW * 0.28) : innerW;
+  const barAreaX = isLong ? innerX + labelColW + 24 : innerX;
+  const valReserveW = isLong ? 160 : 140;
+  const barAreaW = Math.max(120, (isLong ? innerW - labelColW - 24 : innerW) - valReserveW - 16);
+
+  if (drawChrome) {
+    ctx.strokeStyle = 'rgba(163, 177, 198, 0.16)';
+    ctx.lineWidth = 1;
+    for (const frac of [0.25, 0.5, 0.75, 1]) {
+      const gx = Math.round(barAreaX + barAreaW * frac);
+      ctx.beginPath();
+      ctx.moveTo(gx, topY);
+      ctx.lineTo(gx, topY + rowH * count - 12);
+      ctx.stroke();
+    }
+  }
+
+  if (!drawBars) return;
+
+  for (let i = 0; i < count; i += 1) {
+    if (options?.stageIndex !== undefined && i !== options.stageIndex) continue;
+    const item = card.items[i];
+    const rowY = topY + i * rowH;
+    const ratio = Math.max(0.06, Math.min(1, item.value / maxVal));
+
+    ctx.font = `${labelFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+    ctx.fillStyle = item.highlight ? palette.text : palette.muted;
+
+    if (isLong) {
+      const labelLines = wrapCanvasLines(ctx, item.label, labelColW, 2, `items[${i}].label`, card.kind);
+      const barH = Math.min(48, Math.max(28, Math.floor(rowH * 0.44)));
+      const barY = rowY + Math.floor((rowH - barH) / 2);
+      const labelStartY = rowY + Math.floor((rowH - labelLines.length * labelFont * 1.15) / 2);
+      labelLines.forEach((line, li) => {
+        ctx.fillText(line, innerX, labelStartY + li * Math.round(labelFont * 1.15));
+      });
+
+      drawRoundedRect(ctx, barAreaX, barY, barAreaW, barH, 10);
+      ctx.fillStyle = 'rgba(43, 52, 69, 0.45)';
+      ctx.fill();
+
+      const fillW = Math.max(18, Math.round(barAreaW * ratio));
+      drawRoundedRect(ctx, barAreaX, barY, fillW, barH, 10);
+      ctx.fillStyle = item.highlight ? palette.accent : '#5B7699';
+      ctx.fill();
+
+      ctx.font = `${valFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+      ctx.fillStyle = item.highlight ? palette.accent : palette.text;
+      ctx.fillText(item.displayValue, barAreaX + fillW + 16, barY + Math.floor((barH - valFont) / 2) - 2);
+    } else {
+      const labelLines = wrapCanvasLines(ctx, item.label, innerW, 1, `items[${i}].label`, card.kind);
+      ctx.fillText(labelLines[0], innerX, rowY + 6);
+      const barY = rowY + labelFont + 16;
+      const barH = Math.min(40, Math.max(24, Math.floor(rowH * 0.34)));
+
+      drawRoundedRect(ctx, barAreaX, barY, barAreaW, barH, 8);
+      ctx.fillStyle = 'rgba(43, 52, 69, 0.45)';
+      ctx.fill();
+
+      const fillW = Math.max(18, Math.round(barAreaW * ratio));
+      drawRoundedRect(ctx, barAreaX, barY, fillW, barH, 8);
+      ctx.fillStyle = item.highlight ? palette.accent : '#5B7699';
+      ctx.fill();
+
+      ctx.font = `${valFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+      ctx.fillStyle = item.highlight ? palette.accent : palette.text;
+      ctx.fillText(item.displayValue, barAreaX + fillW + 14, barY + Math.floor((barH - valFont) / 2) - 2);
+    }
+  }
+}
+
+function renderSplitCompare(
+  ctx: SKRSContext2D,
+  card: Extract<EditorialCardSpec, { kind: 'split-compare' }>,
+  width: number,
+  height: number,
+  format: CardFormat,
+  palette: EditorialCardPalette,
+  options?: { compositeMode?: CardCompositeMode; chromeOnly?: boolean; stageIndex?: number },
+): void {
+  const box = computeMainCardBox(width, height, format);
+  const compositeMode = options?.compositeMode ?? resolveCardCompositeMode(card);
+  const drawChrome = options?.stageIndex === undefined;
+  const drawPanels = !options?.chromeOnly;
+
+  if (drawChrome) {
+    fillCardBackdrop(ctx, width, height, palette, compositeMode, box);
+  } else {
+    ctx.clearRect(0, 0, width, height);
+  }
+
+  const isLong = format === 'long';
+  const titleFont = isLong ? 48 : 40;
+  const badgeFont = isLong ? 26 : 24;
+  const headFont = isLong ? 42 : 34;
+  const bodyFont = isLong ? 38 : 32;
+  const pad = isLong ? 34 : 26;
+  let topY = box.y + pad;
+
+  ctx.textBaseline = 'top';
+  ctx.textAlign = 'left';
+
+  if (card.title) {
+    ctx.font = `${titleFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+    const titleLines = wrapCanvasLines(ctx, card.title, box.width - pad * 2, 2, 'title', card.kind);
+    if (drawChrome) {
+      ctx.fillStyle = palette.text;
+      for (const line of titleLines) {
+        ctx.fillText(line, box.x + pad, topY);
+        topY += Math.round(titleFont * 1.2);
+      }
+      topY += 18;
+    } else {
+      topY += titleLines.length * Math.round(titleFont * 1.2) + 18;
+    }
+  }
+
+  const gap = isLong ? 34 : 28;
+  const availH = box.y + box.height - pad - topY;
+  const panels: Array<{ box: CardBox; side: typeof card.left; key: 'left' | 'right'; idx: number }> = isLong
+    ? [
+        {
+          box: { x: box.x + pad, y: topY, width: Math.floor((box.width - pad * 2 - gap) / 2), height: availH },
+          side: card.left,
+          key: 'left',
+          idx: 0,
+        },
+        {
+          box: {
+            x: box.x + pad + Math.floor((box.width - pad * 2 - gap) / 2) + gap,
+            y: topY,
+            width: Math.floor((box.width - pad * 2 - gap) / 2),
+            height: availH,
+          },
+          side: card.right,
+          key: 'right',
+          idx: 1,
+        },
+      ]
+    : [
+        {
+          box: { x: box.x + pad, y: topY, width: box.width - pad * 2, height: Math.floor((availH - gap) / 2) },
+          side: card.left,
+          key: 'left',
+          idx: 0,
+        },
+        {
+          box: {
+            x: box.x + pad,
+            y: topY + Math.floor((availH - gap) / 2) + gap,
+            width: box.width - pad * 2,
+            height: Math.floor((availH - gap) / 2),
+          },
+          side: card.right,
+          key: 'right',
+          idx: 1,
+        },
+      ];
+
+  // Center accent divider (drawn in chrome or stage 0)
+  if (drawChrome || options?.stageIndex === 0) {
+    ctx.strokeStyle = palette.accent;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    if (isLong) {
+      const divX = panels[0].box.x + panels[0].box.width + Math.floor(gap / 2);
+      ctx.moveTo(divX, topY + 12);
+      ctx.lineTo(divX, topY + availH - 12);
+    } else {
+      const divY = panels[0].box.y + panels[0].box.height + Math.floor(gap / 2);
+      ctx.moveTo(box.x + pad + 16, divY);
+      ctx.lineTo(box.x + box.width - pad - 16, divY);
+    }
+    ctx.stroke();
+  }
+
+  if (!drawPanels) return;
+
+  for (const p of panels) {
+    if (options?.stageIndex !== undefined && p.idx !== options.stageIndex) continue;
+    const isAccent = p.side.tone === 'accent' || (p.key === 'right' && p.side.tone !== 'muted');
+    drawRoundedRect(ctx, p.box.x, p.box.y, p.box.width, p.box.height, 16);
+    ctx.fillStyle = compositeMode === 'over-still' ? 'rgba(23, 28, 38, 0.88)' : palette.surface;
+    ctx.fill();
+    ctx.strokeStyle = isAccent ? palette.accent : palette.border;
+    ctx.lineWidth = isAccent ? 3 : 1.5;
+    ctx.stroke();
+
+    const innerPad = isLong ? 28 : 22;
+    let cy = p.box.y + innerPad;
+    const contentW = p.box.width - innerPad * 2;
+
+    ctx.font = `${badgeFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+    const badgeLines = wrapCanvasLines(ctx, p.side.badge.toUpperCase(), contentW, 1, `${p.key}.badge`, card.kind);
+    const bw = Math.min(contentW, Math.ceil(ctx.measureText(badgeLines[0]).width) + 32);
+    const bh = badgeFont + 14;
+    drawRoundedRect(ctx, p.box.x + innerPad, cy, bw, bh, 8);
+    ctx.fillStyle = isAccent ? palette.accent : palette.border;
+    ctx.fill();
+    ctx.fillStyle = isAccent ? palette.bg : palette.text;
+    ctx.fillText(badgeLines[0], p.box.x + innerPad + 16, cy + 7);
+    cy += bh + 18;
+
+    ctx.font = `${headFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+    ctx.fillStyle = palette.text;
+    const hLines = wrapCanvasLines(ctx, p.side.heading, contentW, 2, `${p.key}.heading`, card.kind);
+    for (const line of hLines) {
+      ctx.fillText(line, p.box.x + innerPad, cy);
+      cy += Math.round(headFont * 1.18);
+    }
+    cy += 12;
+
+    ctx.font = `${bodyFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+    ctx.fillStyle = p.side.tone === 'muted' ? palette.muted : palette.text;
+    const bLines = wrapCanvasLines(ctx, p.side.body, contentW, isLong ? 7 : 5, `${p.key}.body`, card.kind);
+    for (const line of bLines) {
+      ctx.fillText(line, p.box.x + innerPad, cy);
+      cy += Math.round(bodyFont * 1.24);
+    }
+  }
+}
+
 export type RenderedEditorialCard = {
   imagePath: string;
   width: number;
@@ -556,16 +906,38 @@ export type RenderedEditorialCard = {
   layout: CardLayoutPlan;
 };
 
+async function writePngAtomic(canvas: Canvas, outputPath: string): Promise<void> {
+  const png = await canvas.encode('png');
+  const partial = `${outputPath}.${crypto.randomUUID()}.partial`;
+  try {
+    await fs.writeFile(partial, png);
+    await fs.rename(partial, outputPath);
+  } finally {
+    await fs.unlink(partial).catch(() => undefined);
+  }
+}
+
+async function fileExistsNonEmpty(filePath: string): Promise<boolean> {
+  try {
+    const stat = await fs.stat(filePath);
+    return stat.size > 0;
+  } catch {
+    return false;
+  }
+}
+
 export async function renderEditorialCard(params: {
   card: EditorialCardSpec;
   format: CardFormat;
   outputDir: string;
   palette?: Partial<EditorialCardPalette>;
+  compositeMode?: CardCompositeMode;
   durationSeconds?: number;
   captionsEnabled?: boolean;
 }): Promise<RenderedEditorialCard> {
   const { width, height } = CARD_DIMENSIONS[params.format];
   const palette: EditorialCardPalette = { ...DEFAULT_CARD_PALETTE, ...params.palette };
+  const compositeMode = resolveCardCompositeMode(params.card, params.compositeMode);
 
   const validation = validateCardLayout(params.card, {
     format: params.format,
@@ -578,22 +950,18 @@ export async function renderEditorialCard(params: {
     throw new LayoutValidationError(params.card.kind, validation.reason);
   }
 
-  const key = cardCacheKey({ card: params.card, width, height, palette });
+  const key = cardCacheKey({ card: params.card, width, height, palette, compositeMode });
   await fs.mkdir(params.outputDir, { recursive: true });
   const imagePath = path.join(params.outputDir, `card-${key}.png`);
 
-  try {
-    const stat = await fs.stat(imagePath);
-    if (stat.size > 0) {
-      return { imagePath, width, height, sha256: key, cached: true, layout: validation };
-    }
-  } catch {
-    // Cache miss; render deterministically below.
+  if (await fileExistsNonEmpty(imagePath)) {
+    return { imagePath, width, height, sha256: key, cached: true, layout: validation };
   }
 
   registerEditorialFonts();
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
+  const mainBox = computeMainCardBox(width, height, params.format);
 
   switch (params.card.kind) {
     case 'chapter-slate':
@@ -612,20 +980,222 @@ export async function renderEditorialCard(params: {
       renderTimeline(ctx, params.card, width, height, params.format, palette);
       break;
     case 'map-route':
-      drawMapRouteCanvas(ctx, params.card, width, height, palette, PRIMARY_CARD_FONT_FAMILY);
+      if (compositeMode === 'over-still') {
+        fillCardBackdrop(ctx, width, height, palette, 'over-still', mainBox);
+        drawMapRouteCanvas(ctx, params.card, width, height, palette, PRIMARY_CARD_FONT_FAMILY, undefined, true);
+      } else {
+        drawMapRouteCanvas(ctx, params.card, width, height, palette, PRIMARY_CARD_FONT_FAMILY);
+      }
       break;
+    case 'stat-chart':
+      renderStatChart(ctx, params.card, width, height, params.format, palette, { compositeMode });
+      break;
+    case 'split-compare':
+      renderSplitCompare(ctx, params.card, width, height, params.format, palette, { compositeMode });
+      break;
+    default: {
+      const _exhaustive: never = params.card;
+      throw new LayoutValidationError((_exhaustive as EditorialCardSpec).kind, 'Unsupported card kind');
+    }
   }
 
-  const png = await canvas.encode('png');
-  const partial = `${imagePath}.${crypto.randomUUID()}.partial`;
-  try {
-    await fs.writeFile(partial, png);
-    await fs.rename(partial, imagePath);
-  } finally {
-    await fs.unlink(partial).catch(() => undefined);
-  }
-
+  await writePngAtomic(canvas, imagePath);
   return { imagePath, width, height, sha256: key, cached: false, layout: validation };
+}
+
+function stageCountForMotionCard(card: EditorialCardSpec): number {
+  switch (card.kind) {
+    case 'stat-chart':
+      return card.items.length;
+    case 'split-compare':
+      return 2;
+    case 'timeline':
+      return card.items.length;
+    case 'map-route':
+      return card.waypoints.length;
+    case 'quote-highlight':
+      return card.highlightSpan ? 2 : 1;
+    case 'prompt-output':
+      return 2;
+    case 'chapter-slate':
+    case 'place-date-lower-third':
+      return 0;
+    default: {
+      const _exhaustive: never = card;
+      return _exhaustive;
+    }
+  }
+}
+
+/**
+ * Decomposes an editorial card into independent RGBA PNG layers (`chromePath` + progressive
+ * `stagePaths[]`) for eased multi-layer FFmpeg compositing at $0 image-gen API cost.
+ */
+export async function renderMotionCardLayers(params: {
+  card: EditorialCardSpec;
+  format: CardFormat;
+  compositeMode?: CardCompositeMode;
+  palette?: Partial<EditorialCardPalette>;
+  cacheDir: string;
+  durationSeconds?: number;
+  captionsEnabled?: boolean;
+}): Promise<MotionCardLayers> {
+  const { width, height } = CARD_DIMENSIONS[params.format];
+  const palette: EditorialCardPalette = { ...DEFAULT_CARD_PALETTE, ...params.palette };
+  const compositeMode = resolveCardCompositeMode(params.card, params.compositeMode);
+
+  const validation = validateCardLayout(params.card, {
+    format: params.format,
+    width,
+    height,
+    durationSeconds: params.durationSeconds,
+    captionsEnabled: params.captionsEnabled,
+  });
+  if (!validation.ok) {
+    throw new LayoutValidationError(params.card.kind, validation.reason);
+  }
+
+  const mainBox = computeMainCardBox(width, height, params.format);
+  await fs.mkdir(params.cacheDir, { recursive: true });
+  registerEditorialFonts();
+
+  const baseKey = cardCacheKey({
+    card: params.card,
+    width,
+    height,
+    palette,
+    compositeMode,
+    stageIndex: 'chrome',
+  });
+  const modeTag = compositeMode === 'over-still' ? 'over-still' : 'standalone';
+  const chromePath = path.join(params.cacheDir, `card-${baseKey}-m${modeTag}-chrome.png`);
+  const stageCount = stageCountForMotionCard(params.card);
+
+  if (!(await fileExistsNonEmpty(chromePath))) {
+    const chromeCanvas = createCanvas(width, height);
+    const ctx = chromeCanvas.getContext('2d');
+    if (params.card.kind === 'stat-chart') {
+      renderStatChart(ctx, params.card, width, height, params.format, palette, {
+        compositeMode,
+        chromeOnly: true,
+      });
+    } else if (params.card.kind === 'split-compare') {
+      renderSplitCompare(ctx, params.card, width, height, params.format, palette, {
+        compositeMode,
+        chromeOnly: true,
+      });
+    } else if (params.card.kind === 'chapter-slate') {
+      if (compositeMode === 'over-still') {
+        fillCardBackdrop(ctx, width, height, palette, 'over-still', mainBox);
+        // Re-render slate typography over glass panel without opaque fill
+        const origFill = ctx.fillRect.bind(ctx);
+        let skippedFirst = false;
+        ctx.fillRect = ((x: number, y: number, w: number, h: number) => {
+          if (!skippedFirst && x === 0 && y === 0 && w === width && h === height) {
+            skippedFirst = true;
+            return;
+          }
+          origFill(x, y, w, h);
+        }) as typeof ctx.fillRect;
+        renderChapterSlate(ctx, params.card, width, height, params.format, palette);
+      } else {
+        renderChapterSlate(ctx, params.card, width, height, params.format, palette);
+      }
+    } else if (params.card.kind === 'place-date-lower-third') {
+      renderPlaceDateLowerThird(ctx, params.card, width, height, params.format, palette);
+    } else {
+      // quote-highlight, prompt-output, timeline, map-route: chrome holds the backdrop/glass panel
+      fillCardBackdrop(ctx, width, height, palette, compositeMode, mainBox);
+    }
+    await writePngAtomic(chromeCanvas, chromePath);
+  }
+
+  const stagePaths: string[] = [];
+  for (let k = 0; k < stageCount; k += 1) {
+    const stageKey = cardCacheKey({
+      card: params.card,
+      width,
+      height,
+      palette,
+      compositeMode,
+      stageIndex: k,
+    });
+    const stagePath = path.join(params.cacheDir, `card-${stageKey}-m${modeTag}-s${k}.png`);
+    if (!(await fileExistsNonEmpty(stagePath))) {
+      const stageCanvas = createCanvas(width, height);
+      const ctx = stageCanvas.getContext('2d');
+      ctx.clearRect(0, 0, width, height);
+
+      if (params.card.kind === 'stat-chart') {
+        renderStatChart(ctx, params.card, width, height, params.format, palette, {
+          compositeMode,
+          stageIndex: k,
+        });
+      } else if (params.card.kind === 'split-compare') {
+        renderSplitCompare(ctx, params.card, width, height, params.format, palette, {
+          compositeMode,
+          stageIndex: k,
+        });
+      } else if (params.card.kind === 'map-route') {
+        drawMapRouteCanvas(
+          ctx,
+          params.card,
+          width,
+          height,
+          palette,
+          PRIMARY_CARD_FONT_FAMILY,
+          k + 1,
+          true,
+        );
+      } else {
+        // quote-highlight, prompt-output, timeline: suppress opaque backdrop so stage layer stays RGBA
+        const transparentPalette = { ...palette };
+        const origFill = ctx.fillRect.bind(ctx);
+        const origStrokeRect = ctx.strokeRect.bind(ctx);
+        let skippedBg = false;
+        let skippedBorder = false;
+        ctx.fillRect = ((x: number, y: number, w: number, h: number) => {
+          if (!skippedBg && x === 0 && y === 0 && w === width && h === height) {
+            skippedBg = true;
+            return;
+          }
+          origFill(x, y, w, h);
+        }) as typeof ctx.fillRect;
+        ctx.strokeRect = ((x: number, y: number, w: number, h: number) => {
+          if (!skippedBorder && x > 0 && x < width * 0.1 && w > width * 0.8) {
+            skippedBorder = true;
+            return;
+          }
+          origStrokeRect(x, y, w, h);
+        }) as typeof ctx.strokeRect;
+
+        if (params.card.kind === 'timeline') {
+          const staged: Extract<EditorialCardSpec, { kind: 'timeline' }> = {
+            ...params.card,
+            items: params.card.items.map((it, idx) => ({ ...it, highlight: idx <= k })),
+          };
+          renderTimeline(ctx, staged, width, height, params.format, transparentPalette);
+        } else if (params.card.kind === 'quote-highlight') {
+          const staged = k === 0 ? { ...params.card, highlightSpan: undefined } : params.card;
+          renderQuoteHighlight(ctx, staged, width, height, params.format, transparentPalette);
+        } else if (params.card.kind === 'prompt-output') {
+          const staged = k === 0 ? { ...params.card, textB: '…' } : params.card;
+          renderPromptOutput(ctx, staged, width, height, params.format, transparentPalette);
+        }
+      }
+      await writePngAtomic(stageCanvas, stagePath);
+    }
+    stagePaths.push(stagePath);
+  }
+
+  return {
+    chromePath,
+    stagePaths,
+    width,
+    height,
+    mainBox,
+    compositeMode,
+  };
 }
 
 /**

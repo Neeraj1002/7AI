@@ -22,7 +22,16 @@ import { NonTransientStageError, getStageErrorContext } from '../../run-pipeline
 import type { VideoSpend } from './spend';
 import type { BrandAssets } from '../../types';
 import { isStandaloneEditorialCard, ProductionPlanSchema, resolveSceneVisualKind, type AudioLayer, type CaptionStyle, type ProductionPlan, type VisualKind, type VisualSource } from './plan';
-import { compositeCardOverlay, LayoutValidationError, renderEditorialCard, validateCardDwell } from '../../editorial-cards';
+import {
+  buildMotionOverlayFilterGraph,
+  compositeCardOverlay,
+  LayoutValidationError,
+  planMotionCardTimeline,
+  renderEditorialCard,
+  renderMotionCardLayers,
+  resolveCardCompositeMode,
+  validateCardDwell,
+} from '../../editorial-cards';
 import { DATA_DIR } from '../../config/paths';
 import { QUALITY_SPEC, END_TAIL_SECONDS } from './quality-spec';
 import { probeMediaSeconds, voiceLengthMismatch, finalLengthMismatch } from './duration-guards';
@@ -385,6 +394,7 @@ export async function buildKenBurnsVideo(params: {
           frames,
           profile,
           focalBox: still.focalBox ?? still.framingHint?.focalBox,
+          disclosureOffsetMs: still.framingHint?.disclosureOffsetMs,
         }),
         '-frames:v',
         String(frames),
@@ -840,11 +850,13 @@ export async function generateVideo(params: {
         plannedKind: s.visualKind,
         isCritical: critical,
         hasEditorialCard: isStandaloneEditorialCard(params.plan.editorialCards?.[i]),
+        purpose: params.plan.sceneMeanings?.scenes[i]?.purpose,
       });
     });
 
     const usedStockIds: string[] = [...(params.excludeStockSourceIds ?? [])];
     const stockClips: Array<{ sourceId: string; clipPath: string } | undefined> = new Array(shortScenes.length).fill(undefined);
+    const stockFallbackReasons: Array<string | undefined> = new Array(shortScenes.length).fill(undefined);
     const stockQueriesUsed: string[] = [];
     const stockIdsUsed: string[] = [];
     for (let i = 0; i < shortScenes.length; i += 1) {
@@ -868,6 +880,11 @@ export async function generateVideo(params: {
         if (params.signal?.aborted || error instanceof RunCancelledError || (error instanceof Error && error.name === 'AbortError')) {
           throw error;
         }
+        const reason = error instanceof Error ? error.message : String(error);
+        stockFallbackReasons[i] = reason;
+        console.warn(
+          `[video_generation] hybrid stock fallback scene ${i} (query="${query}") -> ai-still: ${reason}`,
+        );
         resolvedKinds[i] = 'ai-still';
       }
     }
@@ -1002,6 +1019,7 @@ export async function generateVideo(params: {
       sceneIds: shortScenes.map((_, i) => params.plan.sceneRequirements?.[i]?.sceneId ?? `short:${i}`),
       visualKinds: resolvedKinds,
       stockClips,
+      stockFallbackReasons,
     });
     for (const [sceneIdx, overlayPath] of lowerThirdOverlays.entries()) {
       const basePath = boundShortAssets[sceneIdx]?.imagePath;
@@ -1020,7 +1038,7 @@ export async function generateVideo(params: {
 
     const segmentPaths: string[] = [];
     for (let i = 0; i < shortScenes.length; i += 1) {
-      const segPath = path.join(outputDir, `${params.attemptNumber}-hybrid-${i}.mp4`);
+      const segPath = path.join(outputDir, `${params.attemptNumber}-hybrid-${resolvedKinds[i] === 'stock-clip' ? 'harmonized-' : ''}${i}.mp4`);
       const durSec = Math.max(0.1, (windows[i].endMs - windows[i].startMs) / 1000);
       const frames = Math.max(1, Math.round(durSec * VIDEO_FPS));
       if (resolvedKinds[i] === 'stock-clip' && stockClips[i]) {
@@ -1031,31 +1049,88 @@ export async function generateVideo(params: {
           height: VIDEO_HEIGHT,
           fps: VIDEO_FPS,
           frames,
+          harmonizeEditorial: true,
           signal: params.signal,
         });
       } else {
         const singlePath = path.join(outputDir, `${params.attemptNumber}-hybrid-still-${i}.mp4`);
         const hint = extractSceneFramingHint(params.plan.sceneMeanings?.scenes[i]);
-        const hasCard = Boolean(params.plan.editorialCards?.[i]);
+        const card = params.plan.editorialCards?.[i];
+        const isOverStill = card ? resolveCardCompositeMode(card) === 'over-still' : false;
+        const framingHint = card && !isOverStill ? { ...(hint ?? {}), critical: true } : hint;
         await buildKenBurnsVideo({
           stills: [{
             imagePath: boundShortAssets[i].imagePath,
             durationSeconds: durSec,
-            framingHint: hasCard ? { ...(hint ?? {}), critical: true } : hint,
+            framingHint,
             ...(params.plan.focalBoxes?.[i] && { focalBox: params.plan.focalBoxes[i]! }),
           }],
           outputPath: singlePath,
           signal: params.signal,
         });
-        await normalizeStockClipToSegment({
-          clipPath: singlePath,
-          outputPath: segPath,
-          width: VIDEO_WIDTH,
-          height: VIDEO_HEIGHT,
-          fps: VIDEO_FPS,
-          frames,
-          signal: params.signal,
-        });
+        if (card && card.kind !== 'place-date-lower-third') {
+          const animDir = path.join(outputDir, 'animated-cards');
+          const compositeMode = resolveCardCompositeMode(card);
+          const layers = await renderMotionCardLayers({
+            card,
+            format: 'short',
+            compositeMode,
+            cacheDir: animDir,
+          });
+          const winStartSec = windows[i].startMs / 1000;
+          const winEndSec = windows[i].endMs / 1000;
+          const sceneWords = timedWords
+            .filter((w) => w.startMs / 1000 >= winStartSec - 0.05 && w.startMs / 1000 < winEndSec)
+            .map((w) => ({
+              text: w.text,
+              startMs: Math.max(0, Math.round(w.startMs - windows[i].startMs)),
+              endMs: Math.max(0, Math.round(w.endMs - windows[i].startMs)),
+            }));
+          const timelinePlan = planMotionCardTimeline({
+            card,
+            durationSec: durSec,
+            sceneStartSec: 0,
+            wordTimestamps: sceneWords,
+          });
+          const overlayChain = buildMotionOverlayFilterGraph({
+            baseLabel: '0:v',
+            chromeInputIndex: 1,
+            stageInputStartIndex: 2,
+            stageStartSecs: timelinePlan.stageStartSecs,
+            entranceSec: timelinePlan.entranceSec,
+            compositeMode: layers.compositeMode,
+            outLabel: 'outv',
+            durationSec: durSec,
+          });
+          await execFileWithAbort(env.FFMPEG_PATH, [
+            '-y',
+            '-i', singlePath,
+            '-loop', '1', '-i', layers.chromePath,
+            ...layers.stagePaths.flatMap((p) => ['-loop', '1', '-i', p]),
+            '-filter_complex', overlayChain,
+            '-map', '[outv]',
+            '-frames:v', String(frames),
+            '-an',
+            '-c:v', 'libx264',
+            '-preset', 'veryfast',
+            '-crf', '18',
+            '-pix_fmt', QUALITY_SPEC.video.pixFmt,
+            '-r', String(VIDEO_FPS),
+            '-fps_mode', 'cfr',
+            '-video_track_timescale', String(QUALITY_SPEC.video.trackTimescale),
+            segPath,
+          ], { signal: params.signal });
+        } else {
+          await normalizeStockClipToSegment({
+            clipPath: singlePath,
+            outputPath: segPath,
+            width: VIDEO_WIDTH,
+            height: VIDEO_HEIGHT,
+            fps: VIDEO_FPS,
+            frames,
+            signal: params.signal,
+          });
+        }
         await fs.unlink(singlePath).catch(() => undefined);
       }
       segmentPaths.push(segPath);

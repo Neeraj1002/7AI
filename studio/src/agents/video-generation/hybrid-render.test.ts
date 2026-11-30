@@ -8,6 +8,7 @@ import { env } from '../../config/env';
 import { renderProfileFor } from './render-profile';
 import { renderChapterSegments, allocateFrames } from './long-render';
 import { alignShortScenes } from './scene-alignment';
+import { planMotionCardTimeline, renderMotionCardLayers } from '../../editorial-cards';
 
 const execFileAsync = promisify(execFile);
 
@@ -123,5 +124,79 @@ describe('Sprint 7 Task 1: Shorts semantic alignment & real FFmpeg hybrid chapte
     expect(stream.r_frame_rate).toBe('30/1');
     expect(stream.pix_fmt).toBe('yuv420p');
     expect(Number(stream.nb_read_frames)).toBe(expectedTotalFrames);
+  }, 60_000);
+
+  it('renders a 3.0s (90 frames) over-still motion stat-chart with distinct pixels at frames 5, 45, and 80', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), '7ai-overstill-motion-'));
+    dirs.push(tmp);
+
+    const profile = renderProfileFor('long');
+    const stillImgPath = path.join(tmp, 'still.png');
+    await execFileAsync(env.FFMPEG_PATH, [
+      '-y', '-f', 'lavfi', '-i', 'color=c=0x1e3a5f:s=1920x1080:d=0.1',
+      '-frames:v', '1', stillImgPath,
+    ]);
+
+    const card = {
+      kind: 'stat-chart' as const,
+      title: 'Production Breakdown',
+      unit: 'scenes',
+      compositeMode: 'over-still' as const,
+      items: [
+        { label: 'AI Stills', value: 8, displayValue: '8' },
+        { label: 'Motion Cards', value: 4, displayValue: '4', highlight: true },
+        { label: 'B-Roll', value: 2, displayValue: '2' },
+      ],
+    };
+
+    const layers = await renderMotionCardLayers({
+      card,
+      format: 'long',
+      compositeMode: 'over-still',
+      cacheDir: path.join(tmp, 'cards'),
+    });
+    const timeline = planMotionCardTimeline({ card, durationSec: 3.0 });
+
+    const chapterPaths = await renderChapterSegments({
+      workDir: path.join(tmp, 'work'),
+      profile,
+      chapters: [
+        {
+          chapterIndex: 0,
+          scenes: [
+            {
+              sceneIndex: 0,
+              imagePath: stillImgPath,
+              frames: 90,
+              visualKind: 'editorial-card',
+              move: 'subtle-drift',
+              motionLayers: { layers, timeline },
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(chapterPaths).toHaveLength(1);
+    const { stdout } = await execFileAsync(env.FFPROBE_PATH, [
+      '-v', 'error', '-select_streams', 'v:0', '-count_frames',
+      '-show_entries', 'stream=nb_read_frames', '-of', 'default=noprint_wrappers=1:nokey=1',
+      chapterPaths[0],
+    ]);
+    expect(parseInt(stdout.trim(), 10)).toBe(90);
+
+    const sampleFrame = async (frameIndex: number) => {
+      const { stdout: buf } = await execFileAsync(
+        env.FFMPEG_PATH,
+        ['-v', 'error', '-i', chapterPaths[0], '-vf', `select=eq(n\\,${frameIndex})`, '-vframes', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+        { encoding: 'buffer' as never, maxBuffer: 16 * 1024 * 1024 },
+      );
+      return Buffer.from(buf as unknown as Uint8Array);
+    };
+
+    const [f5, f45, f80] = await Promise.all([sampleFrame(5), sampleFrame(45), sampleFrame(80)]);
+    expect(f5.equals(f45)).toBe(false);
+    expect(f45.equals(f80)).toBe(false);
+    expect(f5.equals(f80)).toBe(false);
   }, 60_000);
 });

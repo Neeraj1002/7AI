@@ -262,14 +262,18 @@ export function estimateGate2RemakeCosts(
   const videoGenOut = videoGen?.output as {
     plan?: { visualSource?: string; longScenes?: unknown[]; stillScenePrompts?: unknown[] };
   } | null | undefined;
-  const visualSource = videoGenOut?.plan?.visualSource === 'ai-stills' ? 'ai-stills' : 'stock-footage';
+  const rawVisualSource = videoGenOut?.plan?.visualSource;
+  const visualSource =
+    rawVisualSource === 'ai-stills' || rawVisualSource === 'hybrid'
+      ? rawVisualSource
+      : 'stock-footage';
   const sceneCount = videoGenOut?.plan?.longScenes?.length ?? videoGenOut?.plan?.stillScenePrompts?.length ?? null;
   const fullRemakeEstimatedUsd =
     videoKind === 'long'
       ? sceneCount
         ? Number((0.02 + sceneCount * 0.04).toFixed(2))
         : null
-      : visualSource === 'ai-stills'
+      : visualSource === 'ai-stills' || visualSource === 'hybrid'
         ? 0.25
         : 0.05;
   const stockToAiStillsEstimatedUsd =
@@ -314,7 +318,11 @@ export function deriveVideoReviewView(
     visualRepairReceipt?: unknown;
     plan?: { visualSource?: string; longScenes?: unknown[]; stillScenePrompts?: unknown[] };
   } | null | undefined;
-  const visualSource = videoGenOut?.plan?.visualSource === 'ai-stills' ? 'ai-stills' : 'stock-footage';
+  const rawReviewVisualSource = videoGenOut?.plan?.visualSource;
+  const visualSource =
+    rawReviewVisualSource === 'ai-stills' || rawReviewVisualSource === 'hybrid'
+      ? rawReviewVisualSource
+      : 'stock-footage';
   const receiptParsed = RepairReceiptSchema.safeParse(videoGenOut?.visualRepairReceipt);
 
   const classification =

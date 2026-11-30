@@ -67,7 +67,10 @@ describe('Sprint 7 Task 1: hybrid visualKind guardrails, cost & synthetic disclo
   it('never swaps critical scenes to stock-clip in hybrid mode unless explicitly overridden', () => {
     expect(resolveSceneVisualKind({ visualSource: 'hybrid', plannedKind: 'stock-clip', isCritical: true })).toBe('ai-still');
     expect(resolveSceneVisualKind({ visualSource: 'hybrid', plannedKind: 'editorial-card', isCritical: true })).toBe('editorial-card');
-    expect(resolveSceneVisualKind({ visualSource: 'hybrid', plannedKind: 'stock-clip', isCritical: false })).toBe('stock-clip');
+    expect(resolveSceneVisualKind({ visualSource: 'hybrid', plannedKind: 'stock-clip', isCritical: false })).toBe('ai-still');
+    expect(resolveSceneVisualKind({ visualSource: 'hybrid', plannedKind: 'stock-clip', isCritical: false, allowStockBroll: true })).toBe('stock-clip');
+    expect(resolveSceneVisualKind({ visualSource: 'hybrid', plannedKind: 'stock-clip', isCritical: false, purpose: 'context' })).toBe('stock-clip');
+    expect(resolveSceneVisualKind({ visualSource: 'hybrid', plannedKind: 'stock-clip', isCritical: false, purpose: 'context', allowStockBroll: false })).toBe('ai-still');
     expect(resolveSceneVisualKind({ visualSource: 'hybrid', plannedKind: 'stock-clip', hasEditorialCard: true })).toBe('editorial-card');
   });
 

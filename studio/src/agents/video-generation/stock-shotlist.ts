@@ -75,6 +75,29 @@ export type StockShotListResult = {
   clipCount: number;
 };
 
+export const EDITORIAL_HARMONIZE_FILTER = 'eq=saturation=0.82:contrast=1.06:brightness=-0.04,vignette=PI/5';
+
+export function buildNormalizedStockFilters(params: {
+  width: number;
+  height: number;
+  fps: number;
+  holdSeconds?: number;
+  harmonizeEditorial?: boolean;
+  extraFilter?: string;
+}): string {
+  const { width, height, fps, holdSeconds = 0, harmonizeEditorial, extraFilter } = params;
+  return [
+    `scale=${width}:${height}:force_original_aspect_ratio=increase`,
+    `crop=${width}:${height}`,
+    `fps=${fps}`,
+    `setpts=N/(${fps}*TB)`,
+    'setsar=1',
+    ...(holdSeconds > 0.01 ? [`tpad=stop_mode=clone:stop_duration=${holdSeconds.toFixed(3)}`] : []),
+    ...(harmonizeEditorial ? [EDITORIAL_HARMONIZE_FILTER] : []),
+    ...(extraFilter ? [extraFilter] : []),
+  ].join(',');
+}
+
 export async function normalizeStockClipToSegment(params: {
   clipPath: string;
   outputPath: string;
@@ -83,6 +106,7 @@ export async function normalizeStockClipToSegment(params: {
   fps: number;
   frames: number;
   clipSeconds?: number;
+  harmonizeEditorial?: boolean;
   extraFilter?: string;
   signal?: AbortSignal;
 }): Promise<void> {
@@ -91,15 +115,14 @@ export async function normalizeStockClipToSegment(params: {
   const probed = params.clipSeconds ?? await probeSeconds(clipPath).catch(() => targetSec);
   const realSec = Number.isFinite(probed) && probed > 0 ? probed : targetSec;
   const holdSeconds = Math.max(0, targetSec - realSec);
-  const filters = [
-    `scale=${width}:${height}:force_original_aspect_ratio=increase`,
-    `crop=${width}:${height}`,
-    `fps=${fps}`,
-    `setpts=N/(${fps}*TB)`,
-    'setsar=1',
-    ...(holdSeconds > 0.01 ? [`tpad=stop_mode=clone:stop_duration=${holdSeconds.toFixed(3)}`] : []),
-    ...(params.extraFilter ? [params.extraFilter] : []),
-  ].join(',');
+  const filters = buildNormalizedStockFilters({
+    width,
+    height,
+    fps,
+    holdSeconds,
+    harmonizeEditorial: params.harmonizeEditorial,
+    extraFilter: params.extraFilter,
+  });
   await execFileWithAbort(env.FFMPEG_PATH, [
     '-y',
     '-i',

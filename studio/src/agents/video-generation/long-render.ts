@@ -8,7 +8,13 @@ import { execFileWithAbort } from '../../run-pipeline/abort-exec';
 import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
 import { alignSceneStarts, type SceneAlignment } from './scene-alignment';
 import type { ChapterTransition, SceneMeaning, VisualKind } from './plan';
-import { buildTimedOverlayFilter, type TimedCardLayer } from '../../editorial-cards';
+import {
+  buildMotionOverlayFilterGraph,
+  buildTimedOverlayFilter,
+  type MotionCardLayers,
+  type MotionCardTimeline,
+  type TimedCardLayer,
+} from '../../editorial-cards';
 import { normalizeStockClipToSegment } from './stock-shotlist';
 import { renderProfileFor, type RenderProfile } from './render-profile';
 import { QUALITY_SPEC } from './quality-spec';
@@ -159,7 +165,9 @@ export type ChapterSegmentPlan = {
     focalBox?: import('./framing').FocalBox;
     visualKind?: VisualKind;
     stockClipPath?: string;
+    harmonizeEditorial?: boolean;
     animatedLayers?: TimedCardLayer[];
+    motionLayers?: { layers: MotionCardLayers; timeline: MotionCardTimeline };
   }>;
 };
 
@@ -185,7 +193,17 @@ export function chapterSegmentSignature(chapter: ChapterSegmentPlan, profile: Re
           s.focalBox ?? s.framingHint?.focalBox ?? null,
           s.visualKind ?? 'ai-still',
           s.stockClipPath ?? null,
+          s.harmonizeEditorial ?? false,
           s.animatedLayers?.map((l) => [l.stageIndex, l.pngPath, l.startSec, l.endSec]) ?? null,
+          s.motionLayers
+            ? [
+                s.motionLayers.layers.compositeMode,
+                s.motionLayers.layers.chromePath,
+                s.motionLayers.layers.stagePaths,
+                s.motionLayers.timeline.entranceSec,
+                s.motionLayers.timeline.stageStartSecs,
+              ]
+            : null,
         ]),
       ) +
         JSON.stringify({
@@ -250,10 +268,12 @@ export async function renderChapterSegments(params: {
           height: params.profile.height,
           fps: params.profile.fps,
           frames: scene.frames,
+          harmonizeEditorial: scene.harmonizeEditorial,
           extraFilter: extraFade,
         });
       } else {
-        const move = scene.visualKind === 'editorial-card'
+        const isOverStillMotion = scene.motionLayers?.layers.compositeMode === 'over-still';
+        const move = scene.visualKind === 'editorial-card' && !isOverStillMotion
           ? 'hold'
           : (scene.move ?? selectFramingMove(scene.sceneIndex, scene.framingHint, prevMove));
         prevMove = move;
@@ -263,10 +283,34 @@ export async function renderChapterSegments(params: {
             frames: scene.frames,
             profile: params.profile,
             focalBox: scene.focalBox ?? scene.framingHint?.focalBox,
+            disclosureOffsetMs: scene.framingHint?.disclosureOffsetMs,
           }),
           ...(extraFade ? [extraFade] : []),
         ].join(',');
-        if (scene.animatedLayers && scene.animatedLayers.length > 0) {
+        if (scene.motionLayers) {
+          const { layers, timeline } = scene.motionLayers;
+          const overlayChain = buildMotionOverlayFilterGraph({
+            baseLabel: 'base',
+            chromeInputIndex: 1,
+            stageInputStartIndex: 2,
+            stageStartSecs: timeline.stageStartSecs,
+            entranceSec: timeline.entranceSec,
+            compositeMode: layers.compositeMode,
+            outLabel: 'outv',
+            durationSec: scene.frames / params.profile.fps,
+          });
+          await ffmpeg([
+            '-loop', '1', '-i', scene.imagePath,
+            '-loop', '1', '-i', layers.chromePath,
+            ...layers.stagePaths.flatMap((p) => ['-loop', '1', '-i', p]),
+            '-filter_complex', `[0:v]${vf}[base];${overlayChain}`,
+            '-map', '[outv]',
+            '-frames:v', String(scene.frames),
+            '-an',
+            ...videoEncodeArgs(params.profile),
+            scenePath,
+          ], undefined, params.signal);
+        } else if (scene.animatedLayers && scene.animatedLayers.length > 0) {
           const overlayChain = buildTimedOverlayFilter({
             baseLabel: 'base',
             overlayStartIndex: 1,

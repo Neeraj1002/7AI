@@ -66,6 +66,7 @@ export type BoundSceneAsset = {
   isCritical: boolean;
   visualKind?: VisualKind;
   stockVideoId?: string;
+  stockFallbackReason?: string;
 };
 
 export async function bindSceneAssets(params: {
@@ -76,6 +77,7 @@ export async function bindSceneAssets(params: {
   sceneIds?: string[];
   visualKinds?: VisualKind[];
   stockClips?: Array<{ sourceId: string; clipPath: string } | undefined>;
+  stockFallbackReasons?: Array<string | undefined>;
 }): Promise<BoundSceneAsset[]> {
   const source = new Array<number | undefined>(params.sceneCount).fill(undefined);
   const paths = new Array<string | undefined>(params.sceneCount).fill(undefined);
@@ -149,6 +151,7 @@ export async function bindSceneAssets(params: {
       isCritical: criticalFlags[i],
       ...(params.visualKinds?.[i] ? { visualKind: params.visualKinds[i] } : {}),
       ...(params.stockClips?.[i]?.sourceId ? { stockVideoId: params.stockClips[i]!.sourceId } : {}),
+      ...(params.stockFallbackReasons?.[i] ? { stockFallbackReason: params.stockFallbackReasons[i] } : {}),
     };
   }));
 }

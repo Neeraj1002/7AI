@@ -4,7 +4,7 @@ import path from 'node:path';
 import { loadImage } from '@napi-rs/canvas';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CARD_DIMENSIONS } from './layout';
-import { renderEditorialCard } from './render';
+import { renderEditorialCard, renderMotionCardLayers } from './render';
 import { LayoutValidationError, type EditorialCardSpec } from './types';
 
 describe('editorial-cards @napi-rs/canvas renderer', () => {
@@ -94,4 +94,62 @@ describe('editorial-cards @napi-rs/canvas renderer', () => {
       }),
     ).rejects.toThrow(LayoutValidationError);
   });
+
+  it('renders stat-chart and split-compare deterministically and decomposes multi-stage motion layers', async () => {
+    const statCard = {
+      kind: 'stat-chart' as const,
+      title: 'Throughput',
+      unit: 'req/s',
+      compositeMode: 'over-still' as const,
+      items: [
+        { label: 'Baseline', value: 45, displayValue: '45' },
+        { label: 'Tuned', value: 110, displayValue: '110', highlight: true },
+      ],
+    };
+    const splitCard = {
+      kind: 'split-compare' as const,
+      title: 'Architecture',
+      left: { badge: 'Option A', heading: 'Legacy', body: 'Static single-plate render.', tone: 'muted' as const },
+      right: { badge: 'Option B', heading: 'Layered', body: 'Eased multi-layer 2.5D motion.', tone: 'accent' as const },
+    };
+
+    for (const format of ['long', 'short'] as const) {
+      const s1 = await renderEditorialCard({ card: statCard, format, outputDir: tmpDir });
+      const s2 = await renderEditorialCard({ card: statCard, format, outputDir: tmpDir });
+      expect(s1.sha256).toBe(s2.sha256);
+      expect((await fs.readFile(s1.imagePath)).length).toBeGreaterThan(2000);
+
+      const c1 = await renderEditorialCard({ card: splitCard, format, outputDir: tmpDir });
+      expect((await fs.readFile(c1.imagePath)).length).toBeGreaterThan(2000);
+    }
+
+    const statLayers = await renderMotionCardLayers({
+      card: statCard,
+      format: 'long',
+      compositeMode: 'over-still',
+      cacheDir: tmpDir,
+    });
+    expect(statLayers.compositeMode).toBe('over-still');
+    expect(statLayers.stagePaths).toHaveLength(2);
+    const [chromeBuf, stage0Buf, stage1Buf] = await Promise.all([
+      fs.readFile(statLayers.chromePath),
+      fs.readFile(statLayers.stagePaths[0]),
+      fs.readFile(statLayers.stagePaths[1]),
+    ]);
+    expect(chromeBuf.length).toBeGreaterThan(1000);
+    expect(stage0Buf.equals(stage1Buf)).toBe(false);
+
+    const splitLayers = await renderMotionCardLayers({
+      card: splitCard,
+      format: 'short',
+      compositeMode: 'standalone',
+      cacheDir: tmpDir,
+    });
+    expect(splitLayers.stagePaths).toHaveLength(2);
+    const [sp0, sp1] = await Promise.all([
+      fs.readFile(splitLayers.stagePaths[0]),
+      fs.readFile(splitLayers.stagePaths[1]),
+    ]);
+    expect(sp0.equals(sp1)).toBe(false);
+  }, 20_000);
 });

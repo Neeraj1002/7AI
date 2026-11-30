@@ -175,11 +175,13 @@ use, what stock footage to search for (or what still-image scenes to generate), 
 to burn in, whether a music/sound bed plays under the narration, and pacing notes for the assembler.
 
 Visual sources available:
-- "stock-footage": real, licensed Pexels stock footage — a short list of clips, one per story beat,
-  each found by its own text query. Only for generic subjects where any matching clip fits.
+- "hybrid": AI stills + deterministic 2D editorial/motion cards + optional non-critical stock B-roll.
+  Use editorial-card for statistics, timelines, verbatim quotes, side-by-side comparisons, geographic routes, and chapter slates. Use ai-still for specific people, period settings, objects, and narrative scenes. Use stock-clip ONLY for generic, contemporary establishing B-roll or atmospheric texture (never for specific people, past eras, or critical clue/reveal beats).
 - "ai-stills": AI-generated still images, each animated with a slow Ken Burns-style zoom/pan, shown in
   sequence at a quick pace. The default, and the right path for specific people, events and scenes.
   A real content-generation path, not a fallback.
+- "stock-footage": real, licensed Pexels stock footage — a short list of clips, one per story beat,
+  each found by its own text query. Only for generic contemporary subjects where any matching clip fits.
 
 ${visualSourceInstruction}
 
@@ -203,7 +205,7 @@ whatever the feedback implicates. Do not repeat the same caption style or search
 stated cause of the failure.
 
 Respond with ONLY a JSON object:
-{"visualSource": "stock-footage" | "ai-stills", "stockFootageQuery": string, "stockFootageQueries": string[], "stillScenePrompts": string[], "captionStyle": "word-flash" | "phrase-grouped" | "sentence-grouped", "audioLayer": string, "pacingNotes": string, "rationale": string}
+{"visualSource": "hybrid" | "stock-footage" | "ai-stills", "stockFootageQuery": string, "stockFootageQueries": string[], "stillScenePrompts": string[], "captionStyle": "word-flash" | "phrase-grouped" | "sentence-grouped", "audioLayer": string, "pacingNotes": string, "rationale": string}
 "stockFootageQuery" is a short (2-6 word) stock-footage search phrase matching the script's overall
 topic/mood — always include this, even when visualSource is "ai-stills" (it's the fallback there).
 "stockFootageQueries" is a shot list of ${QUALITY_SPEC.stock.minBeats}-${QUALITY_SPEC.stock.maxBeats} short (2-6 word) stock-footage search phrases, one per story beat in
@@ -251,7 +253,7 @@ Respond with ONLY a JSON object: {"scenes": {"supplied_scene_id": {"prompt": str
 - "scenes" has EXACTLY the number of scenes requested, in the supplied anchor order. Plan only this batch, using the full chapter as context.
 - Each prompt illustrates its supplied narration span. The application attaches the exact anchor and span to that scene ID; do not return an anchor or narration field. Choose one short purpose enum value explaining the visual's role, not whether its facts are verified.
 - "prompt" describes one visually distinct, renderable still composition for a wide landscape frame in about 80 to 140 words. Use concrete subjects and details that serve the supplied narration; avoid generic repetition.
-- Optional per-scene fields inside each scene object (omit unless needed): "editorialCard" (code-rendered chapter slate, lower-third, quote highlight, comparison, or timeline), "continuityGroup" (shared identifier when a subject/setting recurs across shots), "focalBox" ({x0, y0, x1, y1} in [0,1] for off-center subjects), "pacingIntent" ("hook-fast" | "escalation" | "standard" | "explanatory-hold" | "reveal-hold"), and "visualKind" ("ai-still" | "stock-clip" | "editorial-card" when mixing visual sources).
+- Optional per-scene fields inside each scene object (omit unless needed): "editorialCard" (code-rendered chapter slate, lower-third, quote highlight, comparison, stat-chart, timeline, or map-route), "continuityGroup" (shared identifier when a subject/setting recurs across shots), "focalBox" ({x0, y0, x1, y1} in [0,1] for off-center subjects), "pacingIntent" ("hook-fast" | "escalation" | "standard" | "explanatory-hold" | "reveal-hold"), and "visualKind" ("ai-still" | "stock-clip" | "editorial-card" when mixing visual sources in hybrid mode: use editorial-card for statistics, timelines, verbatim quotes, side-by-side comparisons, geographic routes, and chapter slates; use ai-still for specific people, period settings, objects, and narrative scenes; use stock-clip ONLY for generic, contemporary establishing B-roll or atmospheric texture, never for specific people, past eras, or critical clue/reveal beats).
 - ${audio}
 
 Rules for still prompts:
@@ -279,8 +281,12 @@ export function buildStillCheckSystemPrompt(direction?: ResolvedDirection, visua
 }
 
 function visualContextInstruction(visualSource: VisualSource): string {
-  if (visualSource === "ai-stills") {
-    return `the visuals are generated still compositions animated by supported FFmpeg pan/zoom and cuts. Judge whether each sampled image is an on-topic illustration of the narration; a reconstruction is not documentary source evidence. Do not expect generated physical action or camera traversal. Stylized or AI-rendered imagery is permitted. Fail for blank/corrupted content, severe image artifacts or content genuinely unrelated to the topic, while keeping the existing overall-frame verdict policy.`;
+  if (visualSource === "ai-stills" || visualSource === "hybrid") {
+    const mediaLabel =
+      visualSource === "hybrid"
+        ? "generated still compositions, deterministic 2D editorial cards, and optional harmonized stock B-roll"
+        : "generated still compositions";
+    return `the visuals are ${mediaLabel} animated by supported FFmpeg pan/zoom and cuts. Judge whether each sampled image is an on-topic illustration of the narration; a reconstruction is not documentary source evidence. Do not expect generated physical action or camera traversal. Stylized or AI-rendered imagery is permitted. Fail for blank/corrupted content, severe image artifacts or content genuinely unrelated to the topic, while keeping the existing overall-frame verdict policy.`;
   }
   return `the background is real licensed stock footage chosen for the topic, not a custom shoot — judge whether it's a *reasonable* backdrop for this content, not whether it's visually impressive.`;
 }
@@ -308,7 +314,7 @@ Respond with ONLY a JSON object: ${longForm
   : '{"verdict": "pass" | "fail", "notes": string}'}
 "notes" briefly explains the verdict; on a fail, give specific, actionable fix guidance.${longForm ? '\nOnly name one visual defect when a sampled frame clearly locates it in the supplied scene map. Include its exact scene ID and sampled timestamp. If the defect is factual, script, narration, timing, vague or unlocated, omit visualDefects. Do not infer a scene from a general chapter note.' : ''}
 Respond with raw JSON only — no markdown code fences, no commentary.${
-    safetyChecks && visualSource === "ai-stills" ? SAFETY_CHECK_INSTRUCTION : ""
+    safetyChecks && (visualSource === "ai-stills" || visualSource === "hybrid") ? SAFETY_CHECK_INSTRUCTION : ""
   }` + directionBlock(direction, ['visualReviewTone']) + (visualStyle ? `\nVisual style: ${visualStyle}` : '');
 }
 

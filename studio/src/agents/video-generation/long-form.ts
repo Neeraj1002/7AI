@@ -34,7 +34,15 @@ import {
 } from './long-render';
 import { isStandaloneEditorialCard, resolveSceneVisualKind, type ProductionPlan, type VisualKind } from './plan';
 import { applyPacingToTimedScenes } from './pacing';
-import { compositeCardOverlay, renderAnimatedCardLayers, renderEditorialCard, type TimedCardLayer } from '../../editorial-cards';
+import {
+  compositeCardOverlay,
+  planMotionCardTimeline,
+  renderEditorialCard,
+  renderMotionCardLayers,
+  resolveCardCompositeMode,
+  type MotionCardLayers,
+  type MotionCardTimeline,
+} from '../../editorial-cards';
 import { bindSceneAssets, createSceneMapping, UnresolvedCriticalSceneError, validateScenePlan } from './scene-mapping';
 import type { VideoSpend } from './spend';
 import { addScenesToChapters, rebalanceShotLengths } from './shot-balance';
@@ -268,9 +276,11 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
       plannedKind: s.visualKind,
       isCritical: isCriticalSceneRequirement(activePlan.sceneRequirements?.[i]) || Boolean(activePlan.editorialCards?.[i]),
       hasEditorialCard: isStandaloneEditorialCard(activePlan.editorialCards?.[i]),
+      purpose: activePlan.sceneMeanings?.scenes[i]?.purpose,
     }),
   );
   const stockClips: Array<{ sourceId: string; clipPath: string } | undefined> = new Array(finalScenes.length).fill(undefined);
+  const stockFallbackReasons: Array<string | undefined> = new Array(finalScenes.length).fill(undefined);
   if (activePlan.visualSource === 'hybrid') {
     const usedStockIds: string[] = [];
     for (let i = 0; i < finalScenes.length; i += 1) {
@@ -292,6 +302,11 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
         if (params.signal?.aborted || error instanceof RunCancelledError || (error instanceof Error && error.name === 'AbortError')) {
           throw error;
         }
+        const reason = error instanceof Error ? error.message : String(error);
+        stockFallbackReasons[i] = reason;
+        console.warn(
+          `[video_generation] long-form hybrid stock fallback scene ${i} (query="${query}") -> ai-still: ${reason}`,
+        );
         resolvedKinds[i] = 'ai-still';
       }
     }
@@ -715,6 +730,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
     sceneIds: timeline.map((t) => t.sceneId),
     visualKinds: resolvedKinds,
     stockClips,
+    stockFallbackReasons,
   });
 
   // 5. The picture: one silent segment per chapter, resumable, then joined with the finished audio.
@@ -746,12 +762,12 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
   const sceneMappingPath = path.join(outputDir, `${params.attemptNumber}.scene-mapping.json`);
   await fs.writeFile(sceneMappingPath, JSON.stringify(sceneMapping, null, 2), 'utf-8');
   for (const scene of sceneMapping.scenes) if (scene.warning) console.warn(`[video_generation] ${scene.warning}`);
-  const animatedByScene = new Map<number, TimedCardLayer[]>();
+  const motionByScene = new Map<number, { layers: MotionCardLayers; timeline: MotionCardTimeline }>();
   if (activePlan.editorialCards?.some(Boolean)) {
     const animDir = path.join(workDir, 'animated-cards');
     for (const t of timeline) {
       const card = activePlan.editorialCards[t.sceneIndex];
-      if (!card || card.kind === 'chapter-slate' || card.kind === 'place-date-lower-third') continue;
+      if (!card || card.kind === 'place-date-lower-third') continue;
       const durSec = Math.max(0.5, t.endSec - t.startSec);
       const sceneWords = narration.words
         .filter((w) => w.startMs / 1000 >= t.startSec - 0.05 && w.startMs / 1000 < t.endSec)
@@ -760,16 +776,20 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
           startMs: Math.max(0, Math.round(w.startMs - t.startSec * 1000)),
           endMs: Math.max(0, Math.round(w.endMs - t.startSec * 1000)),
         }));
-      const layers = await renderAnimatedCardLayers({
+      const compositeMode = resolveCardCompositeMode(card);
+      const layers = await renderMotionCardLayers({
         card,
-        width: profile.width,
-        height: profile.height,
+        format: 'long',
+        compositeMode,
         cacheDir: animDir,
-        startSec: 0,
-        endSec: durSec,
-        words: sceneWords,
       });
-      if (layers.length > 0) animatedByScene.set(t.sceneIndex, layers);
+      const timelinePlan = planMotionCardTimeline({
+        card,
+        durationSec: durSec,
+        sceneStartSec: 0,
+        wordTimestamps: sceneWords,
+      });
+      motionByScene.set(t.sceneIndex, { layers, timeline: timelinePlan });
     }
   }
   let prevMove: FramingMove | undefined;
@@ -781,12 +801,13 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
       .filter((t) => t.chapterIndex === ci)
       .map((t) => {
         const baseHint = extractSceneFramingHint(activePlan.sceneMeanings?.scenes[t.sceneIndex]);
-        const hasCard = Boolean(activePlan.editorialCards?.[t.sceneIndex]);
-        const framingHint = hasCard ? { ...(baseHint ?? {}), critical: true } : baseHint;
+        const card = activePlan.editorialCards?.[t.sceneIndex];
+        const isOverStill = card ? resolveCardCompositeMode(card) === 'over-still' : false;
+        const framingHint = card && !isOverStill ? { ...(baseHint ?? {}), critical: true } : baseHint;
         const focalBox = activePlan.focalBoxes?.[t.sceneIndex] ?? undefined;
         const move = selectFramingMove(t.sceneIndex, framingHint, prevMove);
         prevMove = move;
-        const animatedLayers = animatedByScene.get(t.sceneIndex);
+        const motionLayers = motionByScene.get(t.sceneIndex);
         return {
           sceneIndex: t.sceneIndex,
           imagePath: assets[t.sceneIndex].imagePath,
@@ -797,7 +818,8 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
           ...(focalBox && { focalBox }),
           visualKind: resolvedKinds[t.sceneIndex],
           stockClipPath: stockClips[t.sceneIndex]?.clipPath,
-          ...(animatedLayers && { animatedLayers }),
+          harmonizeEditorial: activePlan.visualSource === 'hybrid',
+          ...(motionLayers && { motionLayers }),
         };
       }),
   }));

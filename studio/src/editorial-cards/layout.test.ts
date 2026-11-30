@@ -111,4 +111,57 @@ describe('editorial-cards layout validation', () => {
     );
     expect(markerOverflow.ok).toBe(false);
   });
+
+  it('validates stat-chart and split-compare in both long and short formats and rejects invalid chart values', () => {
+    const statCard = {
+      kind: 'stat-chart' as const,
+      title: 'Metric Comparison',
+      unit: 'USD',
+      items: [
+        { label: 'Tier A', value: 120, displayValue: '$120' },
+        { label: 'Tier B', value: 340, displayValue: '$340', highlight: true },
+        { label: 'Tier C', value: 210, displayValue: '$210' },
+      ],
+    };
+    const splitCard = {
+      kind: 'split-compare' as const,
+      title: 'Before vs After',
+      left: { badge: 'Before', heading: 'Manual', body: 'Slow single-pass process with manual checks.', tone: 'muted' as const },
+      right: { badge: 'After', heading: 'Automated', body: 'Deterministic multi-layer checks in seconds.', tone: 'accent' as const },
+    };
+
+    for (const format of ['long', 'short'] as const) {
+      const statRes = validateCardLayout(statCard, { format });
+      expect(statRes.ok).toBe(true);
+      if (statRes.ok) expect(statRes.phone360Px).toBeGreaterThanOrEqual(8.0);
+
+      const splitRes = validateCardLayout(splitCard, { format });
+      expect(splitRes.ok).toBe(true);
+      if (splitRes.ok) expect(splitRes.phone360Px).toBeGreaterThanOrEqual(8.0);
+    }
+
+    const nanChart = validateCardLayout(
+      {
+        kind: 'stat-chart',
+        items: [
+          { label: 'A', value: Number.NaN, displayValue: 'N/A' },
+          { label: 'B', value: 10, displayValue: '10' },
+        ],
+      },
+      { format: 'long' },
+    );
+    expect(nanChart.ok).toBe(false);
+
+    const zeroChart = validateCardLayout(
+      {
+        kind: 'stat-chart',
+        items: [
+          { label: 'A', value: 0, displayValue: '0' },
+          { label: 'B', value: 10, displayValue: '10' },
+        ],
+      },
+      { format: 'short' },
+    );
+    expect(zeroChart.ok).toBe(false);
+  });
 });
