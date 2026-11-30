@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { planShotSegment, excludedSourceIds } from './stock-shotlist';
+import {
+  buildNormalizedStockFilters,
+  EDITORIAL_HARMONIZE_FILTER,
+  excludedSourceIds,
+  planShotSegment,
+} from './stock-shotlist';
 
 describe('planShotSegment (Sprint 4 Task 8, R5): no clip ever loops', () => {
   it('trims a long clip to its beat window', () => {
@@ -34,5 +39,18 @@ describe('excludedSourceIds', () => {
   });
   it('is just this attempt\'s ids on a first attempt (no previous ids)', () => {
     expect(excludedSourceIds(undefined, ['7'])).toEqual(['7']);
+  });
+});
+
+describe('buildNormalizedStockFilters', () => {
+  it('emits editorial harmonizer eq= and vignette= filters when harmonizeEditorial is true', () => {
+    const raw = buildNormalizedStockFilters({ width: 1080, height: 1920, fps: 30, harmonizeEditorial: false });
+    expect(raw).not.toContain('eq=');
+    expect(raw).not.toContain('vignette=');
+
+    const harmonized = buildNormalizedStockFilters({ width: 1080, height: 1920, fps: 30, harmonizeEditorial: true });
+    expect(harmonized).toContain(EDITORIAL_HARMONIZE_FILTER);
+    expect(harmonized).toContain('eq=');
+    expect(harmonized).toContain('vignette=');
   });
 });

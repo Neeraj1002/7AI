@@ -66,6 +66,10 @@ function cardStageItems(card: EditorialCardSpec): string[] {
       return [`${card.labelA}: ${card.textA}`, `${card.labelB}: ${card.textB}`];
     case 'map-route':
       return card.waypoints.map((w) => w.label);
+    case 'stat-chart':
+      return card.items.map((it) => `${it.label}: ${it.displayValue}`);
+    case 'split-compare':
+      return [`${card.left.badge}: ${card.left.heading}`, `${card.right.badge}: ${card.right.heading}`];
     case 'place-date-lower-third':
     case 'chapter-slate':
       return [];
@@ -91,6 +95,18 @@ function stageCardSpec(card: EditorialCardSpec, stageIndex: number): EditorialCa
         ...card,
         waypoints: card.waypoints.slice(0, Math.min(card.waypoints.length, stageIndex + 1)),
       };
+    case 'stat-chart':
+      return {
+        ...card,
+        items: card.items.map((it, idx) => ({
+          ...it,
+          highlight: idx <= stageIndex ? (it.highlight ?? idx === stageIndex) : false,
+        })),
+      };
+    case 'split-compare':
+      return stageIndex === 0
+        ? { ...card, right: { ...card.right, tone: 'muted' } }
+        : { ...card, right: { ...card.right, tone: card.right.tone ?? 'accent' } };
     default:
       return card;
   }

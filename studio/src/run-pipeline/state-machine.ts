@@ -1046,7 +1046,9 @@ export async function runVideoGenerationStage(
         // trusted blindly.
         // Sprint 4 Task 3: run override, else the profile's visual.defaultSource.
         visualSourceOverride:
-          config.visualDefaultSource === 'stock-footage' || config.visualDefaultSource === 'ai-stills'
+          config.visualDefaultSource === 'hybrid' ||
+          config.visualDefaultSource === 'stock-footage' ||
+          config.visualDefaultSource === 'ai-stills'
             ? config.visualDefaultSource
             : undefined,
         // Sprint 2 Task 3 (F1) — same narrowing posture as visualSource
@@ -1469,7 +1471,11 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
   // Sprint 2 Task 2 (E3) — which review rubric variant to apply. Falls back
   // to 'stock-footage' for a pre-Sprint-2 stage row that predates this
   // field, matching the behavior every such run already had.
-  const visualSource: VisualSource = videoOutput.plan?.visualSource === 'ai-stills' ? 'ai-stills' : 'stock-footage';
+  const rawVisualSource = videoOutput.plan?.visualSource;
+  const visualSource: VisualSource =
+    rawVisualSource === 'ai-stills' || rawVisualSource === 'hybrid'
+      ? rawVisualSource
+      : 'stock-footage';
 
   const gate1Stage = await findLatestAttempt(runId, 'gate1');
   const sanctionedScriptText = (gate1Stage?.output as { sanctionedScriptText?: string } | undefined)
@@ -1525,7 +1531,7 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
         secondsPerStill: reviewConfig.visualSecondsPerStill,
         // A long AI-stills pacing miss becomes precise fixNotes for the
         // existing bounded regeneration path; Shorts and stock footage stay unchanged.
-        enforceLongShotPacing: visualSource === 'ai-stills',
+        enforceLongShotPacing: visualSource === 'ai-stills' || visualSource === 'hybrid',
         chapterTimings,
         narrationSeconds: chapterTimings?.[chapterTimings.length - 1]?.endSec,
       }

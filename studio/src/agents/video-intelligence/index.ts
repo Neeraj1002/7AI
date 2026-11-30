@@ -180,7 +180,7 @@ export async function runDeterministicChecks(
   const hardFailure = hardFailureReason(metrics, profile, {
     videoSeconds: meta.durationSeconds,
     narrationSeconds: options.narrationSeconds,
-  }, { enforceLongShotPacing: options.enforceLongShotPacing && options.visualSource === 'ai-stills' });
+  }, { enforceLongShotPacing: options.enforceLongShotPacing && (options.visualSource === 'ai-stills' || options.visualSource === 'hybrid') });
   if (hardFailure) {
     return { passed: false, reason: hardFailure, metrics };
   }
@@ -377,7 +377,7 @@ export async function reviewVideo(params: {
     secondsPerStill: params.secondsPerStill,
     enforceLongShotPacing: params.enforceLongShotPacing,
     narrationSeconds: params.narrationSeconds,
-    ...(params.videoKind === 'long' && params.visualSource === 'ai-stills' && params.sceneMap && params.sceneMap.length > 0 && {
+    ...(params.videoKind === 'long' && (params.visualSource === 'ai-stills' || params.visualSource === 'hybrid') && params.sceneMap && params.sceneMap.length > 0 && {
       plannedShotSeconds: params.sceneMap.map((scene) => scene.endSec - scene.startSec),
     }),
   });

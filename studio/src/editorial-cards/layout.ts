@@ -69,6 +69,30 @@ export function countCardWords(card: EditorialCardSpec): number {
         countWordsInText(card.title) +
         card.waypoints.reduce((sum, wp) => sum + countWordsInText(wp.label), 0)
       );
+    case 'stat-chart':
+      return (
+        countWordsInText(card.title) +
+        countWordsInText(card.subtitle) +
+        countWordsInText(card.unit) +
+        card.items.reduce(
+          (sum, item) => sum + countWordsInText(item.label) + countWordsInText(item.displayValue),
+          0,
+        )
+      );
+    case 'split-compare':
+      return (
+        countWordsInText(card.title) +
+        countWordsInText(card.left.badge) +
+        countWordsInText(card.left.heading) +
+        countWordsInText(card.left.body) +
+        countWordsInText(card.right.badge) +
+        countWordsInText(card.right.heading) +
+        countWordsInText(card.right.body)
+      );
+    default: {
+      const _exhaustive: never = card;
+      return _exhaustive;
+    }
   }
 }
 
@@ -263,7 +287,7 @@ export function validateCardLayout(
   }
 
   const isLong = options.format === 'long';
-  let minFontPx = 0;
+  let minFontPx: number;
   let minRequiredPhonePx = MIN_PHONE_360_BODY_PX;
   const boundingBoxes: CardBox[] = [];
 
@@ -377,6 +401,53 @@ export function validateCardLayout(
         const wpWrap = wrapWordsDeterministic(card.waypoints[i].label, isLong ? 28 : 20, 2);
         if (!wpWrap.ok) return { ok: false, reason: `waypoints[${i}].label: ${wpWrap.reason}`, wordCount, minReadableSec };
       }
+    } else if (card.kind === 'stat-chart') {
+      minFontPx = isLong ? 44 : 32;
+      if (!Array.isArray(card.items) || card.items.length < 2 || card.items.length > 5) {
+        return { ok: false, reason: 'stat-chart requires 2 to 5 items', wordCount, minReadableSec };
+      }
+      if (card.title) {
+        const titleWrap = wrapWordsDeterministic(card.title, isLong ? 34 : 22, 2);
+        if (!titleWrap.ok) return { ok: false, reason: `title: ${titleWrap.reason}`, wordCount, minReadableSec };
+      }
+      if (card.subtitle) {
+        const subWrap = wrapWordsDeterministic(card.subtitle, isLong ? 48 : 30, 2);
+        if (!subWrap.ok) return { ok: false, reason: `subtitle: ${subWrap.reason}`, wordCount, minReadableSec };
+      }
+      for (let i = 0; i < card.items.length; i += 1) {
+        const item = card.items[i];
+        if (!Number.isFinite(item.value) || item.value <= 0) {
+          return {
+            ok: false,
+            reason: `stat-chart item[${i}] "${item.label}" must have a finite positive value (got ${item.value})`,
+            wordCount,
+            minReadableSec,
+          };
+        }
+        const labelWrap = wrapWordsDeterministic(item.label, isLong ? 26 : 18, 2);
+        if (!labelWrap.ok) return { ok: false, reason: `items[${i}].label: ${labelWrap.reason}`, wordCount, minReadableSec };
+        const valWrap = wrapWordsDeterministic(item.displayValue, isLong ? 12 : 10, 1);
+        if (!valWrap.ok) return { ok: false, reason: `items[${i}].displayValue: ${valWrap.reason}`, wordCount, minReadableSec };
+      }
+    } else if (card.kind === 'split-compare') {
+      minFontPx = isLong ? 44 : 32;
+      if (card.title) {
+        const titleWrap = wrapWordsDeterministic(card.title, isLong ? 34 : 22, 2);
+        if (!titleWrap.ok) return { ok: false, reason: `title: ${titleWrap.reason}`, wordCount, minReadableSec };
+      }
+      const maxChars = isLong ? 26 : 28;
+      const maxLines = isLong ? 7 : 5;
+      for (const [sideKey, side] of [['left', card.left], ['right', card.right]] as const) {
+        const bWrap = wrapWordsDeterministic(side.badge, isLong ? 18 : 16, 1);
+        if (!bWrap.ok) return { ok: false, reason: `${sideKey}.badge: ${bWrap.reason}`, wordCount, minReadableSec };
+        const hWrap = wrapWordsDeterministic(side.heading, isLong ? 24 : 22, 2);
+        if (!hWrap.ok) return { ok: false, reason: `${sideKey}.heading: ${hWrap.reason}`, wordCount, minReadableSec };
+        const bodyWrap = wrapWordsDeterministic(side.body, maxChars, maxLines);
+        if (!bodyWrap.ok) return { ok: false, reason: `${sideKey}.body: ${bodyWrap.reason}`, wordCount, minReadableSec };
+      }
+    } else {
+      const _exhaustive: never = card;
+      return _exhaustive;
     }
   }
 

@@ -43,11 +43,14 @@ export function drawMapRouteCanvas(
   palette: EditorialCardPalette = DEFAULT_CARD_PALETTE,
   fontFamily = 'Montserrat ExtraBold',
   maxVisibleStops?: number,
+  transparentBg = false,
 ): Array<{ label: string; px: number; py: number }> {
   validateMapWaypoints(card.waypoints);
 
-  ctx.fillStyle = palette.bg;
-  ctx.fillRect(0, 0, width, height);
+  if (!transparentBg) {
+    ctx.fillStyle = palette.bg;
+    ctx.fillRect(0, 0, width, height);
+  }
 
   const safeMarginX = Math.round(width * 0.08);
   const safeTop = Math.round(height * 0.14);

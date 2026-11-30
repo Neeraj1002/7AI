@@ -1,7 +1,16 @@
 import type { RenderProfile } from './render-profile';
 import { QUALITY_SPEC } from './quality-spec';
 
-export type FramingMove = 'hold' | 'push-in' | 'pull-out' | 'pan-right' | 'pan-left';
+export const FRAMING_MOVES = [
+  'hold',
+  'push-in',
+  'pull-out',
+  'pan-right',
+  'pan-left',
+  'subtle-drift',
+  'reveal-punch',
+] as const;
+export type FramingMove = (typeof FRAMING_MOVES)[number];
 
 export type FocalBox = {
   x0: number;
@@ -17,6 +26,7 @@ export type SceneFramingHint = {
   hasExactText?: boolean;
   critical?: boolean;
   focalBox?: FocalBox;
+  disclosureOffsetMs?: number;
 };
 
 const CRITICAL_ROLES = new Set(['clue', 'reveal', 'overlay', 'evidence', 'diagram']);
@@ -29,13 +39,24 @@ export function isCriticalFramingScene(hint?: SceneFramingHint | null): boolean 
   return CRITICAL_ROLES.has(role);
 }
 
-const ORDINARY_CYCLE: readonly FramingMove[] = ['push-in', 'pan-right', 'pull-out', 'pan-left'];
+const ORDINARY_CYCLE: readonly FramingMove[] = ['push-in', 'pan-right', 'subtle-drift', 'pan-left', 'pull-out'];
 
 export function selectFramingMove(
   sceneIndex: number,
   hint?: SceneFramingHint | null,
   prevMove?: FramingMove,
 ): FramingMove {
+  const role = (hint?.role ?? hint?.purpose ?? '').toLowerCase();
+  if (
+    role === 'reveal' &&
+    typeof hint?.disclosureOffsetMs === 'number' &&
+    Number.isFinite(hint.disclosureOffsetMs) &&
+    !hint.critical &&
+    !hint.hasExactText &&
+    hint.textMode !== 'overlay'
+  ) {
+    return 'reveal-punch';
+  }
   if (isCriticalFramingScene(hint)) return 'hold';
   let move = ORDINARY_CYCLE[((sceneIndex % ORDINARY_CYCLE.length) + ORDINARY_CYCLE.length) % ORDINARY_CYCLE.length];
   if (prevMove && move === prevMove) {
@@ -78,8 +99,78 @@ export function extractSceneFramingHint(raw: unknown): SceneFramingHint | undefi
       : typeof obj.exactText === 'string' && obj.exactText.trim().length > 0;
   const critical = typeof obj.critical === 'boolean' ? obj.critical : undefined;
   const focalBox = normalizeFocalBox(obj.focalBox);
-  if (!role && !purpose && !textMode && !hasExactText && !critical && !focalBox) return undefined;
-  return { role, purpose, textMode, hasExactText, critical, ...(focalBox && { focalBox }) };
+  const disclosureOffsetMs =
+    typeof obj.disclosureOffsetMs === 'number' && Number.isFinite(obj.disclosureOffsetMs) && obj.disclosureOffsetMs >= 0
+      ? obj.disclosureOffsetMs
+      : undefined;
+  if (!role && !purpose && !textMode && !hasExactText && !critical && !focalBox && disclosureOffsetMs === undefined) {
+    return undefined;
+  }
+  return {
+    role,
+    purpose,
+    textMode,
+    hasExactText,
+    critical,
+    ...(focalBox && { focalBox }),
+    ...(disclosureOffsetMs !== undefined && { disclosureOffsetMs }),
+  };
+}
+
+export function buildSceneFramingHint(params: {
+  sceneMeaning?: unknown;
+  sceneRequirement?: {
+    editorialRole?: string;
+    textMode?: 'none' | 'generated' | 'overlay';
+    exactText?: string | ReadonlyArray<{ text: string; required?: boolean }>;
+    disclosureOffsetMs?: number;
+  } | null;
+  editorialCard?: { kind: string; compositeMode?: string } | null;
+  forceOverlay?: boolean;
+}): SceneFramingHint | undefined {
+  const base = extractSceneFramingHint(params.sceneMeaning);
+  const req = params.sceneRequirement;
+  const role = req?.editorialRole ?? base?.role;
+  const textMode = params.forceOverlay ? 'overlay' : (req?.textMode ?? base?.textMode);
+  const hasExactText = Boolean(
+    base?.hasExactText ||
+      (typeof req?.exactText === 'string'
+        ? req.exactText.trim().length > 0
+        : Array.isArray(req?.exactText) && req.exactText.some((e) => e.text.trim().length > 0)),
+  );
+  const disclosureOffsetMs =
+    typeof req?.disclosureOffsetMs === 'number' && Number.isFinite(req.disclosureOffsetMs) && req.disclosureOffsetMs >= 0
+      ? req.disclosureOffsetMs
+      : base?.disclosureOffsetMs;
+
+  const card = params.editorialCard;
+  const isOverStillCard =
+    card !== null &&
+    card !== undefined &&
+    (card.kind === 'place-date-lower-third' || card.compositeMode === 'over-still');
+  const critical = base?.critical || (Boolean(card) && !isOverStillCard);
+
+  if (
+    !role &&
+    !base?.purpose &&
+    !textMode &&
+    !hasExactText &&
+    !critical &&
+    !base?.focalBox &&
+    disclosureOffsetMs === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(role && { role }),
+    ...(base?.purpose && { purpose: base.purpose }),
+    ...(textMode && { textMode }),
+    ...(hasExactText && { hasExactText }),
+    ...(critical && { critical }),
+    ...(base?.focalBox && { focalBox: base.focalBox }),
+    ...(disclosureOffsetMs !== undefined && { disclosureOffsetMs }),
+  };
 }
 
 export function kenBurnsFilter(params: {
@@ -87,8 +178,9 @@ export function kenBurnsFilter(params: {
   frames: number;
   profile: RenderProfile;
   focalBox?: FocalBox;
+  disclosureOffsetMs?: number;
 }): string {
-  const { move, frames, profile, focalBox } = params;
+  const { move, frames, profile, focalBox, disclosureOffsetMs } = params;
   const w = profile.width;
   const h = profile.height;
   if (move === 'hold') {
@@ -107,7 +199,8 @@ export function kenBurnsFilter(params: {
     ? `y='max(0,min(ih-ih/zoom,ih*${cy}-(ih/zoom/2)))'`
     : `y='ih/2-(ih/zoom/2)'`;
   const common = `d=${frames}:s=${w}x${h}:fps=${profile.fps}`;
-  const ease = `(0.5-0.5*cos(PI*on/${frames}))`;
+  const safeFrames = Math.max(1, frames);
+  const ease = `(0.5-0.5*cos(PI*on/${safeFrames}))`;
   let zoompan: string;
   if (move === 'push-in') {
     zoompan = `zoompan=z='1+0.15*${ease}':${targetX}:${targetY}:${common}`;
@@ -115,8 +208,25 @@ export function kenBurnsFilter(params: {
     zoompan = `zoompan=z='1.15-0.15*${ease}':${targetX}:${targetY}:${common}`;
   } else if (move === 'pan-right') {
     zoompan = `zoompan=z='1.12':x='(iw-iw/zoom)*${ease}':${targetY}:${common}`;
-  } else {
+  } else if (move === 'pan-left') {
     zoompan = `zoompan=z='1.12':x='(iw-iw/zoom)*(1-${ease})':${targetY}:${common}`;
+  } else if (move === 'subtle-drift') {
+    const driftX = `x='max(0,min(iw-iw/zoom,iw*(0.48+0.04*(on/${safeFrames}))-(iw/zoom/2)))'`;
+    const driftY = `y='max(0,min(ih-ih/zoom,ih*(0.48+0.04*(on/${safeFrames}))-(ih/zoom/2)))'`;
+    zoompan = `zoompan=z='1.04+0.05*(on/${safeFrames})':${driftX}:${driftY}:${common}`;
+  } else {
+    // reveal-punch: hold at 1.02x until disclosureOffsetSec, then 0.35s cubic ease-out push to 1.10x
+    const durationSec = safeFrames / Math.max(1, profile.fps);
+    const punchDurSec = Math.min(0.35, Math.max(0.1, durationSec * 0.4));
+    const offsetSec = Math.max(
+      0,
+      Math.min(Math.max(0, durationSec - punchDurSec), (disclosureOffsetMs ?? 0) / 1000),
+    );
+    const startFrame = Math.round(offsetSec * profile.fps);
+    const punchFrames = Math.max(1, Math.round(punchDurSec * profile.fps));
+    const punchProg = `min(1,max(0,(on-${startFrame})/${punchFrames}))`;
+    const cubicEase = `(1-pow(1-${punchProg},3))`;
+    zoompan = `zoompan=z='1.02+0.08*${cubicEase}':${targetX}:${targetY}:${common}`;
   }
   return `${pre},${zoompan},format=${QUALITY_SPEC.video.pixFmt}`;
 }

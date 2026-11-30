@@ -8,8 +8,13 @@ export const EDITORIAL_CARD_KINDS = [
   'prompt-output',
   'timeline',
   'map-route',
+  'stat-chart',
+  'split-compare',
 ] as const;
 export type EditorialCardKind = (typeof EDITORIAL_CARD_KINDS)[number];
+
+export const CARD_COMPOSITE_MODES = ['standalone', 'over-still'] as const;
+export type CardCompositeMode = (typeof CARD_COMPOSITE_MODES)[number];
 
 export const ChapterSlateCardSchema = z.object({
   kind: z.literal('chapter-slate'),
@@ -17,6 +22,7 @@ export const ChapterSlateCardSchema = z.object({
   label: z.string().trim().min(1).max(60).optional(),
   title: z.string().trim().min(1).max(160),
   subtitle: z.string().trim().min(1).max(220).optional(),
+  compositeMode: z.enum(CARD_COMPOSITE_MODES).optional(),
 });
 
 export const PlaceDateLowerThirdCardSchema = z
@@ -35,6 +41,7 @@ export const QuoteHighlightCardSchema = z.object({
   quote: z.string().trim().min(1).max(420),
   attribution: z.string().trim().min(1).max(120).optional(),
   highlightSpan: z.string().trim().min(1).max(160).optional(),
+  compositeMode: z.enum(CARD_COMPOSITE_MODES).optional(),
 });
 
 export const PromptOutputCardSchema = z.object({
@@ -44,6 +51,7 @@ export const PromptOutputCardSchema = z.object({
   textA: z.string().trim().min(1).max(320),
   labelB: z.string().trim().min(1).max(60),
   textB: z.string().trim().min(1).max(320),
+  compositeMode: z.enum(CARD_COMPOSITE_MODES).optional(),
 });
 
 export const TimelineItemSchema = z.object({
@@ -56,6 +64,7 @@ export const TimelineCardSchema = z.object({
   kind: z.literal('timeline'),
   title: z.string().trim().min(1).max(120).optional(),
   items: z.array(TimelineItemSchema).min(2).max(6),
+  compositeMode: z.enum(CARD_COMPOSITE_MODES).optional(),
 });
 
 export const MapWaypointSchema = z.object({
@@ -70,6 +79,38 @@ export const MapRouteCardSchema = z.object({
   title: z.string().trim().min(1).max(120).optional(),
   waypoints: z.array(MapWaypointSchema).min(1).max(4),
   connectRoute: z.boolean().optional(),
+  compositeMode: z.enum(CARD_COMPOSITE_MODES).optional(),
+});
+
+export const StatChartItemSchema = z.object({
+  label: z.string().trim().min(1).max(48),
+  value: z.number().finite().positive(),
+  displayValue: z.string().trim().min(1).max(24),
+  highlight: z.boolean().optional(),
+});
+
+export const StatChartCardSchema = z.object({
+  kind: z.literal('stat-chart'),
+  title: z.string().trim().min(1).max(120).optional(),
+  subtitle: z.string().trim().min(1).max(160).optional(),
+  unit: z.string().trim().min(1).max(24).optional(),
+  items: z.array(StatChartItemSchema).min(2).max(5),
+  compositeMode: z.enum(CARD_COMPOSITE_MODES).optional(),
+});
+
+export const SplitCompareSideSchema = z.object({
+  badge: z.string().trim().min(1).max(32),
+  heading: z.string().trim().min(1).max(80),
+  body: z.string().trim().min(1).max(240),
+  tone: z.enum(['neutral', 'muted', 'accent']).optional(),
+});
+
+export const SplitCompareCardSchema = z.object({
+  kind: z.literal('split-compare'),
+  title: z.string().trim().min(1).max(120).optional(),
+  left: SplitCompareSideSchema,
+  right: SplitCompareSideSchema,
+  compositeMode: z.enum(CARD_COMPOSITE_MODES).optional(),
 });
 
 export const EditorialCardSpecSchema = z.discriminatedUnion('kind', [
@@ -79,6 +120,8 @@ export const EditorialCardSpecSchema = z.discriminatedUnion('kind', [
   PromptOutputCardSchema,
   TimelineCardSchema,
   MapRouteCardSchema,
+  StatChartCardSchema,
+  SplitCompareCardSchema,
 ]);
 
 export type ChapterSlateCard = z.infer<typeof ChapterSlateCardSchema>;
@@ -88,7 +131,19 @@ export type PromptOutputCard = z.infer<typeof PromptOutputCardSchema>;
 export type TimelineCard = z.infer<typeof TimelineCardSchema>;
 export type MapWaypoint = z.infer<typeof MapWaypointSchema>;
 export type MapRouteCard = z.infer<typeof MapRouteCardSchema>;
+export type StatChartItem = z.infer<typeof StatChartItemSchema>;
+export type StatChartCard = z.infer<typeof StatChartCardSchema>;
+export type SplitCompareSide = z.infer<typeof SplitCompareSideSchema>;
+export type SplitCompareCard = z.infer<typeof SplitCompareCardSchema>;
 export type EditorialCardSpec = z.infer<typeof EditorialCardSpecSchema>;
+
+export function resolveCardCompositeMode(
+  card: EditorialCardSpec,
+  override?: CardCompositeMode,
+): CardCompositeMode {
+  if (card.kind === 'place-date-lower-third') return 'over-still';
+  return override ?? card.compositeMode ?? 'standalone';
+}
 
 export type CardFormat = 'long' | 'short';
 
@@ -111,6 +166,16 @@ export const DEFAULT_CARD_PALETTE: EditorialCardPalette = {
 };
 
 export type CardBox = { x: number; y: number; width: number; height: number };
+
+export type MotionCardLayers = {
+  backdropPath?: string;
+  chromePath: string;
+  stagePaths: string[];
+  width: number;
+  height: number;
+  mainBox: CardBox;
+  compositeMode: CardCompositeMode;
+};
 
 export type CardLayoutPlan = {
   ok: true;

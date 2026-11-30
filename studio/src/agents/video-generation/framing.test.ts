@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { env } from '../../config/env';
 import {
+  buildSceneFramingHint,
   extractSceneFramingHint,
   isCriticalFramingScene,
   kenBurnsFilter,
@@ -156,4 +157,55 @@ describe('framing planner (Sprint 6 Task 9, R3)', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it('supports subtle-drift, reveal-punch with disclosureOffsetMs, and prevents consecutive identical moves', () => {
+    const drift = kenBurnsFilter({ move: 'subtle-drift', frames: 90, profile: RENDER_PROFILES.long });
+    expect(drift).toContain('zoompan=');
+    expect(drift).toContain('1.04+0.05*(on/90)');
+    expect(drift).toContain('max(0,min(iw-iw/zoom');
+
+    const punch = kenBurnsFilter({
+      move: 'reveal-punch',
+      frames: 90,
+      profile: RENDER_PROFILES.long,
+      disclosureOffsetMs: 1200,
+    });
+    expect(punch).toContain('1.02+0.08*');
+    expect(punch).toContain('(on-36)');
+
+    expect(selectFramingMove(0, { role: 'reveal', disclosureOffsetMs: 1200 })).toBe('reveal-punch');
+    expect(selectFramingMove(0, { role: 'clue' })).toBe('hold');
+    expect(selectFramingMove(0, { textMode: 'overlay' })).toBe('hold');
+
+    const moves = [0, 1, 2, 3, 4, 5].reduce<ReturnType<typeof selectFramingMove>[]>((acc, idx) => {
+      const prev = acc[acc.length - 1];
+      acc.push(selectFramingMove(idx, { role: 'illustration' }, prev));
+      return acc;
+    }, []);
+    for (let i = 1; i < moves.length; i += 1) {
+      expect(moves[i]).not.toBe(moves[i - 1]);
+    }
+  });
+
+  it('forwards sceneRequirements editorialRole & disclosureOffsetMs via buildSceneFramingHint so reveal-punch fires', () => {
+    const revealHint = buildSceneFramingHint({
+      sceneMeaning: { purpose: 'illustration' },
+      sceneRequirement: { editorialRole: 'reveal', textMode: 'none', disclosureOffsetMs: 1400 },
+    });
+    expect(revealHint?.role).toBe('reveal');
+    expect(revealHint?.disclosureOffsetMs).toBe(1400);
+    expect(selectFramingMove(2, revealHint)).toBe('reveal-punch');
+
+    const overStillHint = buildSceneFramingHint({
+      sceneMeaning: { purpose: 'explanation' },
+      editorialCard: { kind: 'stat-chart', compositeMode: 'over-still' },
+    });
+    expect(selectFramingMove(0, overStillHint)).not.toBe('hold');
+
+    const standaloneHint = buildSceneFramingHint({
+      sceneMeaning: { purpose: 'explanation' },
+      editorialCard: { kind: 'stat-chart', compositeMode: 'standalone' },
+    });
+    expect(selectFramingMove(0, standaloneHint)).toBe('hold');
+  });
 });
