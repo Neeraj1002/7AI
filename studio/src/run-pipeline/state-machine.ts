@@ -70,6 +70,7 @@ import { extractChannelTextRestrictions, resolveAllScenePolicies } from '../agen
 import { describeRetryAllowancePause } from './manual-retries';
 import { effectivePrivacy } from './run-settings';
 import { checkMetadataClaims, describeClaimIssues, holdingIssues } from '../agents/publishing/metadata-claims';
+import { runPublishExtras, type PublishExtrasInput, type PublishExtrasResult } from '../agents/publishing/extras';
 import { resolveVoicePace } from './length-forecast';
 import type { ScriptChapter } from '../agents/script-generation/long-form';
 import { createStillsProgressReporter } from './stills-progress';
@@ -2542,6 +2543,22 @@ export async function runPublishingStage(runId: string): Promise<PipelineRun> {
       }
     }
 
+    // Sprint 7 Task 5 (P11): fail-soft, idempotent post-upload distribution extras after youtubeVideoId is durable.
+    const extrasPlan = (
+      (gate2Stage.output as { publishExtras?: PublishExtrasInput } | null)?.publishExtras ??
+      (run.creationOptions as { publishExtras?: PublishExtrasInput } | null)?.publishExtras
+    );
+    const previousPublishExtras = (existingAttempt?.output as { publishExtras?: PublishExtrasResult } | null)?.publishExtras;
+    const publishExtras =
+      extrasPlan || previousPublishExtras
+        ? await runPublishExtras({
+            channelId: channel.id,
+            youtubeVideoId: uploadResult.youtubeVideoId,
+            extras: extrasPlan,
+            previousResult: previousPublishExtras,
+          })
+        : undefined;
+
     // Durable checkpoint — see recordStageProgress's own comment. Written
     // before completeStage so a crash in the gap between "upload succeeded"
     // and "stage marked complete" is recoverable without re-uploading.
@@ -2555,6 +2572,7 @@ export async function runPublishingStage(runId: string): Promise<PipelineRun> {
       ...(coverFrameMessage && { coverFrameMessage }),
       thumbnail: thumbnailInfo,
       metadata,
+      ...(publishExtras && { publishExtras }),
       // Sprint 3 Task 12 (R3) — included directly in this same fullOutput
       // object (not a separate post-hoc patchStageOutput call the way R2's
       // drafts upload needs one) since this checkpoint write hasn't

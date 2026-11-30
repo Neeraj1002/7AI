@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, TextInput, Pressable, Linking } from 'react-native';
+import { View, Text, StyleSheet, ActivityIndicator, TextInput, Pressable, Linking, Share } from 'react-native';
+import { buildSignedVideoShareUrl } from '../../../lib/share-video';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { inferRouterInputs, inferRouterOutputs } from '@trpc/server';
@@ -228,6 +229,22 @@ export default function RunDetailScreen() {
     (title: string) => trpcClient.runs.checkPackageTitle.query({ runId: id!, packageId: editingPackage?.id ?? '', title }),
     [trpcClient, id, editingPackage],
   );
+  const [sharingVideo, setSharingVideo] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
+  const handleShareVideo = async () => {
+    if (!id || !apiUrl) return;
+    setShareError(null);
+    setSharingVideo(true);
+    try {
+      const res = await trpcClient.runs.mintShareLink.mutate({ runId: id });
+      const shareUrl = buildSignedVideoShareUrl(apiUrl, res.sharePath);
+      await Share.share({ url: shareUrl, message: shareUrl });
+    } catch (err) {
+      setShareError(err instanceof Error ? err.message : 'Could not create share link.');
+    } finally {
+      setSharingVideo(false);
+    }
+  };
   const chooseMutation = useMutation(
     trpc.runs.choosePackage.mutationOptions({
       onSuccess: () => queryClient.invalidateQueries({ queryKey: trpc.runs.packaging.queryKey({ runId: id! }) }),
@@ -829,6 +846,22 @@ export default function RunDetailScreen() {
 
       {isPublished ? (
         <Gate2Thumbnail thumbnail={thumbnailResult} apiUrl={apiUrl} token={token ?? ''} pictureUrl={thumbnailPictureUrl} />
+      ) : null}
+      {isPublished && data.videoUrl ? (
+        <Card>
+          <Pressable
+            onPress={handleShareVideo}
+            disabled={sharingVideo}
+            accessibilityRole="button"
+            style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}
+          >
+            <Feather name="share" size={18} color={color.accent} />
+            <Text style={{ fontFamily: font.semibold, color: color.accent }}>
+              {sharingVideo ? 'Preparing share link…' : 'Share / Export Video'}
+            </Text>
+          </Pressable>
+          {shareError ? <Text style={{ color: color.danger, marginTop: space.xs }}>{shareError}</Text> : null}
+        </Card>
       ) : null}
 
       {isPublished && isLong ? (

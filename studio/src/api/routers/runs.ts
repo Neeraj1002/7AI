@@ -1,4 +1,7 @@
 import { presentScriptReview } from '../../agents/script-review/presentation';
+import { mintVideoShareToken } from '../share-token';
+import { selectShortClipsFromLong, renderRepurposedShortClip } from '../../agents/video-generation/repurpose';
+import { DATA_DIR } from '../../config/paths';
 import { readReviewResult } from '../../agents/script-review/review-result';
 import { retryScriptReviewStage, scriptReviewBudgetReason, scriptReviewInProgress, ScriptReviewConflict } from '../../run-pipeline/script-review-stage';
 import { isLegacyPlannerRecoveryCandidate, legacyPlannerRecoveryCheckpoint, latestPlanningFixNotes } from '../../run-pipeline/legacy-planner-recovery';
@@ -1417,6 +1420,13 @@ export const runsRouter = router({
           // Sprint 3 Task 8 (R1) — optional per-approval visibility choice;
           // omitted means the channel's own defaultPrivacyStatus applies.
           privacyStatus: PrivacyStatusSchema.optional(),
+          // Sprint 7 Task 5 (P11) — editable/skippable playlist & first comment extras at Gate 2.
+          publishExtras: z
+            .object({
+              playlistId: z.string().trim().max(120).optional(),
+              firstCommentText: z.string().trim().max(1000).optional(),
+            })
+            .optional(),
         }),
         z.object({ runId: z.string().uuid(), action: z.literal('reject'), reason: z.string().min(1) }),
         z.object({
@@ -1451,6 +1461,11 @@ export const runsRouter = router({
         : null;
       if (authKey && gate2AuthorizationDedup.has(authKey)) {
         return { resolved: true, deduplicated: true };
+      }
+      if (input.action === 'approve' && input.publishExtras) {
+        await updatePipelineRun(input.runId, {
+          creationOptionsMerge: { publishExtras: input.publishExtras } as never,
+        });
       }
 
       // Sprint 3 Task 8 (R1) — always send an explicit `approve <privacy>`
@@ -2003,6 +2018,110 @@ export const runsRouter = router({
     await updatePipelineRun(run.id, { status: 'failed', lastError: CANCELLED_BY_USER });
     return { cancelled: true, immediate: true, alreadyEnded: false };
   }),
+
+  // Sprint 7 Task 5 (P13): mint a short-lived (<= 15 min) HMAC-signed video share link.
+  mintShareLink: publicProcedure
+    .input(z.object({ runId: z.string().uuid(), ttlSeconds: z.number().int().min(60).max(900).optional() }))
+    .mutation(async ({ input, ctx }) => {
+      const run = await findPipelineRunById(input.runId);
+      if (!run) throw new TRPCError({ code: 'NOT_FOUND', message: `PipelineRun ${input.runId} not found` });
+      if (run.tenantId !== ctx.tenantId) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: `You are not allowed to share run ${input.runId}` });
+      }
+      const videoStage = await findLatestCompletedAttempt(input.runId, 'video_generation');
+      if (!videoStage?.output || !(videoStage.output as { videoPath?: string }).videoPath) {
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: `Run ${input.runId} has no completed video yet` });
+      }
+      const secret = env.JWT_SECRET ?? env.API_AUTH_TOKEN;
+      if (!secret) {
+        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Share token signing secret is not configured' });
+      }
+      const { token, expiresAt } = mintVideoShareToken({
+        tenantId: ctx.tenantId,
+        runId: run.id,
+        secret,
+        ttlSeconds: input.ttlSeconds,
+      });
+      return {
+        token,
+        expiresAt,
+        sharePath: `/runs/${run.id}/video?share=${encodeURIComponent(token)}`,
+      };
+    }),
+
+  // Sprint 7 Task 5 (Long-to-Short companion clipper): select 1-3 vertical clip candidates
+  // from a completed Long-form run and optionally render them with parent linkage.
+  repurposeToShorts: publicProcedure
+    .input(
+      z.object({
+        runId: z.string().uuid(),
+        maxCandidates: z.number().int().min(1).max(3).optional(),
+        renderClips: z.boolean().optional(),
+      }),
+    )
+    .mutation(async ({ input, ctx }) => {
+      const run = await findPipelineRunById(input.runId);
+      if (!run) throw new TRPCError({ code: 'NOT_FOUND', message: `PipelineRun ${input.runId} not found` });
+      if (run.tenantId !== ctx.tenantId) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: `You are not allowed to repurpose run ${input.runId}` });
+      }
+      const videoStage = await findLatestCompletedAttempt(input.runId, 'video_generation');
+      const videoOut = videoStage?.output as { videoPath?: string } | null;
+      if (!videoOut?.videoPath) {
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: `Run ${input.runId} has no completed video yet` });
+      }
+      const attempt = videoStage?.attemptNumber ?? 1;
+      const videoDir = path.dirname(videoOut.videoPath);
+      const mappingPath = path.join(videoDir, `${attempt}.scene-mapping.json`);
+      const transcriptPath = path.join(videoDir, `${attempt}.transcript.json`);
+      let scenes: Array<{
+        sceneId: string;
+        startSec: number;
+        endSec: number;
+        focalBox?: { x0: number; y0: number; x1: number; y1: number };
+      }> = [];
+      try {
+        const rawMapping = JSON.parse(await fs.promises.readFile(mappingPath, 'utf-8')) as {
+          scenes?: typeof scenes;
+        };
+        scenes = rawMapping.scenes ?? [];
+      } catch {
+        scenes = [];
+      }
+      let words: Array<{ text: string; startMs: number; endMs: number }> = [];
+      try {
+        const rawTranscript = JSON.parse(await fs.promises.readFile(transcriptPath, 'utf-8')) as {
+          words?: typeof words;
+          segments?: typeof words;
+        };
+        words = rawTranscript.words ?? rawTranscript.segments ?? [];
+      } catch {
+        words = [];
+      }
+      const pubStage = await findLatestCompletedAttempt(input.runId, 'publishing');
+      const parentYoutubeVideoId = (pubStage?.output as { youtubeVideoId?: string } | null)?.youtubeVideoId ?? null;
+      const candidates = selectShortClipsFromLong({
+        scenes,
+        words,
+        maxCandidates: input.maxCandidates ?? 3,
+      });
+      const renderedClipPaths: string[] = [];
+      if (input.renderClips && candidates.length > 0) {
+        const outDir = path.resolve(DATA_DIR, 'videos', run.id, 'repurposed');
+        await fs.promises.mkdir(outDir, { recursive: true });
+        for (const c of candidates) {
+          const outPath = path.join(outDir, `short-${c.candidateIndex + 1}.mp4`);
+          await renderRepurposedShortClip({ sourceVideoPath: videoOut.videoPath, candidate: c, outputPath: outPath });
+          renderedClipPaths.push(outPath);
+        }
+      }
+      return {
+        parentLongRunId: run.id,
+        parentYoutubeVideoId,
+        candidates,
+        renderedClipPaths,
+      };
+    }),
 
   // POST /runs/:id/tag-post-hoc — Sprint 3 Task 7 (O4). Replaces the old
   // bot-only `tag <runId> <word> [notes]` text command (Sprint 2 Task 6)

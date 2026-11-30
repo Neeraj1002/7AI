@@ -34,7 +34,7 @@ import {
 } from './long-render';
 import { isStandaloneEditorialCard, resolveSceneVisualKind, type ProductionPlan, type VisualKind } from './plan';
 import { applyPacingToTimedScenes } from './pacing';
-import { compositeCardOverlay, renderEditorialCard } from '../../editorial-cards';
+import { compositeCardOverlay, renderAnimatedCardLayers, renderEditorialCard, type TimedCardLayer } from '../../editorial-cards';
 import { bindSceneAssets, createSceneMapping, UnresolvedCriticalSceneError, validateScenePlan } from './scene-mapping';
 import type { VideoSpend } from './spend';
 import { addScenesToChapters, rebalanceShotLengths } from './shot-balance';
@@ -746,6 +746,32 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
   const sceneMappingPath = path.join(outputDir, `${params.attemptNumber}.scene-mapping.json`);
   await fs.writeFile(sceneMappingPath, JSON.stringify(sceneMapping, null, 2), 'utf-8');
   for (const scene of sceneMapping.scenes) if (scene.warning) console.warn(`[video_generation] ${scene.warning}`);
+  const animatedByScene = new Map<number, TimedCardLayer[]>();
+  if (activePlan.editorialCards?.some(Boolean)) {
+    const animDir = path.join(workDir, 'animated-cards');
+    for (const t of timeline) {
+      const card = activePlan.editorialCards[t.sceneIndex];
+      if (!card || card.kind === 'chapter-slate' || card.kind === 'place-date-lower-third') continue;
+      const durSec = Math.max(0.5, t.endSec - t.startSec);
+      const sceneWords = narration.words
+        .filter((w) => w.startMs / 1000 >= t.startSec - 0.05 && w.startMs / 1000 < t.endSec)
+        .map((w) => ({
+          text: w.text,
+          startMs: Math.max(0, Math.round(w.startMs - t.startSec * 1000)),
+          endMs: Math.max(0, Math.round(w.endMs - t.startSec * 1000)),
+        }));
+      const layers = await renderAnimatedCardLayers({
+        card,
+        width: profile.width,
+        height: profile.height,
+        cacheDir: animDir,
+        startSec: 0,
+        endSec: durSec,
+        words: sceneWords,
+      });
+      if (layers.length > 0) animatedByScene.set(t.sceneIndex, layers);
+    }
+  }
   let prevMove: FramingMove | undefined;
   const chapterPlans: ChapterSegmentPlan[] = params.chapters.map((_, ci) => ({
     chapterIndex: ci,
@@ -760,6 +786,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
         const focalBox = activePlan.focalBoxes?.[t.sceneIndex] ?? undefined;
         const move = selectFramingMove(t.sceneIndex, framingHint, prevMove);
         prevMove = move;
+        const animatedLayers = animatedByScene.get(t.sceneIndex);
         return {
           sceneIndex: t.sceneIndex,
           imagePath: assets[t.sceneIndex].imagePath,
@@ -770,6 +797,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
           ...(focalBox && { focalBox }),
           visualKind: resolvedKinds[t.sceneIndex],
           stockClipPath: stockClips[t.sceneIndex]?.clipPath,
+          ...(animatedLayers && { animatedLayers }),
         };
       }),
   }));

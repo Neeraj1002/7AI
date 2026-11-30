@@ -17,6 +17,7 @@ import {
   type EditorialCardPalette,
   type EditorialCardSpec,
 } from './types';
+import { drawMapRouteCanvas } from './map-render';
 
 export const EDITORIAL_FONTS_DIR = path.resolve(DATA_DIR, 'fonts');
 export const PRIMARY_CARD_FONT_FILE = 'Montserrat-ExtraBold.ttf';
@@ -609,6 +610,9 @@ export async function renderEditorialCard(params: {
       break;
     case 'timeline':
       renderTimeline(ctx, params.card, width, height, params.format, palette);
+      break;
+    case 'map-route':
+      drawMapRouteCanvas(ctx, params.card, width, height, palette, PRIMARY_CARD_FONT_FAMILY);
       break;
   }
 

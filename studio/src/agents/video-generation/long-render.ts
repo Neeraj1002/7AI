@@ -8,6 +8,7 @@ import { execFileWithAbort } from '../../run-pipeline/abort-exec';
 import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
 import { alignSceneStarts, type SceneAlignment } from './scene-alignment';
 import type { ChapterTransition, SceneMeaning, VisualKind } from './plan';
+import { buildTimedOverlayFilter, type TimedCardLayer } from '../../editorial-cards';
 import { normalizeStockClipToSegment } from './stock-shotlist';
 import { renderProfileFor, type RenderProfile } from './render-profile';
 import { QUALITY_SPEC } from './quality-spec';
@@ -158,6 +159,7 @@ export type ChapterSegmentPlan = {
     focalBox?: import('./framing').FocalBox;
     visualKind?: VisualKind;
     stockClipPath?: string;
+    animatedLayers?: TimedCardLayer[];
   }>;
 };
 
@@ -183,6 +185,7 @@ export function chapterSegmentSignature(chapter: ChapterSegmentPlan, profile: Re
           s.focalBox ?? s.framingHint?.focalBox ?? null,
           s.visualKind ?? 'ai-still',
           s.stockClipPath ?? null,
+          s.animatedLayers?.map((l) => [l.stageIndex, l.pngPath, l.startSec, l.endSec]) ?? null,
         ]),
       ) +
         JSON.stringify({
@@ -263,14 +266,33 @@ export async function renderChapterSegments(params: {
           }),
           ...(extraFade ? [extraFade] : []),
         ].join(',');
-        await ffmpeg([
-          '-loop', '1', '-i', scene.imagePath,
-          '-vf', vf,
-          '-frames:v', String(scene.frames),
-          '-an',
-          ...videoEncodeArgs(params.profile),
-          scenePath,
-        ], undefined, params.signal);
+        if (scene.animatedLayers && scene.animatedLayers.length > 0) {
+          const overlayChain = buildTimedOverlayFilter({
+            baseLabel: 'base',
+            overlayStartIndex: 1,
+            layers: scene.animatedLayers,
+            outLabel: 'outv',
+          });
+          await ffmpeg([
+            '-loop', '1', '-i', scene.imagePath,
+            ...scene.animatedLayers.flatMap((l) => ['-loop', '1', '-i', l.pngPath]),
+            '-filter_complex', `[0:v]${vf}[base];${overlayChain}`,
+            '-map', '[outv]',
+            '-frames:v', String(scene.frames),
+            '-an',
+            ...videoEncodeArgs(params.profile),
+            scenePath,
+          ], undefined, params.signal);
+        } else {
+          await ffmpeg([
+            '-loop', '1', '-i', scene.imagePath,
+            '-vf', vf,
+            '-frames:v', String(scene.frames),
+            '-an',
+            ...videoEncodeArgs(params.profile),
+            scenePath,
+          ], undefined, params.signal);
+        }
       }
       scenePaths.push(scenePath);
     }

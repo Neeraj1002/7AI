@@ -4,6 +4,8 @@ import fastifyStatic from '@fastify/static';
 import { findLatestAttempt, listStagesForRun } from '../models/repositories/pipeline-stage.repository';
 import { findPipelineRunById } from '../models/repositories/pipeline-run.repository';
 import { resolveRequestIdentity, verifyThumbnailLinkToken } from '../auth';
+import { verifyVideoShareToken } from './share-token';
+import { env } from '../config/env';
 import { MVP_TENANT_ID } from '../types';
 import { readPackaging } from '../run-pipeline/packaging-stage';
 import { OPENING_FRAME_FILE, OPENING_PACKAGE_ID, thumbnailFileFor } from '../packaging/view';
@@ -38,20 +40,54 @@ export async function registerVideoRoute(fastify: FastifyInstance): Promise<void
     return Boolean(run && run.tenantId === tenantId);
   };
 
-  fastify.get<{ Params: { id: string } }>('/runs/:id/video', async (request, reply) => {
-    if (!(await ownsRun(request, request.params.id))) return reply.code(404).send({ error: 'no generated video for this run yet' });
-    const stage = await findLatestAttempt(request.params.id, 'video_generation');
-    const videoPath =
-      stage?.status === 'completed'
-        ? ((stage.output as { videoPath?: string } | null)?.videoPath ?? undefined)
-        : undefined;
+  fastify.get<{ Params: { id: string }; Querystring: { share?: string; download?: string } }>(
+    '/runs/:id/video',
+    async (request, reply) => {
+      if (request.query.share) {
+        const secret = env.JWT_SECRET ?? env.API_AUTH_TOKEN;
+        if (!secret) return reply.code(401).send({ error: 'share links are not configured' });
+        const verified = verifyVideoShareToken({
+          token: request.query.share,
+          secret,
+          expectedRunId: request.params.id,
+        });
+        if (!verified.ok) {
+          return reply.code(401).send({ error: verified.reason });
+        }
+        const run = await findPipelineRunById(request.params.id);
+        if (!run || run.tenantId !== verified.payload.tenantId) {
+          return reply.code(403).send({ error: 'forbidden' });
+        }
+        const stage = await findLatestAttempt(request.params.id, 'video_generation');
+        const videoPath =
+          stage?.status === 'completed'
+            ? ((stage.output as { videoPath?: string } | null)?.videoPath ?? undefined)
+            : undefined;
+        if (!videoPath) {
+          return reply.code(404).send({ error: 'no generated video for this run yet' });
+        }
+        reply.header('Content-Disposition', `attachment; filename="${request.params.id}.mp4"`);
+        reply.type('video/mp4');
+        return reply.sendFile(path.basename(videoPath), path.dirname(videoPath));
+      }
 
-    if (!videoPath) {
-      return reply.code(404).send({ error: 'no generated video for this run yet' });
-    }
+      if (!(await ownsRun(request, request.params.id))) return reply.code(404).send({ error: 'no generated video for this run yet' });
+      const stage = await findLatestAttempt(request.params.id, 'video_generation');
+      const videoPath =
+        stage?.status === 'completed'
+          ? ((stage.output as { videoPath?: string } | null)?.videoPath ?? undefined)
+          : undefined;
 
-    return reply.sendFile(path.basename(videoPath), path.dirname(videoPath));
-  });
+      if (!videoPath) {
+        return reply.code(404).send({ error: 'no generated video for this run yet' });
+      }
+      if (request.query.download) {
+        reply.header('Content-Disposition', `attachment; filename="${request.params.id}.mp4"`);
+      }
+
+      return reply.sendFile(path.basename(videoPath), path.dirname(videoPath));
+    },
+  );
 
   // Sprint 4 Task 10 (R3): the long-form Gate 2 preview copy and the subtitle file, served from the
   // local files when R2 is not configured (runs.get then returns these paths as previewUrl/subtitlesUrl).
