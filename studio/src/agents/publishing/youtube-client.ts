@@ -195,3 +195,46 @@ export async function uploadCaptionsViaProvider(params: CaptionsUploadParams): P
   });
   return { captionId: response.data.id };
 }
+
+const YOUTUBE_PLAYLIST_ITEMS_URL = 'https://www.googleapis.com/youtube/v3/playlistItems?part=snippet';
+const YOUTUBE_COMMENT_THREADS_URL = 'https://www.googleapis.com/youtube/v3/commentThreads?part=snippet';
+
+export async function addVideoToPlaylistViaProvider(params: {
+  channelId: string;
+  youtubeVideoId: string;
+  playlistId: string;
+}): Promise<{ itemId?: string }> {
+  const client = await getOAuthClient(params.channelId);
+  const response = await client.request<{ id?: string }>({
+    url: YOUTUBE_PLAYLIST_ITEMS_URL,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    data: {
+      snippet: {
+        playlistId: params.playlistId,
+        resourceId: { kind: 'youtube#video', videoId: params.youtubeVideoId },
+      },
+    },
+  });
+  return { itemId: response.data.id };
+}
+
+export async function postTopLevelCommentViaProvider(params: {
+  channelId: string;
+  youtubeVideoId: string;
+  text: string;
+}): Promise<{ commentId?: string }> {
+  const client = await getOAuthClient(params.channelId);
+  const response = await client.request<{ id?: string }>({
+    url: YOUTUBE_COMMENT_THREADS_URL,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    data: {
+      snippet: {
+        videoId: params.youtubeVideoId,
+        topLevelComment: { snippet: { textOriginal: params.text } },
+      },
+    },
+  });
+  return { commentId: response.data.id };
+}

@@ -1,9 +1,11 @@
 import { QUALITY_SPEC } from '../agents/video-generation/quality-spec';
-import type {
-  CardBox,
-  CardFormat,
-  CardLayoutValidationResult,
-  EditorialCardSpec,
+import {
+  LayoutValidationError,
+  type CardBox,
+  type CardFormat,
+  type CardLayoutValidationResult,
+  type EditorialCardSpec,
+  type MapWaypoint,
 } from './types';
 
 export const CARD_DIMENSIONS: Record<CardFormat, { width: number; height: number }> = {
@@ -62,6 +64,29 @@ export function countCardWords(card: EditorialCardSpec): number {
           0,
         )
       );
+    case 'map-route':
+      return (
+        countWordsInText(card.title) +
+        card.waypoints.reduce((sum, wp) => sum + countWordsInText(wp.label), 0)
+      );
+  }
+}
+
+export function validateMapWaypoints(waypoints: MapWaypoint[]): void {
+  if (!Array.isArray(waypoints) || waypoints.length < 1 || waypoints.length > 4) {
+    throw new LayoutValidationError('map-route', `map-route requires 1 to 4 waypoints (received ${waypoints?.length ?? 0})`);
+  }
+  for (let i = 0; i < waypoints.length; i += 1) {
+    const wp = waypoints[i];
+    if (!wp.label || !wp.label.trim()) {
+      throw new LayoutValidationError('map-route', `Waypoint ${i + 1} is missing a stop label`);
+    }
+    if (!Number.isFinite(wp.lat) || wp.lat < -90 || wp.lat > 90) {
+      throw new LayoutValidationError('map-route', `Waypoint "${wp.label}" has out-of-range latitude: ${wp.lat}`);
+    }
+    if (!Number.isFinite(wp.lon) || wp.lon < -180 || wp.lon > 180) {
+      throw new LayoutValidationError('map-route', `Waypoint "${wp.label}" has out-of-range longitude: ${wp.lon}`);
+    }
   }
 }
 
@@ -336,6 +361,21 @@ export function validateCardLayout(
         if (!mWrap.ok) return { ok: false, reason: `timeline[${i}].marker: ${mWrap.reason}`, wordCount, minReadableSec };
         const lWrap = wrapWordsDeterministic(item.label, maxChars, maxLines);
         if (!lWrap.ok) return { ok: false, reason: `timeline[${i}].label: ${lWrap.reason}`, wordCount, minReadableSec };
+      }
+    } else if (card.kind === 'map-route') {
+      minFontPx = isLong ? 42 : 34;
+      try {
+        validateMapWaypoints(card.waypoints);
+      } catch (err) {
+        return { ok: false, reason: err instanceof Error ? err.message : String(err), wordCount, minReadableSec };
+      }
+      if (card.title) {
+        const titleWrap = wrapWordsDeterministic(card.title, isLong ? 34 : 22, 2);
+        if (!titleWrap.ok) return { ok: false, reason: `title: ${titleWrap.reason}`, wordCount, minReadableSec };
+      }
+      for (let i = 0; i < card.waypoints.length; i += 1) {
+        const wpWrap = wrapWordsDeterministic(card.waypoints[i].label, isLong ? 28 : 20, 2);
+        if (!wpWrap.ok) return { ok: false, reason: `waypoints[${i}].label: ${wpWrap.reason}`, wordCount, minReadableSec };
       }
     }
   }

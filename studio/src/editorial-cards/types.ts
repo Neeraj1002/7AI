@@ -7,6 +7,7 @@ export const EDITORIAL_CARD_KINDS = [
   'quote-highlight',
   'prompt-output',
   'timeline',
+  'map-route',
 ] as const;
 export type EditorialCardKind = (typeof EDITORIAL_CARD_KINDS)[number];
 
@@ -57,12 +58,27 @@ export const TimelineCardSchema = z.object({
   items: z.array(TimelineItemSchema).min(2).max(6),
 });
 
+export const MapWaypointSchema = z.object({
+  label: z.string().trim().min(1).max(60),
+  lat: z.number().finite().min(-90).max(90),
+  lon: z.number().finite().min(-180).max(180),
+  highlight: z.boolean().optional(),
+});
+
+export const MapRouteCardSchema = z.object({
+  kind: z.literal('map-route'),
+  title: z.string().trim().min(1).max(120).optional(),
+  waypoints: z.array(MapWaypointSchema).min(1).max(4),
+  connectRoute: z.boolean().optional(),
+});
+
 export const EditorialCardSpecSchema = z.discriminatedUnion('kind', [
   ChapterSlateCardSchema,
   PlaceDateLowerThirdCardSchema,
   QuoteHighlightCardSchema,
   PromptOutputCardSchema,
   TimelineCardSchema,
+  MapRouteCardSchema,
 ]);
 
 export type ChapterSlateCard = z.infer<typeof ChapterSlateCardSchema>;
@@ -70,6 +86,8 @@ export type PlaceDateLowerThirdCard = z.infer<typeof PlaceDateLowerThirdCardSche
 export type QuoteHighlightCard = z.infer<typeof QuoteHighlightCardSchema>;
 export type PromptOutputCard = z.infer<typeof PromptOutputCardSchema>;
 export type TimelineCard = z.infer<typeof TimelineCardSchema>;
+export type MapWaypoint = z.infer<typeof MapWaypointSchema>;
+export type MapRouteCard = z.infer<typeof MapRouteCardSchema>;
 export type EditorialCardSpec = z.infer<typeof EditorialCardSpecSchema>;
 
 export type CardFormat = 'long' | 'short';

@@ -94,7 +94,9 @@ export async function startApiServer(): Promise<void> {
       // Sprint 6 Task 1: a signed thumbnail link carries its own proof; the route verifies it and answers 404 otherwise.
       /^\/runs\/[^/?]+\/thumbnail\/[^/?]+\/[^/?]+\?(?:.*&)?t=/.test(request.url) ||
       // Sprint 6 Task 9 FE: a signed preset export link carries its own proof; the route verifies it and answers 401 otherwise.
-      /^\/dashboard\/presets\/export\?(?:.*&)?t=/.test(request.url)
+      /^\/dashboard\/presets\/export\?(?:.*&)?t=/.test(request.url) ||
+      // Sprint 7 Task 5 (P13): a signed video share link carries its own proof; video-route verifies it.
+      /^\/runs\/[^/?]+\/video\?(?:.*&)?share=/.test(request.url)
     )
       return;
 

@@ -12,6 +12,7 @@ import { coldRead as realColdRead, generateBrief as realGenerateBrief, generateC
 import { composeThumbnail as realComposeThumbnail, type LetteredThumbnail } from './lettering';
 import { feedbackFromDrops, MAX_EXTRA_ROUNDS } from './rounds';
 import { openingNote } from './opening';
+import { assessOpeningPromiseAlignment, selectDiversePackagingHypotheses } from './hypotheses';
 import {
   compareHeadToHead as realCompare,
   criticFailures,
@@ -290,11 +291,15 @@ export async function buildPackaging(params: {
         textCostUsd += spent([reader.llm]);
         const selection = coldReadSelection(survivors.map((s) => ({ id: s.id, title: s.concept.title, device: s.concept.device })), reader.value);
         state.dropped.push(...selection.dropped.map(tag));
-        state.keptIds = selection.kept.map((k) => k.id);
         for (const k of selection.kept) {
           const read = reader.value.reads.find((r) => r.index === survivors.findIndex((s) => s.id === k.id));
           if (read) state.reads[k.id] = { curiosity: read.curiosity, wouldClick: read.wouldClick, guessedAbout: read.guessedAbout };
         }
+        const diverse = selectDiversePackagingHypotheses(
+          selection.kept.map((k) => ({ ...k, score: state.reads[k.id]?.curiosity ?? 0 })),
+          RENDER_MAX,
+        );
+        state.keptIds = diverse.map((k) => k.id);
       }
       await checkpoint();
     }
@@ -402,6 +407,16 @@ export async function buildPackaging(params: {
         state.processed.push(id);
         await checkpoint();
         continue;
+      }
+
+      const openingAlign = assessOpeningPromiseAlignment({
+        title: concept.title.trim(),
+        question: concept.question,
+        scriptText: params.scriptText,
+        videoKind: 'long',
+      });
+      if (!openingAlign.aligned && openingAlign.mismatchNote) {
+        warnings.push(openingAlign.mismatchNote);
       }
 
       const { files: drawnFiles, plain, ...letteringInfo } = drawn;
