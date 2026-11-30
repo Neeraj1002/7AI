@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
 import { chapterSceneSlots } from './plan-long';
-import { ProductionPlanSchema, validateEditorialPlanCards, type ProductionPlan } from './plan';
+import { ProductionPlanSchema, validateEditorialPlanCards, type ProductionPlan, type VisualKind, type VisualSource } from './plan';
 import { isCriticalSceneRequirement, requirementFingerprint, type SceneRequirement } from './text-policy';
 import type { TimedScene } from './long-render';
 
@@ -64,6 +64,8 @@ export type BoundSceneAsset = {
   sourceSceneIndex: number;
   substituted: boolean;
   isCritical: boolean;
+  visualKind?: VisualKind;
+  stockVideoId?: string;
 };
 
 export async function bindSceneAssets(params: {
@@ -72,6 +74,8 @@ export async function bindSceneAssets(params: {
   promptIndexes?: number[];
   sceneRequirements?: Array<SceneRequirement | undefined>;
   sceneIds?: string[];
+  visualKinds?: VisualKind[];
+  stockClips?: Array<{ sourceId: string; clipPath: string } | undefined>;
 }): Promise<BoundSceneAsset[]> {
   const source = new Array<number | undefined>(params.sceneCount).fill(undefined);
   const paths = new Array<string | undefined>(params.sceneCount).fill(undefined);
@@ -94,6 +98,10 @@ export async function bindSceneAssets(params: {
   const idFor = (i: number) => params.sceneIds?.[i] ?? params.sceneRequirements?.[i]?.sceneId ?? `scene_${i}`;
 
   for (let i = 0; i < params.sceneCount; i += 1) {
+    if (params.visualKinds?.[i] === 'stock-clip' && params.stockClips?.[i]?.clipPath && !criticalFlags[i]) {
+      paths[i] = params.stockClips[i]!.clipPath;
+      source[i] = i;
+    }
     if (!criticalFlags[i]) continue;
     const p = paths[i];
     if (!p) {
@@ -139,6 +147,8 @@ export async function bindSceneAssets(params: {
       sourceSceneIndex: source[i]!,
       substituted: source[i] !== i,
       isCritical: criticalFlags[i],
+      ...(params.visualKinds?.[i] ? { visualKind: params.visualKinds[i] } : {}),
+      ...(params.stockClips?.[i]?.sourceId ? { stockVideoId: params.stockClips[i]!.sourceId } : {}),
     };
   }));
 }
@@ -173,7 +183,7 @@ export type CutIdentity = {
   videoPath: string;
   frameCount: number;
   durationSec: number;
-  visualSource: 'ai-stills' | 'stock-footage';
+  visualSource: VisualSource;
   videoKind: 'short' | 'long';
 };
 

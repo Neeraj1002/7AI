@@ -1,0 +1,127 @@
+import { afterAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { env } from '../../config/env';
+import { renderProfileFor } from './render-profile';
+import { renderChapterSegments, allocateFrames } from './long-render';
+import { alignShortScenes } from './scene-alignment';
+
+const execFileAsync = promisify(execFile);
+
+describe('Sprint 7 Task 1: Shorts semantic alignment & real FFmpeg hybrid chapter render', () => {
+  const dirs: string[] = [];
+
+  afterAll(async () => {
+    await Promise.all(dirs.map((d) => fs.rm(d, { recursive: true, force: true }).catch(() => undefined)));
+  });
+
+  it('aligns Short scenes to spoken transcript cues with fast-hook -> slower-payoff and falls back cleanly on empty transcript', () => {
+    const words = [
+      { text: 'First', startMs: 0, endMs: 400 },
+      { text: 'hook', startMs: 400, endMs: 900 },
+      { text: 'line.', startMs: 900, endMs: 1400 },
+      { text: 'Then', startMs: 1600, endMs: 2100 },
+      { text: 'evidence', startMs: 2100, endMs: 2800 },
+      { text: 'arrives.', startMs: 2800, endMs: 3600 },
+      { text: 'Finally', startMs: 3800, endMs: 4400 },
+      { text: 'the', startMs: 4400, endMs: 4700 },
+      { text: 'reveal', startMs: 4700, endMs: 5600 },
+      { text: 'lands.', startMs: 5600, endMs: 7000 },
+    ];
+    const aligned = alignShortScenes({
+      scenes: [
+        { words: 'First hook line', pacingIntent: 'hook-fast' },
+        { words: 'Then evidence arrives', pacingIntent: 'standard' },
+        { words: 'Finally the reveal', pacingIntent: 'reveal-hold', minReadableSeconds: 2.5, isCritical: true },
+      ],
+      totalDurationSec: 8.0,
+      words,
+    });
+
+    expect(aligned).toHaveLength(3);
+    expect(aligned[0].startSec).toBe(0);
+    expect(aligned[0].matchKind).toBe('exact');
+    expect(aligned[1].startSec).toBeCloseTo(1.6, 2);
+    expect(aligned[2].startSec).toBeCloseTo(3.8, 2);
+    expect(aligned[2].endSec).toBe(8.0);
+    // Hook is shorter than reveal payoff
+    expect(aligned[0].endSec - aligned[0].startSec).toBeLessThan(aligned[2].endSec - aligned[2].startSec);
+
+    const fallback = alignShortScenes({
+      scenes: [
+        { words: 'Hook beat', pacingIntent: 'hook-fast' },
+        { words: 'Payoff beat', pacingIntent: 'reveal-hold' },
+      ],
+      totalDurationSec: 6.0,
+      words: [],
+    });
+    expect(fallback).toHaveLength(2);
+    expect(fallback[0].startSec).toBe(0);
+    expect(fallback[1].endSec).toBe(6.0);
+    expect(fallback.every((s) => s.matchKind === 'fallback')).toBe(true);
+  });
+
+  it('renders a 3-scene hybrid chapter (stock MP4 + AI still + editorial card hold + dip-to-black) with exact frame count via FFmpeg', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 's7-t1-hybrid-'));
+    dirs.push(tmp);
+    const profile = renderProfileFor('long');
+
+    const stockClipPath = path.join(tmp, 'stock.mp4');
+    const stillImgPath = path.join(tmp, 'still.png');
+    const cardImgPath = path.join(tmp, 'card.png');
+
+    await execFileAsync(env.FFMPEG_PATH, [
+      '-y', '-f', 'lavfi', '-i', 'color=c=navy:s=1280x720:r=24:d=2.5',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', stockClipPath,
+    ]);
+    await execFileAsync(env.FFMPEG_PATH, [
+      '-y', '-f', 'lavfi', '-i', 'color=c=darkred:s=1920x1080:d=1',
+      '-frames:v', '1', stillImgPath,
+    ]);
+    await execFileAsync(env.FFMPEG_PATH, [
+      '-y', '-f', 'lavfi', '-i', 'color=c=darkgreen:s=1920x1080:d=1',
+      '-frames:v', '1', cardImgPath,
+    ]);
+
+    const frames = allocateFrames([1.5, 3.5, 6.0], profile.fps);
+    const expectedTotalFrames = frames.reduce((a, b) => a + b, 0);
+
+    const chapterPaths = await renderChapterSegments({
+      workDir: path.join(tmp, 'work'),
+      profile,
+      chapters: [
+        {
+          chapterIndex: 0,
+          transitionIn: 'dip-to-black',
+          transitionOut: 'dip-to-black',
+          transitionDurationSec: 0.2,
+          scenes: [
+            { sceneIndex: 0, imagePath: stillImgPath, frames: frames[0], visualKind: 'stock-clip', stockClipPath },
+            { sceneIndex: 1, imagePath: stillImgPath, frames: frames[1], visualKind: 'ai-still', move: 'push-in' },
+            { sceneIndex: 2, imagePath: cardImgPath, frames: frames[2], visualKind: 'editorial-card', move: 'hold' },
+          ],
+        },
+      ],
+    });
+
+    expect(chapterPaths).toHaveLength(1);
+    const { stdout } = await execFileAsync(env.FFPROBE_PATH, [
+      '-v', 'error',
+      '-select_streams', 'v:0',
+      '-count_frames',
+      '-show_entries', 'stream=width,height,r_frame_rate,pix_fmt,nb_read_frames',
+      '-of', 'json',
+      chapterPaths[0],
+    ]);
+    const parsed = JSON.parse(stdout) as { streams: Array<{ width: number; height: number; r_frame_rate: string; pix_fmt: string; nb_read_frames: string }> };
+    const stream = parsed.streams[0];
+    expect(stream.width).toBe(1920);
+    expect(stream.height).toBe(1080);
+    expect(stream.r_frame_rate).toBe('30/1');
+    expect(stream.pix_fmt).toBe('yuv420p');
+    expect(Number(stream.nb_read_frames)).toBe(expectedTotalFrames);
+  }, 60_000);
+});

@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { searchStockFootage } from '../../stock-footage';
 import { env } from '../../config/env';
+import { execFileWithAbort } from '../../run-pipeline/abort-exec';
 import { QUALITY_SPEC } from './quality-spec';
 import { pictureLengthMismatch } from './duration-guards';
 import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
@@ -73,6 +74,58 @@ export type StockShotListResult = {
   queries: string[];
   clipCount: number;
 };
+
+export async function normalizeStockClipToSegment(params: {
+  clipPath: string;
+  outputPath: string;
+  width: number;
+  height: number;
+  fps: number;
+  frames: number;
+  clipSeconds?: number;
+  extraFilter?: string;
+  signal?: AbortSignal;
+}): Promise<void> {
+  const { clipPath, outputPath, width, height, fps, frames } = params;
+  const targetSec = frames / fps;
+  const probed = params.clipSeconds ?? await probeSeconds(clipPath).catch(() => targetSec);
+  const realSec = Number.isFinite(probed) && probed > 0 ? probed : targetSec;
+  const holdSeconds = Math.max(0, targetSec - realSec);
+  const filters = [
+    `scale=${width}:${height}:force_original_aspect_ratio=increase`,
+    `crop=${width}:${height}`,
+    `fps=${fps}`,
+    `setpts=N/(${fps}*TB)`,
+    'setsar=1',
+    ...(holdSeconds > 0.01 ? [`tpad=stop_mode=clone:stop_duration=${holdSeconds.toFixed(3)}`] : []),
+    ...(params.extraFilter ? [params.extraFilter] : []),
+  ].join(',');
+  await execFileWithAbort(env.FFMPEG_PATH, [
+    '-y',
+    '-i',
+    clipPath,
+    '-frames:v',
+    String(frames),
+    '-vf',
+    filters,
+    '-an',
+    '-c:v',
+    'libx264',
+    '-preset',
+    'veryfast',
+    '-crf',
+    '18',
+    '-pix_fmt',
+    QUALITY_SPEC.video.pixFmt,
+    '-r',
+    String(fps),
+    '-fps_mode',
+    'cfr',
+    '-video_track_timescale',
+    String(TRACK_TIMESCALE),
+    outputPath,
+  ], { signal: params.signal });
+}
 
 export async function buildStockShotList(params: {
   queries: string[];

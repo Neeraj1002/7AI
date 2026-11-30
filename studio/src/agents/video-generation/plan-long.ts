@@ -19,14 +19,18 @@ import {
   AUDIO_LAYERS,
   FocalBoxSchema,
   ProductionPlanSchema,
+  resolveSceneVisualKind,
   type AudioLayer,
   type FocalBoxPlan,
   type ProductionPlan,
   SCENE_PURPOSES,
   type ScenePurpose,
   type SceneMeaning,
+  type VisualKind,
+  type VisualSource,
   validateEditorialPlanCards,
 } from "./plan";
+import type { PacingIntent } from "./pacing";
 import {
   extractChannelTextRestrictions,
   resolveAllScenePolicies,
@@ -97,6 +101,7 @@ export const LONG_PLANNER_CONTRACT_VERSION = 4;
 export type LongPlanningInputs = {
   chapters: ScriptChapter[]; topic: string; targetSeconds: number;
   secondsPerStill?: number | null; audioLayerOverride?: AudioLayer;
+  visualSource?: VisualSource;
   direction?: ResolvedDirection;
   visualStyle?: string | null; visualNegativePrompt?: string | null; safetyNegatives?: boolean;
   scriptGuide?: string | null; fixNotes?: string;
@@ -313,12 +318,21 @@ export function reusableLongPlanningCheckpoint(params: LongPlanningInputs, value
   return { ...saved.data, contractVersion: LONG_PLANNER_CONTRACT_VERSION, inputHash: longPlanningInputHash(params) };
 }
 
+function defaultPacingIntentForScene(chapterIndex: number, slot: number, purpose: ScenePurpose): PacingIntent {
+  if (chapterIndex === 0 && slot === 0) return 'hook-fast';
+  if (purpose === 'explanation') return 'explanatory-hold';
+  if (purpose === 'emphasis') return 'reveal-hold';
+  if (purpose === 'transition') return 'escalation';
+  return 'standard';
+}
+
 export async function planLongVideoProduction(params: {
   chapters: ScriptChapter[];
   topic: string;
   targetSeconds: number;
   secondsPerStill?: number | null;
   audioLayerOverride?: AudioLayer;
+  visualSource?: VisualSource;
   direction?: ResolvedDirection;
   visualStyle?: string | null;
   visualNegativePrompt?: string | null;
@@ -349,11 +363,19 @@ export async function planLongVideoProduction(params: {
   const checkpoint: LongPlanningCheckpoint = saved ?? { inputHash: longPlanningInputHash(params), contractVersion: LONG_PLANNER_CONTRACT_VERSION, scenes: {} };
   // Carry durable progress before any paid call; a crash must not hide the older attempt.
   if (saved) await params.onCheckpoint?.(structuredClone(checkpoint));
-  const scenes: Array<{ chapterIndex: number; words: string; prompt: string }> = [];
+  const scenes: Array<{
+    chapterIndex: number;
+    words: string;
+    prompt: string;
+    pacingIntent?: PacingIntent;
+    visualKind?: VisualKind;
+    stockQuery?: string;
+  }> = [];
   const meanings: SceneMeaning[] = [];
   const editorialCards: Array<EditorialCardSpec | null> = [];
   const continuityGroups: Array<string | null> = [];
   const focalBoxes: Array<FocalBoxPlan | null> = [];
+  const requestedVisualSource: VisualSource = params.visualSource === 'hybrid' ? 'hybrid' : 'ai-stills';
   let audioLayer: AudioLayer | undefined = params.audioLayerOverride ?? checkpoint.audioLayer;
   for (let i = 0; i < params.chapters.length; i += 1) {
     const anchors = sceneAnchors(params.chapters[i].text, counts[i]);
@@ -401,8 +423,24 @@ export async function planLongVideoProduction(params: {
     const chapterSlots = chapterSceneSlots(params.chapters[i].text, counts[i]);
     for (let slot = 0; slot < counts[i]; slot += 1) {
       const savedScene = checkpoint.scenes[key(slot)];
-      scenes.push({ chapterIndex: i, words: savedScene.words, prompt: savedScene.prompt });
-      meanings.push({ sceneId: key(slot), narrationSpan: { chapterIndex: i, startWord: chapterSlots[slot].startWord, endWordExclusive: chapterSlots[slot].endWordExclusive }, purpose: savedScene.purpose ?? 'unspecified' });
+      const purpose = savedScene.purpose ?? 'unspecified';
+      const hasCard = Boolean(savedScene.editorialCard);
+      const pacingIntent = hasCard ? 'explanatory-hold' : defaultPacingIntentForScene(i, slot, purpose);
+      const isCritical = hasCard || resolvedRequirements?.some((r) => r.sceneId === key(slot) && (r.editorialRole === 'clue' || r.editorialRole === 'reveal' || r.textMode === 'overlay' || Boolean(r.exactText?.length)));
+      const visualKind = resolveSceneVisualKind({
+        visualSource: requestedVisualSource,
+        plannedKind: hasCard ? 'editorial-card' : requestedVisualSource === 'hybrid' && !isCritical && (purpose === 'context' || purpose === 'transition') ? 'stock-clip' : 'ai-still',
+        isCritical,
+        hasEditorialCard: hasCard,
+      });
+      scenes.push({
+        chapterIndex: i,
+        words: savedScene.words,
+        prompt: savedScene.prompt,
+        pacingIntent,
+        ...(requestedVisualSource === 'hybrid' ? { visualKind, ...(visualKind === 'stock-clip' ? { stockQuery: savedScene.words } : {}) } : {}),
+      });
+      meanings.push({ sceneId: key(slot), narrationSpan: { chapterIndex: i, startWord: chapterSlots[slot].startWord, endWordExclusive: chapterSlots[slot].endWordExclusive }, purpose });
       editorialCards.push(savedScene.editorialCard ?? null);
       continuityGroups.push(savedScene.continuityGroup ?? null);
       focalBoxes.push(savedScene.focalBox ?? null);
@@ -410,7 +448,7 @@ export async function planLongVideoProduction(params: {
   }
 
   const plan = ProductionPlanSchema.parse({
-    visualSource: "ai-stills",
+    visualSource: requestedVisualSource,
     stockFootageQuery: params.topic.slice(0, 80) || "video",
     stillScenePrompts: scenes.map((s) => s.prompt),
     longScenes: scenes,

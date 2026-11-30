@@ -982,10 +982,12 @@ export const runsRouter = router({
       let maxCostUsd: number | undefined;
       let storedEstimate: { estimateUsd: number; retryAllowanceUsd?: number } | undefined;
       if (isLong) {
+        const effectiveVisualSource = (input.visualSource ?? request.profile?.visual?.defaultSource) as import('../../agents/video-generation/plan').VisualSource | undefined;
         const estimate = estimateRunCost({
           videoKind: 'long',
           targetSeconds: request.targetSeconds,
           secondsPerStill: request.secondsPerStill,
+          ...(effectiveVisualSource && { visualSource: effectiveVisualSource }),
         });
         maxCostUsd = input.maxCostUsd ?? estimate.suggestedMaxUsd;
         storedEstimate = { estimateUsd: estimate.estimateUsd, retryAllowanceUsd: estimate.retryAllowanceUsd };
@@ -1011,7 +1013,8 @@ export const runsRouter = router({
       } else {
         // Bugs Acceptance run 1 (R4): a Short has no spend limit, but its estimate is kept so the cost card can show
         // it next to the final cost. Display only: nothing reads it to decide a retry or a block.
-        storedEstimate = { estimateUsd: estimateRunCost({ videoKind: 'short', targetSeconds: request.targetSeconds, secondsPerStill: request.secondsPerStill }).estimateUsd };
+        const effectiveVisualSource = (input.visualSource ?? request.profile?.visual?.defaultSource) as import('../../agents/video-generation/plan').VisualSource | undefined;
+        storedEstimate = { estimateUsd: estimateRunCost({ videoKind: 'short', targetSeconds: request.targetSeconds, secondsPerStill: request.secondsPerStill, ...(effectiveVisualSource && { visualSource: effectiveVisualSource }) }).estimateUsd };
       }
 
       // Sprint 4 Task 12 (R1): the settings this run will use and where each came from, written once
@@ -1069,10 +1072,12 @@ export const runsRouter = router({
         throw new TRPCError({ code: 'FORBIDDEN', message: `You are not allowed to estimate a run for channel ${input.channelId}` });
       }
       const request = await resolveVideoRequest(channel, input);
+      const effectiveVisualSource = request.profile?.visual?.defaultSource as import('../../agents/video-generation/plan').VisualSource | undefined;
       const estimate = estimateRunCost({
         videoKind: request.videoKind,
         targetSeconds: request.targetSeconds,
         secondsPerStill: input.options?.secondsPerStill ?? request.secondsPerStill,
+        ...(effectiveVisualSource && { visualSource: effectiveVisualSource }),
       });
       let remainingWeeklyUsd: number;
       try {
@@ -1953,12 +1958,10 @@ export const runsRouter = router({
       // to the direct write; the stale gate attempt is harmless once failed.
     } else if (run.status === 'running' || run.status === 'pending') {
       requestCancellation(run.id);
-      // A loop that is genuinely driving the run reads the registry at its
-      // next step. If none is (stalled, died, hung past the stale threshold,
-      // server restarted), nobody will — end the run now. The registry entry
-      // stays so a stalled loop that wakes later stops at its next check.
       const stages = await listStagesForRun(run.id);
       if (isActivelyDriven(run.id, lastProgressAt(run, stages))) {
+        // Persist durable cancellation intent in DB immediately so a restart mid-stage still stops.
+        await updatePipelineRun(run.id, { lastError: CANCELLED_BY_USER });
         return { cancelled: true, immediate: false, alreadyEnded: false };
       }
     } else if (run.status !== 'needs_attention' && run.status !== 'paused_angle') {

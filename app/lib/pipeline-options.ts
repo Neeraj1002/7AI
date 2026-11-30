@@ -28,6 +28,7 @@ export const VOICES = [
 ] as const satisfies readonly { value: Voice; label: string }[];
 
 export const VISUAL_SOURCES = [
+  { value: 'hybrid', label: 'Hybrid (AI + Stock)' },
   { value: 'stock-footage', label: 'Stock footage' },
   { value: 'ai-stills', label: 'AI images' },
 ] as const satisfies readonly { value: VisualSource; label: string }[];
@@ -44,7 +45,7 @@ export const MUSIC_MOODS = [
 // Used only when flags.briefLength (B10).
 export const LENGTHS = [30, 45, 60] as const;
 
-const VISUAL_SOURCE_LABELS: Record<string, string> = { 'stock-footage': 'Stock footage', 'ai-stills': 'AI images' };
+const VISUAL_SOURCE_LABELS: Record<string, string> = { hybrid: 'Hybrid (AI + Stock)', 'stock-footage': 'Stock footage', 'ai-stills': 'AI images' };
 const MOOD_LABELS: Record<string, string> = { none: 'No music' };
 
 function titleCase(value: string): string {

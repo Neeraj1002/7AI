@@ -4,6 +4,7 @@ import { resolveAiVisualsPurpose, resolveImagePricing } from '../ai-visuals/regi
 import type { VideoKind } from '../formats/manifest';
 import { LONG_WORDS_PER_MINUTE } from '../agents/script-generation/long-form';
 import { longStillCount } from '../agents/video-generation/plan-long';
+import type { VisualSource } from '../agents/video-generation/plan';
 import { RENDER_MAX } from '../packaging/constants';
 
 // Sprint 4 Task 9 (R7): a pre-flight cost estimate from the real unit prices
@@ -55,6 +56,8 @@ export function estimateRunCost(params: {
   targetSeconds: number;
   secondsPerStill?: number | null;
   editorialCardCount?: number;
+  visualSource?: VisualSource;
+  hybridStillFraction?: number;
 }): CostEstimate {
   const long = params.videoKind === 'long';
   const words = Math.round((params.targetSeconds / 60) * (long ? LONG_WORDS_PER_MINUTE : SHORT_WORDS_PER_MINUTE));
@@ -62,7 +65,14 @@ export function estimateRunCost(params: {
     ? longStillCount(params.targetSeconds, params.secondsPerStill)
     : Math.min(20, Math.max(6, Math.ceil(params.targetSeconds / (params.secondsPerStill ?? SHORT_SECONDS_PER_STILL))));
   // Standalone editorial cards render deterministically at $0 image-gen API cost.
-  const stillCount = Math.max(0, rawStillCount - Math.max(0, params.editorialCardCount ?? 0));
+  const nonCardStills = Math.max(0, rawStillCount - Math.max(0, params.editorialCardCount ?? 0));
+  const stillFraction =
+    params.visualSource === 'stock-footage'
+      ? 0
+      : params.visualSource === 'hybrid'
+        ? Math.max(0, Math.min(1, params.hybridStillFraction ?? 0.5))
+        : 1;
+  const stillCount = Math.round(nonCardStills * stillFraction);
 
   const imageModel = resolveAiVisualsPurpose('still-generation').model;
   const stillsUsd = stillCount * resolveImagePricing(imageModel).perImageUsd;

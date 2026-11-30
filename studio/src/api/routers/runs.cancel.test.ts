@@ -64,7 +64,7 @@ describe('runs.cancel', () => {
     mocks.findPipelineRunById.mockResolvedValue(run());
     const out = await caller().cancel({ runId: RUN_ID });
     expect(out).toEqual({ cancelled: true, immediate: false, alreadyEnded: false });
-    expect(mocks.updatePipelineRun).not.toHaveBeenCalled();
+    expect(mocks.updatePipelineRun).toHaveBeenCalledWith(RUN_ID, { lastError: 'Cancelled by user' });
     expect(isCancellationRequested(RUN_ID)).toBe(true);
   });
 

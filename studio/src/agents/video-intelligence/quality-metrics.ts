@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { env } from '../../config/env';
+import type { VisualSource } from '../video-generation/plan';
 import {
   QUALITY_SPEC,
   SHORT_PROFILE,
@@ -129,7 +130,7 @@ type MetricsInput = Omit<QualityMetrics, 'softWarnings' | 'rows' | 'spec'>;
 // to this video or cannot be evaluated (never reported as warn:false in that case).
 export function evaluateQualityRows(
   m: MetricsInput,
-  visualSource: 'ai-stills' | 'stock-footage' | undefined,
+  visualSource: VisualSource | undefined,
   profile: QualityProfile = SHORT_PROFILE,
 ): QualityRows {
   const rows: QualityRows = {};
@@ -159,7 +160,7 @@ export function evaluateQualityRows(
   if (m.audioBitrateKbps !== null) {
     rows.audioBitrate = row(m.audioBitrateKbps < QUALITY_SPEC.audio.minBitrateKbps, `Audio bitrate ${m.audioBitrateKbps} kbps is below ${QUALITY_SPEC.audio.minBitrateKbps}`);
   }
-  if (visualSource === 'ai-stills' && m.longestShotSeconds !== null) {
+  if ((visualSource === 'ai-stills' || visualSource === 'hybrid') && m.longestShotSeconds !== null) {
     rows.longestShot = row(
       m.longestShotSeconds > profile.maxShotSeconds,
       `Longest single shot is ${m.longestShotSeconds.toFixed(1)}s (spec: ≤ ${profile.maxShotSeconds}s)`,
@@ -180,7 +181,7 @@ export function evaluateQualityRows(
 // Spec rows that missed but never block — recorded and shown at Gate 2 (same order as before).
 export function collectSoftWarnings(
   m: MetricsInput,
-  visualSource: 'ai-stills' | 'stock-footage' | undefined,
+  visualSource: VisualSource | undefined,
   profile: QualityProfile = SHORT_PROFILE,
 ): string[] {
   const rows = evaluateQualityRows(m, visualSource, profile);
@@ -195,7 +196,7 @@ export function collectSoftWarnings(
 // without rows when the metrics are too incomplete to evaluate (absent, not false).
 export function withQualityRows(
   m: QualityMetrics,
-  visualSource: 'ai-stills' | 'stock-footage' | undefined,
+  visualSource: VisualSource | undefined,
   profile: QualityProfile = SHORT_PROFILE,
 ): QualityMetrics {
   if (m.rows) return m;
@@ -371,7 +372,7 @@ async function detectCaptions(videoPath: string): Promise<boolean | null> {
 export async function measureQualityMetrics(params: {
   videoPath: string;
   captionsEnabled: boolean;
-  visualSource?: 'ai-stills' | 'stock-footage';
+  visualSource?: VisualSource;
   // Sprint 4 Task 10: long-form passes its own profile (no caption check, longer shots allowed).
   profile?: QualityProfile;
   // Task 9 callers pass the kind; the profile is derived from it (secondsPerStill sets the shot allowance).

@@ -49,14 +49,17 @@ export function pickUnusedVideo<T extends { id: number }>(videos: T[], usedSourc
   return videos.find((v) => !used.has(String(v.id)));
 }
 
-// Prefers a portrait (height > width) mp4 closest to 1080px wide — the
-// assembly step scales/crops to exactly 1080x1920 regardless, but starting
-// from a portrait source avoids cropping away most of a landscape frame.
-function pickBestFile(files: PexelsVideoFile[]): PexelsVideoFile | undefined {
+// Prefers a clip matching the requested orientation (portrait 1080px wide or landscape 1920px wide) —
+// the assembly step scales/crops to exact target dimensions regardless, but starting from a
+// matching orientation avoids cropping away most of the frame.
+function pickBestFile(files: PexelsVideoFile[], orientation: 'portrait' | 'landscape' | 'square' = 'portrait'): PexelsVideoFile | undefined {
   const mp4s = files.filter((f) => f.file_type === 'video/mp4' && f.width && f.height);
-  const portrait = mp4s.filter((f) => (f.height as number) > (f.width as number));
-  const pool = portrait.length > 0 ? portrait : mp4s;
-  return [...pool].sort((a, b) => Math.abs((a.width ?? 0) - 1080) - Math.abs((b.width ?? 0) - 1080))[0];
+  const matching = orientation === 'landscape'
+    ? mp4s.filter((f) => (f.width as number) >= (f.height as number))
+    : mp4s.filter((f) => (f.height as number) > (f.width as number));
+  const pool = matching.length > 0 ? matching : mp4s;
+  const targetWidth = orientation === 'landscape' ? 1920 : 1080;
+  return [...pool].sort((a, b) => Math.abs((a.width ?? 0) - targetWidth) - Math.abs((b.width ?? 0) - targetWidth))[0];
 }
 
 function mapHttpError(status: number, statusText: string, context: Record<string, unknown>): Error {
@@ -79,7 +82,7 @@ export async function searchAndDownloadClipViaProvider(params: SearchClipParams)
       url.searchParams.set('min_duration', String(Math.ceil(params.minDurationSeconds)));
     }
 
-    const searchResponse = await fetch(url, { headers: { Authorization: env.PEXELS_API_KEY } });
+    const searchResponse = await fetch(url, { headers: { Authorization: env.PEXELS_API_KEY }, signal: params.signal });
     if (!searchResponse.ok) {
       throw mapHttpError(searchResponse.status, searchResponse.statusText, context);
     }
@@ -94,12 +97,12 @@ export async function searchAndDownloadClipViaProvider(params: SearchClipParams)
         context,
       );
     }
-    const file = pickBestFile(video.video_files);
+    const file = pickBestFile(video.video_files, params.orientation ?? 'portrait');
     if (!file) {
       throw new NonTransientStageError(`Pexels video ${video.id} has no usable mp4 file`, undefined, context);
     }
 
-    const fileResponse = await fetch(file.link);
+    const fileResponse = await fetch(file.link, { signal: params.signal });
     if (!fileResponse.ok) {
       throw mapHttpError(fileResponse.status, fileResponse.statusText, context);
     }

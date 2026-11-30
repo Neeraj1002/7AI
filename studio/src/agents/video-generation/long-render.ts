@@ -4,9 +4,11 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { env } from '../../config/env';
+import { execFileWithAbort } from '../../run-pipeline/abort-exec';
 import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
 import { alignSceneStarts, type SceneAlignment } from './scene-alignment';
-import type { SceneMeaning } from './plan';
+import type { ChapterTransition, SceneMeaning, VisualKind } from './plan';
+import { normalizeStockClipToSegment } from './stock-shotlist';
 import { renderProfileFor, type RenderProfile } from './render-profile';
 import { QUALITY_SPEC } from './quality-spec';
 import {
@@ -115,19 +117,19 @@ export function videoEncodeArgs(profile: RenderProfile): string[] {
 // ffmpeg steps
 // ---------------------------------------------------------------------------------------------
 
-async function ffmpeg(args: string[], cwd?: string): Promise<void> {
-  await execFileAsync(env.FFMPEG_PATH, ['-y', '-hide_banner', '-loglevel', 'error', ...args], { cwd, maxBuffer: FFMPEG_BUFFER });
+async function ffmpeg(args: string[], cwd?: string, signal?: AbortSignal): Promise<void> {
+  await execFileWithAbort(env.FFMPEG_PATH, ['-y', '-hide_banner', '-loglevel', 'error', ...args], { cwd, maxBuffer: FFMPEG_BUFFER, signal });
 }
 
 function concatList(paths: string[]): string {
   return paths.map((p) => `file '${p.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n');
 }
 
-async function concatCopy(paths: string[], outputPath: string): Promise<void> {
+async function concatCopy(paths: string[], outputPath: string, signal?: AbortSignal): Promise<void> {
   const listPath = `${outputPath}.list.txt`;
   await fs.writeFile(listPath, concatList(paths), 'utf-8');
   try {
-    await ffmpeg(['-f', 'concat', '-safe', '0', '-i', listPath, '-c', 'copy', outputPath]);
+    await ffmpeg(['-f', 'concat', '-safe', '0', '-i', listPath, '-c', 'copy', outputPath], undefined, signal);
   } finally {
     await fs.unlink(listPath).catch(() => undefined);
   }
@@ -143,6 +145,9 @@ async function exists(p: string): Promise<boolean> {
 
 export type ChapterSegmentPlan = {
   chapterIndex: number;
+  transitionIn?: ChapterTransition;
+  transitionOut?: ChapterTransition;
+  transitionDurationSec?: number;
   scenes: Array<{
     sceneIndex: number;
     imagePath: string;
@@ -151,8 +156,18 @@ export type ChapterSegmentPlan = {
     move?: FramingMove;
     framingHint?: SceneFramingHint;
     focalBox?: import('./framing').FocalBox;
+    visualKind?: VisualKind;
+    stockClipPath?: string;
   }>;
 };
+
+export const DEFAULT_CHAPTER_TRANSITION_SEC = 0.25;
+
+export function clampTransitionDuration(durationSec: number, sceneFrames: number, fps: number): number {
+  if (!(durationSec > 0) || !(sceneFrames > 0) || !(fps > 0)) return 0;
+  const maxByScene = Math.floor(sceneFrames * 0.25) / fps;
+  return Math.max(0, Math.min(0.4, durationSec, maxByScene));
+}
 
 export function chapterSegmentSignature(chapter: ChapterSegmentPlan, profile: RenderProfile): string {
   return crypto
@@ -166,8 +181,16 @@ export function chapterSegmentSignature(chapter: ChapterSegmentPlan, profile: Re
           s.frames,
           s.move ?? selectFramingMove(s.sceneIndex, s.framingHint),
           s.focalBox ?? s.framingHint?.focalBox ?? null,
+          s.visualKind ?? 'ai-still',
+          s.stockClipPath ?? null,
         ]),
-      ) + JSON.stringify(profile),
+      ) +
+        JSON.stringify({
+          transitionIn: chapter.transitionIn ?? 'hard-cut',
+          transitionOut: chapter.transitionOut ?? 'hard-cut',
+          transitionDurationSec: chapter.transitionDurationSec ?? 0,
+        }) +
+        JSON.stringify(profile),
     )
     .digest('hex')
     .slice(0, 12);
@@ -184,6 +207,7 @@ export async function renderChapterSegments(params: {
   workDir: string;
   profile: RenderProfile;
   onChapterDone?: (chapterIndex: number, resumed: boolean) => void;
+  signal?: AbortSignal;
 }): Promise<string[]> {
   await fs.mkdir(params.workDir, { recursive: true });
   const out: string[] = [];
@@ -197,29 +221,63 @@ export async function renderChapterSegments(params: {
     }
     const scenePaths: string[] = [];
     let prevMove: FramingMove | undefined;
-    for (const scene of chapter.scenes) {
+    const transitionBaseSec = chapter.transitionDurationSec ?? DEFAULT_CHAPTER_TRANSITION_SEC;
+    for (let idx = 0; idx < chapter.scenes.length; idx += 1) {
+      const scene = chapter.scenes[idx];
       const scenePath = path.join(params.workDir, `scene-${scene.sceneIndex}-${signature}.mp4`);
-      const move = scene.move ?? selectFramingMove(scene.sceneIndex, scene.framingHint, prevMove);
-      prevMove = move;
-      await ffmpeg([
-        '-loop', '1', '-i', scene.imagePath,
-        '-vf', kenBurnsFilter({
-          move,
+      const isFirstInChapter = idx === 0;
+      const isLastInChapter = idx === chapter.scenes.length - 1;
+      const fadeFilters: string[] = [];
+      if (isFirstInChapter && (chapter.transitionIn === 'dip-to-black' || chapter.transitionIn === 'cross-dissolve')) {
+        const d = clampTransitionDuration(transitionBaseSec, scene.frames, params.profile.fps);
+        if (d > 0) fadeFilters.push(`fade=t=in:st=0:d=${d.toFixed(3)}`);
+      }
+      if (isLastInChapter && (chapter.transitionOut === 'dip-to-black' || chapter.transitionOut === 'cross-dissolve')) {
+        const d = clampTransitionDuration(transitionBaseSec, scene.frames, params.profile.fps);
+        const sceneDur = scene.frames / params.profile.fps;
+        if (d > 0 && sceneDur > d) fadeFilters.push(`fade=t=out:st=${(sceneDur - d).toFixed(3)}:d=${d.toFixed(3)}`);
+      }
+      const extraFade = fadeFilters.length > 0 ? fadeFilters.join(',') : undefined;
+
+      if (scene.visualKind === 'stock-clip' && scene.stockClipPath) {
+        await normalizeStockClipToSegment({
+          clipPath: scene.stockClipPath,
+          outputPath: scenePath,
+          width: params.profile.width,
+          height: params.profile.height,
+          fps: params.profile.fps,
           frames: scene.frames,
-          profile: params.profile,
-          focalBox: scene.focalBox ?? scene.framingHint?.focalBox,
-        }),
-        '-frames:v', String(scene.frames),
-        '-an',
-        ...videoEncodeArgs(params.profile),
-        scenePath,
-      ]);
+          extraFilter: extraFade,
+        });
+      } else {
+        const move = scene.visualKind === 'editorial-card'
+          ? 'hold'
+          : (scene.move ?? selectFramingMove(scene.sceneIndex, scene.framingHint, prevMove));
+        prevMove = move;
+        const vf = [
+          kenBurnsFilter({
+            move,
+            frames: scene.frames,
+            profile: params.profile,
+            focalBox: scene.focalBox ?? scene.framingHint?.focalBox,
+          }),
+          ...(extraFade ? [extraFade] : []),
+        ].join(',');
+        await ffmpeg([
+          '-loop', '1', '-i', scene.imagePath,
+          '-vf', vf,
+          '-frames:v', String(scene.frames),
+          '-an',
+          ...videoEncodeArgs(params.profile),
+          scenePath,
+        ], undefined, params.signal);
+      }
       scenePaths.push(scenePath);
     }
     // Written under a temp name, then renamed, so a crash never leaves a half-written chapter that
     // looks finished.
     const partial = `${chapterPath}.partial.mp4`;
-    await concatCopy(scenePaths, partial);
+    await concatCopy(scenePaths, partial, params.signal);
     await fs.rename(partial, chapterPath);
     await Promise.all(scenePaths.map((p) => fs.unlink(p).catch(() => undefined)));
     params.onChapterDone?.(chapter.chapterIndex, false);
@@ -428,15 +486,16 @@ export async function joinAndMux(params: {
   audioPath: string;
   workDir: string;
   outputPath: string;
+  signal?: AbortSignal;
 }): Promise<{ frameCount: number | null }> {
   const silentPath = path.join(params.workDir, 'video-silent.mp4');
-  await concatCopy(params.chapterPaths, silentPath);
+  await concatCopy(params.chapterPaths, silentPath, params.signal);
   await ffmpeg([
     '-i', silentPath, '-i', params.audioPath,
     '-map', '0:v', '-map', '1:a', '-c', 'copy',
     '-movflags', '+faststart',
     params.outputPath,
-  ]);
+  ], undefined, params.signal);
   const { stdout } = await execFileAsync(env.FFPROBE_PATH, [
     '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=nb_frames', '-of', 'default=noprint_wrappers=1:nokey=1', params.outputPath,
   ]);

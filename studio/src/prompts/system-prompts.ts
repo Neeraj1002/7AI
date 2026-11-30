@@ -225,7 +225,7 @@ exams, hospital-gown/bodily-injury imagery, violence or anything graphic.
 "audioLayer" is exactly one of the mood tags listed above, or "none".
 "pacingNotes" is a brief instruction for the assembler (e.g. caption timing/readability adjustments).
 "rationale" briefly explains your choices, and — on a regen attempt — how they address the feedback.
-Optional per-scene arrays (omit unless needed, same length as stillScenePrompts when present): "editorialCards" (code-rendered slates/quotes/comparisons/timelines/lower-thirds, null for normal stills), "continuityGroups" (shared group key for recurring subjects, null otherwise), and "focalBoxes" (normalized {x0, y0, x1, y1} in [0,1] for off-center subjects, null otherwise).
+Optional per-scene arrays (omit unless needed, same length as stillScenePrompts when present): "editorialCards" (code-rendered slates/quotes/comparisons/timelines/lower-thirds, null for normal stills), "continuityGroups" (shared group key for recurring subjects, null otherwise), "focalBoxes" (normalized {x0, y0, x1, y1} in [0,1] for off-center subjects, null otherwise), and "shortScenes" (optional per-scene array of {words, prompt?, stockQuery?, pacingIntent?: "hook-fast" | "escalation" | "standard" | "explanatory-hold" | "reveal-hold", visualKind?: "ai-still" | "stock-clip" | "editorial-card"} for semantic alignment and hybrid pacing).
 Respond with raw JSON only — no markdown code fences, no commentary.` + directionBlock(direction, ['domain']);
 }
 
@@ -246,7 +246,7 @@ Respond with ONLY a JSON object: {"scenes": {"supplied_scene_id": {"prompt": str
 - "scenes" has EXACTLY the number of scenes requested, in the supplied anchor order. Plan only this batch, using the full chapter as context.
 - Each prompt illustrates its supplied narration span. The application attaches the exact anchor and span to that scene ID; do not return an anchor or narration field. Choose one short purpose enum value explaining the visual's role, not whether its facts are verified.
 - "prompt" describes one visually distinct, renderable still composition for a wide landscape frame in about 80 to 140 words. Use concrete subjects and details that serve the supplied narration; avoid generic repetition.
-- Optional per-scene fields inside each scene object (omit unless needed): "editorialCard" (code-rendered chapter slate, lower-third, quote highlight, comparison, or timeline), "continuityGroup" (shared identifier when a subject/setting recurs across shots), and "focalBox" ({x0, y0, x1, y1} in [0,1] for off-center subjects).
+- Optional per-scene fields inside each scene object (omit unless needed): "editorialCard" (code-rendered chapter slate, lower-third, quote highlight, comparison, or timeline), "continuityGroup" (shared identifier when a subject/setting recurs across shots), "focalBox" ({x0, y0, x1, y1} in [0,1] for off-center subjects), "pacingIntent" ("hook-fast" | "escalation" | "standard" | "explanatory-hold" | "reveal-hold"), and "visualKind" ("ai-still" | "stock-clip" | "editorial-card" when mixing visual sources).
 - ${audio}
 
 Rules for still prompts:

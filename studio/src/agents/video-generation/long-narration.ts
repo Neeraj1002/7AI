@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { synthesizeSpeech, transcribe, resolveMediaPurpose, resolveNarrationDirection, type TranscriptSegment } from '../../media';
 import { env } from '../../config/env';
+import { execFileWithAbort } from '../../run-pipeline/abort-exec';
 import { NonTransientStageError, TransientStageError } from '../../run-pipeline/retry-with-backoff';
 import type { ScriptChapter } from '../script-generation/long-form';
 
@@ -160,12 +161,12 @@ async function silenceFile(dir: string, seconds: number): Promise<string> {
 
 // Joins the pieces in order into one mp3 at a common format (so a stub or a differently-encoded
 // chunk cannot desync the concat).
-async function joinAudio(inputs: string[], outputPath: string): Promise<void> {
+async function joinAudio(inputs: string[], outputPath: string, signal?: AbortSignal): Promise<void> {
   const labels = inputs.map((_, i) => `[${i}:a]aresample=24000,aformat=sample_fmts=fltp:channel_layouts=mono[a${i}]`);
   const filter = `${labels.join(';')};${inputs.map((_, i) => `[a${i}]`).join('')}concat=n=${inputs.length}:v=0:a=1[out]`;
-  await execFileAsync(env.FFMPEG_PATH, [
+  await execFileWithAbort(env.FFMPEG_PATH, [
     '-y', ...inputs.flatMap((p) => ['-i', p]), '-filter_complex', filter, '-map', '[out]', '-c:a', 'libmp3lame', '-b:a', '128k', outputPath,
-  ], { maxBuffer: 16 * 1024 * 1024 });
+  ], { maxBuffer: 16 * 1024 * 1024, signal });
 }
 
 export type ChapterSceneRoleSummary = {
@@ -185,6 +186,7 @@ export async function narrateChapters(params: {
   outputPath: string;
   // Called as soon as each chunk's TTS and Whisper calls are paid for (never for a cache hit).
   onPaid?: (paid: NarrationPaid) => Promise<void> | void;
+  signal?: AbortSignal;
 }): Promise<LongNarration> {
   await fs.mkdir(params.workDir, { recursive: true });
   const ttsModel = resolveMediaPurpose('tts', params.voice).model;
@@ -220,6 +222,7 @@ export async function narrateChapters(params: {
     if (texts.length === 0) throw new NonTransientStageError(`Chapter ${ci + 1} ("${chapter.title}") has no text to narrate`);
 
     for (let ki = 0; ki < texts.length; ki += 1) {
+      params.signal?.throwIfAborted();
       const text = texts[ki];
       if (ki > 0) {
         pieces.push(await silenceFile(params.workDir, CHUNK_GAP_SECONDS));
@@ -301,7 +304,7 @@ export async function narrateChapters(params: {
     chapterTimings.push({ title: chapter.title, startSec: chapterStart, endSec: cursor });
   }
 
-  await joinAudio(pieces, params.outputPath);
+  await joinAudio(pieces, params.outputPath, params.signal);
   const durationSeconds = await probeAudioDurationSeconds(params.outputPath);
   return { audioPath: params.outputPath, durationSeconds, chapterTimings, chunks, words, ...totals };
 }

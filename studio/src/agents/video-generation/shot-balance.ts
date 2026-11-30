@@ -128,6 +128,7 @@ export function addScenesToChapters(
       const base = plan.longScenes![srcIdx];
       const sourceMeaning = oldMeanings[source];
       const critical = isCriticalFramingScene(extractSceneFramingHint(sourceMeaning));
+      const isHookFast = base.pacingIntent === 'hook-fast';
       const reuse = !usedSources.has(source);
       usedSources.add(source);
       const nextPrompt = reuse
@@ -135,7 +136,14 @@ export function addScenesToChapters(
         : critical
           ? CRITICAL_CONTINUATION_PROMPT
           : `${base.prompt}${VARIANT_SUFFIX}`;
-      nextScenes.push({ chapterIndex: ci, words: slot.anchor, prompt: nextPrompt });
+      nextScenes.push({
+        chapterIndex: ci,
+        words: slot.anchor,
+        prompt: nextPrompt,
+        pacingIntent: reuse ? base.pacingIntent : isHookFast || critical ? 'standard' : base.pacingIntent,
+        ...(base.visualKind ? { visualKind: reuse ? base.visualKind : critical ? 'ai-still' : base.visualKind } : {}),
+        ...(reuse && base.stockQuery ? { stockQuery: base.stockQuery } : {}),
+      });
       if (plan.editorialCards) nextEditorialCards.push(reuse ? (plan.editorialCards[srcIdx] ?? null) : null);
       if (plan.continuityGroups) nextContinuityGroups.push(plan.continuityGroups[srcIdx] ?? null);
       if (plan.focalBoxes) nextFocalBoxes.push(reuse ? (plan.focalBoxes[srcIdx] ?? null) : null);

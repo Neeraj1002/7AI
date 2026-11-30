@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { resolveMediaPurpose } from '../../media';
 import { generateStills } from '../../ai-visuals';
+import { searchStockFootage } from '../../stock-footage';
 import { STILL_SIZE_LANDSCAPE } from '../../ai-visuals/sizes';
 import { stillsCacheDir } from '../../ai-visuals/cache';
 import { resolveAiVisualsPurpose, resolveImagePricing } from '../../ai-visuals/registry';
@@ -12,6 +13,7 @@ import type { AudioSilenceWindow } from './audio-mix';
 import { env } from '../../config/env';
 import { DATA_DIR } from '../../config/paths';
 import { NonTransientStageError, getStageErrorContext } from '../../run-pipeline/retry-with-backoff';
+import { RunCancelledError } from '../../run-pipeline/cancellation-registry';
 import { END_TAIL_SECONDS } from './quality-spec';
 import { buildStyledScenePrompts, type SceneStyle } from './scene-prompts';
 import { LONG_WORDS_PER_MINUTE, countWords, joinChapterTexts, measuredWordsPerMinute, type ScriptChapter } from '../script-generation/long-form';
@@ -28,8 +30,8 @@ import {
   renderChapterSegments,
   type ChapterSegmentPlan,
 } from './long-render';
-import type { ProductionPlan } from './plan';
-import { isStandaloneEditorialCard } from './plan';
+import { isStandaloneEditorialCard, resolveSceneVisualKind, type ProductionPlan, type VisualKind } from './plan';
+import { applyPacingToTimedScenes } from './pacing';
 import { compositeCardOverlay, renderEditorialCard } from '../../editorial-cards';
 import { bindSceneAssets, createSceneMapping, UnresolvedCriticalSceneError, validateScenePlan } from './scene-mapping';
 import type { VideoSpend } from './spend';
@@ -90,14 +92,16 @@ export type LongVideoParams = {
   // Sprint 6 Task 7: durable pre-dispatch spend reservations & pre-render repair telemetry.
   spendReservation?: StillReservationContext;
   repairRecordStore?: VisualRepairRecordStore;
+  // Sprint 7 Task 6: AbortSignal propagated from pipeline-runner for mid-stage cancellation.
+  signal?: AbortSignal;
 };
 
 export async function generateLongVideo(params: LongVideoParams): Promise<VideoGenerationResult> {
   const profile = renderProfileFor('long');
   const plan = params.plan;
   const scenes = plan.longScenes;
-  if (plan.visualSource !== 'ai-stills' || !scenes || scenes.length === 0) {
-    throw new NonTransientStageError('A long-form video needs an AI-stills plan with chapter scenes (plan.longScenes)');
+  if ((plan.visualSource !== 'ai-stills' && plan.visualSource !== 'hybrid') || !scenes || scenes.length === 0) {
+    throw new NonTransientStageError('A long-form video needs an AI-stills or hybrid plan with chapter scenes (plan.longScenes)');
   }
   validateScenePlan(plan, params.chapters);
   for (let ci = 0; ci < params.chapters.length; ci += 1) {
@@ -138,6 +142,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
     chapterSceneRoles,
     workDir: path.join(workDir, 'narration'),
     outputPath: path.join(workDir, `narration-${params.attemptNumber}.mp3`),
+    signal: params.signal,
     onPaid: async (paid) => {
       if (spend) {
         spend.ttsProvider = resolveMediaPurpose('tts', params.voice).provider;
@@ -189,8 +194,26 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
   //     A scene over the shot-length limit is fixed here: first by moving scene starts (free), and only
   //     if a chapter has too few scenes by adding scenes, which are the only new pictures needed.
   const totalSec = mixed.durationSeconds;
-  const timelineFor = (p: ProductionPlan) => buildSceneTimeline({ scenes: p.longScenes!, chapterTimings: narration.chapterTimings, words: narration.words,
-    chapters: params.chapters, meanings: p.sceneMeanings?.scenes, totalSec });
+  const timelineFor = (p: ProductionPlan) => {
+    const base = buildSceneTimeline({
+      scenes: p.longScenes!,
+      chapterTimings: narration.chapterTimings,
+      words: narration.words,
+      chapters: params.chapters,
+      meanings: p.sceneMeanings?.scenes,
+      totalSec,
+    });
+    return applyPacingToTimedScenes(
+      base,
+      p.longScenes!.map((s, i) => ({
+        words: s.words,
+        pacingIntent: s.pacingIntent,
+        minReadableSeconds: p.editorialCards?.[i] ? 3.5 : undefined,
+        isCritical: isCriticalSceneRequirement(p.sceneRequirements?.[i]) || Boolean(p.editorialCards?.[i]),
+      })),
+      'long',
+    );
+  };
   let activePlan: ProductionPlan = plan;
   let timeline = timelineFor(activePlan);
   let shotPlan: { longestBefore: number; longestAfter: number; adjustedChapters: number[]; addedScenes: number } | undefined;
@@ -213,11 +236,45 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
   }
   const finalScenes = activePlan.longScenes!;
 
-  // 4. Stills: landscape, cached on disk by prompt hash, each booked as it is generated.
+  // 4. Hybrid stock-clip resolution (if visualSource === 'hybrid') + AI stills.
   //    Standalone editorial cards (P17/G7) cost $0 and bypass AI still generation.
+  const resolvedKinds: VisualKind[] = finalScenes.map((s, i) =>
+    resolveSceneVisualKind({
+      visualSource: activePlan.visualSource,
+      plannedKind: s.visualKind,
+      isCritical: isCriticalSceneRequirement(activePlan.sceneRequirements?.[i]) || Boolean(activePlan.editorialCards?.[i]),
+      hasEditorialCard: isStandaloneEditorialCard(activePlan.editorialCards?.[i]),
+    }),
+  );
+  const stockClips: Array<{ sourceId: string; clipPath: string } | undefined> = new Array(finalScenes.length).fill(undefined);
+  if (activePlan.visualSource === 'hybrid') {
+    const usedStockIds: string[] = [];
+    for (let i = 0; i < finalScenes.length; i += 1) {
+      if (resolvedKinds[i] !== 'stock-clip') continue;
+      params.signal?.throwIfAborted();
+      const query = finalScenes[i].stockQuery ?? finalScenes[i].words;
+      const minDur = Math.max(1, timeline[i].endSec - timeline[i].startSec);
+      try {
+        const clip = await searchStockFootage({
+          query,
+          orientation: 'landscape',
+          minDurationSeconds: minDur,
+          excludeSourceIds: usedStockIds,
+          signal: params.signal,
+        });
+        usedStockIds.push(clip.sourceId);
+        stockClips[i] = { sourceId: clip.sourceId, clipPath: clip.clipPath };
+      } catch (error) {
+        if (params.signal?.aborted || error instanceof RunCancelledError || (error instanceof Error && error.name === 'AbortError')) {
+          throw error;
+        }
+        resolvedKinds[i] = 'ai-still';
+      }
+    }
+  }
   const aiSceneIndexes = finalScenes
     .map((_, i) => i)
-    .filter((i) => !isStandaloneEditorialCard(activePlan.editorialCards?.[i]));
+    .filter((i) => resolvedKinds[i] !== 'stock-clip' && !isStandaloneEditorialCard(activePlan.editorialCards?.[i]));
   const stillModel = resolveAiVisualsPurpose('still-generation').model;
   const stillPriceUsd = resolveImagePricing(stillModel).perImageUsd;
   if (aiSceneIndexes.length > 0) {
@@ -273,6 +330,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
         onBeforeStillDispatch: stillHooks?.onBeforeStillDispatch,
         onProgress: params.onStillsProgress,
         onStillGenerated,
+        signal: params.signal,
       });
       const localIndexes = generated.promptIndexes ?? generated.imagePaths.map((_, k) => k);
       stills = {
@@ -631,6 +689,8 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
     promptIndexes: stills.promptIndexes,
     sceneRequirements: activePlan.sceneRequirements,
     sceneIds: timeline.map((t) => t.sceneId),
+    visualKinds: resolvedKinds,
+    stockClips,
   });
 
   // 5. The picture: one silent segment per chapter, resumable, then joined with the finished audio.
@@ -651,7 +711,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
         videoPath,
         frameCount: totalFramesPlanned,
         durationSec: totalSec,
-        visualSource: 'ai-stills',
+        visualSource: activePlan.visualSource,
         videoKind: 'long',
       },
     }),
@@ -665,6 +725,8 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
   let prevMove: FramingMove | undefined;
   const chapterPlans: ChapterSegmentPlan[] = params.chapters.map((_, ci) => ({
     chapterIndex: ci,
+    transitionIn: ci > 0 ? (activePlan.chapterTransitions?.[ci] ?? 'dip-to-black') : 'hard-cut',
+    transitionOut: ci < params.chapters.length - 1 ? (activePlan.chapterTransitions?.[ci + 1] ?? 'dip-to-black') : 'hard-cut',
     scenes: timeline
       .filter((t) => t.chapterIndex === ci)
       .map((t) => {
@@ -682,6 +744,8 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
           move,
           framingHint,
           ...(focalBox && { focalBox }),
+          visualKind: resolvedKinds[t.sceneIndex],
+          stockClipPath: stockClips[t.sceneIndex]?.clipPath,
         };
       }),
   }));
@@ -690,10 +754,11 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
     chapters: chapterPlans,
     workDir: path.join(workDir, 'segments'),
     profile,
+    signal: params.signal,
     onChapterDone: (ci, resumed) =>
       console.log(`[video_generation] run ${params.pipelineRunId}: chapter ${ci + 1}/${params.chapters.length} ${resumed ? 'already rendered (resumed)' : 'rendered'}`),
   });
-  const { frameCount } = await joinAndMux({ chapterPaths, audioPath: mixed.audioPath, workDir, outputPath: videoPath });
+  const { frameCount } = await joinAndMux({ chapterPaths, audioPath: mixed.audioPath, workDir, outputPath: videoPath, signal: params.signal });
   const durationSeconds = await probeSeconds(videoPath);
   console.log(
     `[video_generation] run ${params.pipelineRunId} attempt ${params.attemptNumber}: long-form render ${timeline.length} stills, ${durationSeconds.toFixed(1)}s of video in ${((Date.now() - renderStartedAt) / 1000).toFixed(0)}s`,
@@ -737,12 +802,17 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
         costsBookedSeparately: true,
         captionsEnabled: false,
         captionStyle: plan.captionStyle,
-        visualSource: 'ai-stills',
+        visualSource: activePlan.visualSource,
         ...(shotPlan && { shotPlan }),
         ...(stillCheckSummary && { stillCheck: stillCheckSummary }),
         aiVisualsProvider: stills.provider,
         aiVisualsModel: stills.model,
         aiVisualsStillCount,
+        ...(stockClips.filter(Boolean).length > 0 && {
+          stockFootageProvider: 'pexels',
+          stockFootageClipCount: stockClips.filter(Boolean).length,
+          stockFootageSourceIds: stockClips.filter((c): c is { sourceId: string; clipPath: string } => Boolean(c)).map((c) => c.sourceId),
+        }),
         ...((stills.skippedPromptCount ?? 0) > 0 && { aiVisualsSkippedStills: stills.skippedPromptCount }),
         aiVisualsCostUsd: stillsPaidUsd.toFixed(6),
         audioLayer: plan.audioLayer,

@@ -42,6 +42,7 @@ export type PreflightInput = {
   videoKind: VideoKind;
   targetSeconds: number;
   secondsPerStill?: number | null;
+  visualSource?: string;
   audioLayer: string | null | undefined;
   maxCostUsd?: number;
   // Whether the run publishes to YouTube at the end (every run does today).
@@ -153,7 +154,12 @@ export async function runPreflight(input: PreflightInput, deps: PreflightDeps): 
 
   // 5. The estimate against the spend limit. Only a long video has a limit.
   if (input.videoKind === 'long' && input.maxCostUsd !== undefined && input.stage !== 'publishing') {
-    const estimate = estimateRunCost({ videoKind: 'long', targetSeconds: input.targetSeconds, secondsPerStill: input.secondsPerStill });
+    const estimate = estimateRunCost({
+      videoKind: 'long',
+      targetSeconds: input.targetSeconds,
+      secondsPerStill: input.secondsPerStill,
+      ...(input.visualSource && { visualSource: input.visualSource as import('../agents/video-generation/plan').VisualSource }),
+    });
     const spent = await deps.spentUsd();
     const stillToSpend = input.stage === 'video_generation'
       ? input.videoAttempted ? estimate.breakdown.llmUsd : estimate.breakdown.stillsUsd + estimate.breakdown.narrationUsd + estimate.breakdown.transcriptionUsd

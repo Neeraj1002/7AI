@@ -5,8 +5,12 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { synthesizeSpeech, transcribe, resolveMediaPurpose, resolveNarrationDirection, type TranscriptSegment } from '../../media';
-import { buildStockShotList } from './stock-shotlist';
+import { buildStockShotList, normalizeStockClipToSegment } from './stock-shotlist';
+import { searchStockFootage } from '../../stock-footage';
 import { generateStills } from '../../ai-visuals';
+import { alignShortScenes } from './scene-alignment';
+import { execFileWithAbort } from '../../run-pipeline/abort-exec';
+import { RunCancelledError } from '../../run-pipeline/cancellation-registry';
 import { buildStyledScenePrompts, type SceneStyle } from './scene-prompts';
 import { bindSceneAssets, createShortSceneMapping, UnresolvedCriticalSceneError, type BoundSceneAsset } from './scene-mapping';
 import { composeTextOverlay, verifyComposedOverlay } from './text-overlay';
@@ -17,7 +21,7 @@ import { env } from '../../config/env';
 import { NonTransientStageError, getStageErrorContext } from '../../run-pipeline/retry-with-backoff';
 import type { VideoSpend } from './spend';
 import type { BrandAssets } from '../../types';
-import { isStandaloneEditorialCard, ProductionPlanSchema, type AudioLayer, type CaptionStyle, type ProductionPlan } from './plan';
+import { isStandaloneEditorialCard, ProductionPlanSchema, resolveSceneVisualKind, type AudioLayer, type CaptionStyle, type ProductionPlan, type VisualKind, type VisualSource } from './plan';
 import { compositeCardOverlay, LayoutValidationError, renderEditorialCard, validateCardDwell } from '../../editorial-cards';
 import { DATA_DIR } from '../../config/paths';
 import { QUALITY_SPEC, END_TAIL_SECONDS } from './quality-spec';
@@ -109,7 +113,7 @@ export type VideoGenerationUsage = {
     captionStyle: CaptionStyle;
     // Sprint 2 Task 2 (E2) — always present; which of the two groups below
     // is populated depends on it.
-    visualSource: 'stock-footage' | 'ai-stills';
+    visualSource: VisualSource;
     // 'stock-footage' only.
     stockFootageProvider?: string;
     stockFootageQuery?: string;
@@ -355,6 +359,7 @@ export async function buildKenBurnsVideo(params: {
     focalBox?: import('./framing').FocalBox;
   }>;
   outputPath: string;
+  signal?: AbortSignal;
 }): Promise<void> {
   const segmentPaths: string[] = [];
   const concatListPath = `${params.outputPath}.concat-list.txt`;
@@ -368,7 +373,7 @@ export async function buildKenBurnsVideo(params: {
       const frames = Math.max(1, Math.round(still.durationSeconds * KEN_BURNS_FPS));
       const move = still.move ?? selectFramingMove(i, still.framingHint, prevMove);
       prevMove = move;
-      await execFileAsync(env.FFMPEG_PATH, [
+      await execFileWithAbort(env.FFMPEG_PATH, [
         '-y',
         '-loop',
         '1',
@@ -392,13 +397,13 @@ export async function buildKenBurnsVideo(params: {
         '-r',
         String(KEN_BURNS_FPS),
         segmentPath,
-      ]);
+      ], { signal: params.signal });
       segmentPaths.push(segmentPath);
     }
 
     const concatList = segmentPaths.map((p) => `file '${escapeConcatListPath(p)}'`).join('\n');
     await fs.writeFile(concatListPath, concatList, 'utf-8');
-    await execFileAsync(env.FFMPEG_PATH, [
+    await execFileWithAbort(env.FFMPEG_PATH, [
       '-y',
       '-f',
       'concat',
@@ -409,7 +414,7 @@ export async function buildKenBurnsVideo(params: {
       '-c',
       'copy',
       params.outputPath,
-    ]);
+    ], { signal: params.signal });
   } finally {
     // Intermediate artifacts, not needed once the concatenated video exists
     // (or the attempt failed) — cleaned up either way, not left to
@@ -446,6 +451,8 @@ export async function generateVideo(params: {
   opening?: { hookLine?: string | null; firstStillPrompt?: string | null };
   // Sprint 6 Task 7: durable pre-dispatch spend reservations for Short stills.
   spendReservation?: StillReservationContext;
+  // Sprint 7 Task 6: AbortSignal propagated from pipeline-runner for mid-stage cancellation.
+  signal?: AbortSignal;
 }): Promise<VideoGenerationResult> {
   // The production plan (plan.ts, called by state-machine.ts before this
   // function) is what makes a regen attempt actually different now — the
@@ -716,11 +723,29 @@ export async function generateVideo(params: {
     // stills than caption cues (e.g. sentence-grouped on a short script).
     // distributeStillWindows would silently drop the excess stills — paid-for
     // images never shown — so fall back to word-level boundaries then.
-    const windows = distributeStillWindows({
-      captionCues: captionSegments.length >= resolvedStillPaths.length ? captionSegments : timedWords,
-      stillCount: resolvedStillPaths.length,
-      totalDurationMs: asr.audioDurationSeconds * 1000,
-    });
+    const windows = params.plan.shortScenes?.length && timedWords.length > 0
+      ? alignShortScenes({
+          scenes: params.plan.shortScenes.map((s, i) => ({
+            words: s.words,
+            pacingIntent: s.pacingIntent,
+            minReadableSeconds: s.minReadableSeconds ?? (params.plan.editorialCards?.[i] ? 2.5 : undefined),
+            isCritical: Boolean(
+              params.plan.editorialCards?.[i] ||
+                params.plan.sceneRequirements?.[i]?.editorialRole === 'clue' ||
+                params.plan.sceneRequirements?.[i]?.editorialRole === 'reveal',
+            ),
+          })),
+          totalDurationSec: asr.audioDurationSeconds,
+          words: timedWords,
+        }).slice(0, resolvedStillPaths.length).map((a) => ({
+          startMs: Math.round(a.startSec * 1000),
+          endMs: Math.round(a.endSec * 1000),
+        }))
+      : distributeStillWindows({
+          captionCues: captionSegments.length >= resolvedStillPaths.length ? captionSegments : timedWords,
+          stillCount: resolvedStillPaths.length,
+          totalDurationMs: asr.audioDurationSeconds * 1000,
+        });
     if (params.plan.editorialCards?.some(Boolean)) {
       for (let i = 0; i < resolvedStillPaths.length; i += 1) {
         const card = params.plan.editorialCards[i];
@@ -753,6 +778,7 @@ export async function generateVideo(params: {
         ...(params.plan.focalBoxes?.[i] && { focalBox: params.plan.focalBoxes[i]! }),
       })),
       outputPath: stillsVideoPath,
+      signal: params.signal,
     });
     const stillsVideoBytes = (await fs.stat(stillsVideoPath)).size;
     console.log(
@@ -762,6 +788,300 @@ export async function generateVideo(params: {
     stillsVideoPathArtifact = stillsVideoPath;
     stillImagePaths = resolvedStillPaths;
     aiVisualsMeta = { provider: stills.provider, model: stills.model, stillCount: aiVisualsStillCount, costUsd: stills.costUsd, skipped: stills.skippedPromptCount ?? 0 };
+  } else if (params.plan.visualSource === 'hybrid') {
+    const shortScenes: NonNullable<ProductionPlan['shortScenes']> = params.plan.shortScenes ?? (params.plan.stillScenePrompts ?? []).map((prompt, i) => ({
+      words: params.plan.stockFootageQueries?.[i] ?? prompt.slice(0, 60),
+      prompt,
+      stockQuery: params.plan.stockFootageQueries?.[i],
+      visualKind: (
+        isStandaloneEditorialCard(params.plan.editorialCards?.[i])
+          ? 'editorial-card'
+          : params.plan.stockFootageQueries?.[i] && !params.plan.sceneRequirements?.[i]?.editorialRole && !params.plan.editorialCards?.[i]
+            ? 'stock-clip'
+            : 'ai-still'
+      ) as VisualKind,
+    }));
+    if (shortScenes.length === 0) {
+      throw new NonTransientStageError("ProductionPlan.visualSource is 'hybrid' but no scenes or queries were planned");
+    }
+    const windows = timedWords.length > 0
+      ? alignShortScenes({
+          scenes: shortScenes.map((s, i) => ({
+            words: s.words,
+            pacingIntent: s.pacingIntent,
+            minReadableSeconds: s.minReadableSeconds ?? (params.plan.editorialCards?.[i] ? 2.5 : undefined),
+            isCritical: Boolean(
+              params.plan.editorialCards?.[i] ||
+                params.plan.sceneRequirements?.[i]?.editorialRole === 'clue' ||
+                params.plan.sceneRequirements?.[i]?.editorialRole === 'reveal',
+            ),
+          })),
+          totalDurationSec: asr.audioDurationSeconds,
+          words: timedWords,
+        }).map((a) => ({ startMs: Math.round(a.startSec * 1000), endMs: Math.round(a.endSec * 1000) }))
+      : distributeStillWindows({
+          captionCues: captionSegments.length >= shortScenes.length ? captionSegments : timedWords,
+          stillCount: shortScenes.length,
+          totalDurationMs: asr.audioDurationSeconds * 1000,
+        });
+    shortWindows = windows;
+
+    const resolvedKinds: VisualKind[] = shortScenes.map((s, i) => {
+      const req = params.plan.sceneRequirements?.[i];
+      const critical = Boolean(
+        params.plan.editorialCards?.[i] ||
+          req?.editorialRole === 'clue' ||
+          req?.editorialRole === 'reveal' ||
+          req?.textMode === 'overlay' ||
+          req?.exactText?.length,
+      );
+      return resolveSceneVisualKind({
+        visualSource: 'hybrid',
+        plannedKind: s.visualKind,
+        isCritical: critical,
+        hasEditorialCard: isStandaloneEditorialCard(params.plan.editorialCards?.[i]),
+      });
+    });
+
+    const usedStockIds: string[] = [...(params.excludeStockSourceIds ?? [])];
+    const stockClips: Array<{ sourceId: string; clipPath: string } | undefined> = new Array(shortScenes.length).fill(undefined);
+    const stockQueriesUsed: string[] = [];
+    const stockIdsUsed: string[] = [];
+    for (let i = 0; i < shortScenes.length; i += 1) {
+      if (resolvedKinds[i] !== 'stock-clip') continue;
+      params.signal?.throwIfAborted();
+      const query = shortScenes[i].stockQuery ?? params.plan.stockFootageQueries?.[i] ?? params.plan.stockFootageQuery;
+      const winSec = Math.max(1, (windows[i].endMs - windows[i].startMs) / 1000);
+      try {
+        const clip = await searchStockFootage({
+          query,
+          orientation: 'portrait',
+          minDurationSeconds: winSec,
+          excludeSourceIds: usedStockIds,
+          signal: params.signal,
+        });
+        usedStockIds.push(clip.sourceId);
+        stockIdsUsed.push(clip.sourceId);
+        stockQueriesUsed.push(query);
+        stockClips[i] = { sourceId: clip.sourceId, clipPath: clip.clipPath };
+      } catch (error) {
+        if (params.signal?.aborted || error instanceof RunCancelledError || (error instanceof Error && error.name === 'AbortError')) {
+          throw error;
+        }
+        resolvedKinds[i] = 'ai-still';
+      }
+    }
+
+    const aiIdx = resolvedKinds
+      .map((k, i) => (k !== 'stock-clip' && !isStandaloneEditorialCard(params.plan.editorialCards?.[i]) ? i : -1))
+      .filter((i) => i >= 0);
+    const aiPrompts = applyFrameZero(
+      aiIdx.map((i) => shortScenes[i].prompt ?? shortScenes[i].words),
+      aiIdx[0] === 0 ? params.opening?.firstStillPrompt : undefined,
+    );
+    const stillHooks = params.spendReservation && aiIdx.length > 0
+      ? createStillDispatchHooks({
+          ctx: params.spendReservation,
+          operationKind: 'still_generation',
+          sceneKeys: aiIdx.map((i) => params.plan.sceneRequirements?.[i]?.sceneId ?? `short:${i}`),
+        })
+      : undefined;
+    const styledSub = buildStyledScenePrompts(
+      aiPrompts,
+      params.sceneStyle ?? {},
+      aiIdx.map((i) => params.plan.sceneRequirements?.[i]),
+    );
+    let stills: Awaited<ReturnType<typeof generateStills>> | undefined;
+    if (styledSub.length > 0) {
+      try {
+        stills = await generateStills({
+          scenePrompts: styledSub,
+          sceneRefs: params.plan.continuityGroups
+            ? aiIdx.map((sceneIdx) => {
+                const group = params.plan.continuityGroups?.[sceneIdx];
+                if (!group) return undefined;
+                const firstInGroup = params.plan.continuityGroups!.indexOf(group);
+                return { continuityGroup: group, isAnchor: firstInGroup === sceneIdx };
+              })
+            : undefined,
+          idempotencyKeys: stillHooks?.idempotencyKeys,
+          onBeforeStillDispatch: stillHooks?.onBeforeStillDispatch,
+          onStillGenerated: stillHooks ? (info) => stillHooks.settleStill(info) : undefined,
+          onProgress: params.onStillsProgress,
+          signal: params.signal,
+        });
+      } catch (error) {
+        await stillHooks?.markPendingUncertain(error);
+        const ctx = getStageErrorContext(error);
+        if (params.spend && ctx) {
+          if (typeof ctx.model === 'string') params.spend.stillsModel = ctx.model;
+          params.spend.stillsCount += Number(ctx.partialStillCount ?? 0);
+          params.spend.stillsCostUsd += Number(ctx.partialCostUsd ?? 0);
+        }
+        throw error;
+      }
+      if (params.spend) {
+        params.spend.stillsModel = stills.model;
+        params.spend.stillsCount = stills.imagePaths.length;
+        params.spend.stillsCostUsd = Number(stills.costUsd);
+      }
+    }
+
+    const pathByScene = new Map<number, string>();
+    const localIdx = stills?.promptIndexes ?? (stills?.imagePaths.map((_, k) => k) ?? []);
+    localIdx.forEach((li, k) => pathByScene.set(aiIdx[li], stills!.imagePaths[k]));
+
+    const cardsDir = path.join(outputDir, 'cards');
+    const lowerThirdOverlays = new Map<number, string>();
+    if (params.plan.editorialCards?.some(Boolean)) {
+      for (let i = 0; i < shortScenes.length; i += 1) {
+        const card = params.plan.editorialCards[i];
+        if (!card) continue;
+        const rendered = await renderEditorialCard({ card, format: 'short', outputDir: cardsDir, captionsEnabled });
+        if (isStandaloneEditorialCard(card)) {
+          pathByScene.set(i, rendered.imagePath);
+        } else {
+          lowerThirdOverlays.set(i, rendered.imagePath);
+        }
+      }
+    }
+
+    const overlayDir = path.join(outputDir, 'overlays');
+    for (const [sceneIdx, imgPath] of pathByScene.entries()) {
+      const req = params.plan.sceneRequirements?.[sceneIdx];
+      if (req?.textMode === 'overlay' && req.exactText.length > 0) {
+        const composedPath = path.join(overlayDir, `${params.attemptNumber}-scene-${sceneIdx}.png`);
+        const composed = await composeTextOverlay({
+          inputImagePath: imgPath,
+          outputImagePath: composedPath,
+          requirement: req,
+          format: 'short',
+          captionsEnabled,
+        });
+        const verified = await verifyComposedOverlay({
+          composedImagePath: composed.outputPath,
+          expectedWidth: composed.width,
+          expectedHeight: composed.height,
+          requirement: req,
+          format: 'short',
+          captionsEnabled,
+          placements: composed.placements,
+        });
+        if (!verified.ok) {
+          throw new UnresolvedCriticalSceneError({
+            sceneId: req.sceneId,
+            sceneIndex: sceneIdx,
+            reason: verified.reason ?? 'overlay verification failed',
+          });
+        }
+        for (const p of composed.placements) {
+          shortOverlayBoxes.push({ sceneId: req.sceneId, box: p.box });
+        }
+        pathByScene.set(sceneIdx, composed.outputPath);
+      }
+    }
+
+    if (params.plan.editorialCards?.some(Boolean)) {
+      for (let i = 0; i < shortScenes.length; i += 1) {
+        const card = params.plan.editorialCards[i];
+        if (!card) continue;
+        const windowSec = Math.max(0.1, (windows[i].endMs - windows[i].startMs) / 1000);
+        const dwell = validateCardDwell(card, windowSec);
+        if (!dwell.ok) {
+          throw new LayoutValidationError(card.kind, dwell.reason!, { sceneIndex: i, windowSec });
+        }
+      }
+    }
+
+    const combinedEntries = Array.from(pathByScene.entries()).sort((a, b) => a[0] - b[0]);
+    const boundShortAssets = await bindSceneAssets({
+      sceneCount: shortScenes.length,
+      imagePaths: combinedEntries.map(([, p]) => p),
+      promptIndexes: combinedEntries.map(([idx]) => idx),
+      sceneRequirements: params.plan.sceneRequirements,
+      sceneIds: shortScenes.map((_, i) => params.plan.sceneRequirements?.[i]?.sceneId ?? `short:${i}`),
+      visualKinds: resolvedKinds,
+      stockClips,
+    });
+    for (const [sceneIdx, overlayPath] of lowerThirdOverlays.entries()) {
+      const basePath = boundShortAssets[sceneIdx]?.imagePath;
+      if (!basePath || resolvedKinds[sceneIdx] === 'stock-clip') continue;
+      const compositedPath = path.join(cardsDir, `composited-${params.attemptNumber}-scene-${sceneIdx}.png`);
+      await compositeCardOverlay({
+        baseImagePath: basePath,
+        overlayImagePath: overlayPath,
+        outputPath: compositedPath,
+        width: RENDER_PROFILES.short.width,
+        height: RENDER_PROFILES.short.height,
+      });
+      boundShortAssets[sceneIdx] = { ...boundShortAssets[sceneIdx], imagePath: compositedPath };
+    }
+    shortAssets = boundShortAssets;
+
+    const segmentPaths: string[] = [];
+    for (let i = 0; i < shortScenes.length; i += 1) {
+      const segPath = path.join(outputDir, `${params.attemptNumber}-hybrid-${i}.mp4`);
+      const durSec = Math.max(0.1, (windows[i].endMs - windows[i].startMs) / 1000);
+      const frames = Math.max(1, Math.round(durSec * VIDEO_FPS));
+      if (resolvedKinds[i] === 'stock-clip' && stockClips[i]) {
+        await normalizeStockClipToSegment({
+          clipPath: stockClips[i]!.clipPath,
+          outputPath: segPath,
+          width: VIDEO_WIDTH,
+          height: VIDEO_HEIGHT,
+          fps: VIDEO_FPS,
+          frames,
+          signal: params.signal,
+        });
+      } else {
+        const singlePath = path.join(outputDir, `${params.attemptNumber}-hybrid-still-${i}.mp4`);
+        const hint = extractSceneFramingHint(params.plan.sceneMeanings?.scenes[i]);
+        const hasCard = Boolean(params.plan.editorialCards?.[i]);
+        await buildKenBurnsVideo({
+          stills: [{
+            imagePath: boundShortAssets[i].imagePath,
+            durationSeconds: durSec,
+            framingHint: hasCard ? { ...(hint ?? {}), critical: true } : hint,
+            ...(params.plan.focalBoxes?.[i] && { focalBox: params.plan.focalBoxes[i]! }),
+          }],
+          outputPath: singlePath,
+          signal: params.signal,
+        });
+        await normalizeStockClipToSegment({
+          clipPath: singlePath,
+          outputPath: segPath,
+          width: VIDEO_WIDTH,
+          height: VIDEO_HEIGHT,
+          fps: VIDEO_FPS,
+          frames,
+          signal: params.signal,
+        });
+        await fs.unlink(singlePath).catch(() => undefined);
+      }
+      segmentPaths.push(segPath);
+    }
+    const hybridVideoPath = path.join(outputDir, `${params.attemptNumber}-hybrid.mp4`);
+    const listPath = `${hybridVideoPath}.concat.txt`;
+    await fs.writeFile(listPath, segmentPaths.map((p) => `file '${p.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n'), 'utf-8');
+    await execFileWithAbort(env.FFMPEG_PATH, ['-y', '-f', 'concat', '-safe', '0', '-i', listPath, '-c', 'copy', hybridVideoPath], { signal: params.signal });
+    await fs.unlink(listPath).catch(() => undefined);
+    await Promise.all(segmentPaths.map((p) => fs.unlink(p).catch(() => undefined)));
+
+    visualPath = hybridVideoPath;
+    stillImagePaths = boundShortAssets.filter((a) => a.visualKind !== 'stock-clip').map((a) => a.imagePath);
+    if (stills) {
+      aiVisualsMeta = { provider: stills.provider, model: stills.model, stillCount: aiIdx.length, costUsd: stills.costUsd, skipped: stills.skippedPromptCount ?? 0 };
+    }
+    if (stockIdsUsed.length > 0) {
+      stockFootageMeta = {
+        provider: 'pexels',
+        query: stockQueriesUsed.join(' | '),
+        sourceId: stockIdsUsed.join(','),
+        costUsd: '0.000000',
+        queries: stockQueriesUsed,
+        sourceIds: stockIdsUsed,
+      };
+    }
   } else {
     // Sprint 4 Task 8 (R5) — a shot list, one clip per story beat. Old stage
     // outputs / the regen path without stockFootageQueries fall back to the
@@ -917,7 +1237,7 @@ export async function generateVideo(params: {
     'utf-8',
   );
 
-  await execFileAsync(env.FFMPEG_PATH, ffmpegArgs, { cwd: outputDir });
+  await execFileWithAbort(env.FFMPEG_PATH, ffmpegArgs, { cwd: outputDir, signal: params.signal });
 
   const videoPath = path.join(outputDir, videoFilename);
   const durationSeconds = await probeDurationSeconds(videoPath);

@@ -3,6 +3,7 @@ import type { TranscriptSegment } from '../../media';
 import type { ChapterTiming } from './long-narration';
 import { normalizeToken } from './captions-ass';
 import type { SceneMeaning } from './plan';
+import { computeSceneTargetDurations, type PacingIntent } from './pacing';
 
 export type SceneAlignment = {
   sceneIndex: number;
@@ -140,4 +141,151 @@ export function alignSceneStarts(params: {
     result.push(...candidates.map(({ heardIndex: _unused, ...item }) => item));
   }
   return result;
+}
+
+export type ShortSceneAlignment = {
+  sceneIndex: number;
+  startSec: number;
+  endSec: number;
+  matchKind: 'exact' | 'aligned' | 'fallback';
+  matchedTranscriptIndex?: number;
+  warning?: string;
+};
+
+/**
+ * Sprint 7 Task 1 (R2) — Semantic scene alignment for Shorts.
+ * Anchors each Short scene's spoken cue (`words`) to word-level ASR timestamps,
+ * interpolating unmatched scenes using variable beat-driven pacing (`pacing.ts`)
+ * and enforcing minimum dwell floors without drifting past `totalDurationSec`.
+ */
+export function alignShortScenes(params: {
+  scenes: Array<{
+    words: string;
+    pacingIntent?: PacingIntent;
+    minReadableSeconds?: number;
+    isCritical?: boolean;
+  }>;
+  totalDurationSec: number;
+  words: TranscriptSegment[];
+}): ShortSceneAlignment[] {
+  const { scenes, totalDurationSec, words } = params;
+  if (scenes.length === 0) return [];
+  if (!(totalDurationSec > 0)) {
+    return scenes.map((_, i) => ({ sceneIndex: i, startSec: 0, endSec: 0, matchKind: 'fallback' }));
+  }
+
+  const heardTokens = words
+    .map((w, i) => ({ ...w, index: i, token: normalizeToken(w.text) }))
+    .filter((w) => w.token && w.startMs / 1000 < totalDurationSec + 0.001);
+  const heard = heardTokens.map((w) => w.token);
+
+  const targetDurations = computeSceneTargetDurations({
+    scenes: scenes.map((s) => ({
+      pacingIntent: s.pacingIntent,
+      wordCount: s.words.trim().split(/\s+/).filter(Boolean).length || 8,
+      minReadableSeconds: s.minReadableSeconds,
+      isCritical: s.isCritical,
+    })),
+    totalDurationSec,
+    videoKind: 'short',
+  });
+
+  const starts: Array<{ startSec: number; matchKind: ShortSceneAlignment['matchKind']; matchedTranscriptIndex?: number; warning?: string }> = [];
+  let previousHeard = -1;
+
+  for (let i = 0; i < scenes.length; i += 1) {
+    if (i === 0) {
+      const anchor = normalized(scenes[0].words);
+      const exact = anchor.length > 0 && anchor.every((w, off) => heard[off] === w);
+      const aligned = heard.length > 0 && anchor.length > 0 && heard[0] === anchor[0];
+      if (heardTokens.length > 0) previousHeard = 0;
+      starts.push({
+        startSec: 0,
+        matchKind: exact ? 'exact' : aligned ? 'aligned' : 'fallback',
+        ...(heardTokens[0] ? { matchedTranscriptIndex: heardTokens[0].index } : {}),
+      });
+      continue;
+    }
+
+    const anchor = normalized(scenes[i].words);
+    let hit: number | undefined;
+    let kind: ShortSceneAlignment['matchKind'] = 'fallback';
+
+    if (anchor.length > 0 && heard.length > 0) {
+      for (let j = previousHeard + 1; j < heard.length; j += 1) {
+        if (anchor.every((w, off) => heard[j + off] === w)) {
+          hit = j;
+          kind = 'exact';
+          break;
+        }
+      }
+      if (hit === undefined && anchor.length > 1) {
+        for (let j = previousHeard + 1; j < heard.length; j += 1) {
+          if (heard[j] === anchor[0] && heard[j + 1] === anchor[1]) {
+            hit = j;
+            kind = 'aligned';
+            break;
+          }
+        }
+      }
+      if (hit === undefined && anchor.length >= 1) {
+        for (let j = previousHeard + 1; j < heard.length; j += 1) {
+          if (heard[j] === anchor[0]) {
+            hit = j;
+            kind = 'aligned';
+            break;
+          }
+        }
+      }
+    }
+
+    if (hit !== undefined) {
+      previousHeard = hit;
+      starts.push({
+        startSec: Math.min(totalDurationSec, Math.max(0, heardTokens[hit].startMs / 1000)),
+        matchKind: kind,
+        matchedTranscriptIndex: heardTokens[hit].index,
+      });
+    } else {
+      starts.push({
+        startSec: NaN,
+        matchKind: 'fallback',
+        warning: `Short scene ${i + 1} could not be matched to transcript; pacing-weighted timing used`,
+      });
+    }
+  }
+
+  // Interpolate unmatched scenes proportionally to their target pacing durations.
+  for (let k = 1; k < starts.length; k += 1) {
+    if (Number.isFinite(starts[k].startSec)) continue;
+    let left = k - 1;
+    while (left > 0 && !Number.isFinite(starts[left].startSec)) left -= 1;
+    let right = k + 1;
+    while (right < starts.length && !Number.isFinite(starts[right].startSec)) right += 1;
+    const spanStart = starts[left].startSec;
+    const spanEnd = right < starts.length ? starts[right].startSec : totalDurationSec;
+    const weightTotal = targetDurations.slice(left, right).reduce((a, b) => a + b, 0);
+    const weightBefore = targetDurations.slice(left, k).reduce((a, b) => a + b, 0);
+    const frac = weightTotal > 0 ? weightBefore / weightTotal : (k - left) / (right - left);
+    starts[k].startSec = spanStart + (spanEnd - spanStart) * frac;
+  }
+
+  // Enforce monotonic minimum dwell per scene without overflowing totalDurationSec.
+  const minGap = Math.min(0.6, totalDurationSec / Math.max(1, scenes.length * 2));
+  for (let k = 1; k < starts.length; k += 1) {
+    const floor = Math.max(minGap, Math.min(targetDurations[k - 1] * 0.5, 1.1));
+    starts[k].startSec = Math.max(starts[k].startSec, starts[k - 1].startSec + Math.min(floor, totalDurationSec / scenes.length));
+  }
+  for (let k = starts.length - 1; k >= 1; k -= 1) {
+    starts[k].startSec = Math.min(starts[k].startSec, totalDurationSec - minGap * (starts.length - k));
+  }
+
+  return starts.map((s, i) => ({
+    sceneIndex: i,
+    startSec: s.startSec,
+    endSec: i + 1 < starts.length ? starts[i + 1].startSec : totalDurationSec,
+    matchKind: s.matchKind,
+    ...(s.matchedTranscriptIndex !== undefined ? { matchedTranscriptIndex: s.matchedTranscriptIndex } : {}),
+    ...(s.warning ? { warning: s.warning } : {}),
+  }));
 }

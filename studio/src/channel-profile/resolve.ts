@@ -1,4 +1,5 @@
 import type { ChannelProfileData } from './schema';
+import type { VisualSource } from '../agents/video-generation/plan';
 import { DEFAULT_TTS_VOICE } from '../media';
 import { findFormat, type VideoKind } from '../formats/manifest';
 import { LONG_DEFAULT_SEC, SHORT_DEFAULT_SEC, SHORT_MAX_SEC } from '../formats/video-kind';
@@ -37,7 +38,7 @@ export type ResolvedChannelConfig = {
   // Platform default 'brief-plus-common': today's script prompt already lets
   // the model use general knowledge alongside the brief.
   factPolicy: 'brief-only' | 'brief-plus-common';
-  visualDefaultSource: 'stock-footage' | 'ai-stills' | null;
+  visualDefaultSource: VisualSource | null;
   visualStylePrompt: string | null;
   visualNegativePrompt: string | null;
   visualSecondsPerStill: number | null; // Task 3 R10; null = Task 8 platform default
