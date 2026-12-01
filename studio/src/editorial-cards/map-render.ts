@@ -96,9 +96,10 @@ export function drawMapRouteCanvas(
     ctx.stroke();
   }
 
+  const isLong = width > height;
   if (card.title) {
     ctx.fillStyle = palette.text;
-    ctx.font = `bold 38px "${fontFamily}"`;
+    ctx.font = `bold ${isLong ? 48 : 38}px "${fontFamily}"`;
     ctx.fillText(card.title, safeMarginX, safeTop - 28, mapBox.width);
   }
 
@@ -132,7 +133,7 @@ export function drawMapRouteCanvas(
     ctx.stroke();
 
     ctx.fillStyle = palette.text;
-    ctx.font = `bold 28px "${fontFamily}"`;
+    ctx.font = `bold ${isLong ? 44 : 34}px "${fontFamily}"`;
     const labelX = Math.min(mapBox.x + mapBox.width - 180, p.px + 14);
     const labelY = Math.max(mapBox.y + 28, p.py - 10);
     ctx.fillText(`${idx + 1}. ${p.label}`, labelX, labelY);

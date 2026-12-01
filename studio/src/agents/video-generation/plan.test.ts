@@ -9,7 +9,7 @@ vi.mock('../../llm', async (orig) => ({
   callLLM: llmMock.callLLM,
 }));
 
-import { estimateStillCount, normalizeShotList, planVideoProduction, ProductionPlanSchema } from './plan';
+import { buildSystemPrompt, estimateStillCount, normalizeShotList, planVideoProduction, ProductionPlanSchema } from './plan';
 
 const words = (n: number): string => Array.from({ length: n }, (_, i) => `w${i}`).join(' ');
 
@@ -152,5 +152,19 @@ describe('shortScenes & optional array defensive normalization', () => {
     expect(out.continuityGroups).toEqual([null, 'hero-ship', null]);
     expect(out.focalBoxes).toEqual([null, { x0: 0.1, y0: 0.2, x1: 0.8, y1: 0.9 }]);
     expect(ProductionPlanSchema.safeParse(out).success).toBe(true);
+  });
+});
+
+describe('Short planner Layer 2 prompt guidance (R3)', () => {
+  it('instructs hybrid and ai-stills runs to populate 1–2 editorialCards and exact 3–6 word shortScenes anchors without channel literals', () => {
+    const prompt = buildSystemPrompt(undefined, undefined, 8);
+    expect(prompt).toContain('populate "editorialCards" for 1–2 matching scene slots');
+    expect(prompt).toContain('"quote-highlight"');
+    expect(prompt).toContain('"map-route"');
+    expect(prompt).toContain('"timeline"');
+    expect(prompt).toContain('"stat-chart"');
+    expect(prompt).toContain('"split-compare"');
+    expect(prompt).toContain('3–6 exact consecutive spoken words');
+    expect(prompt).toContain('NEVER a word count number');
   });
 });

@@ -387,7 +387,7 @@ export function validateCardLayout(
         if (!lWrap.ok) return { ok: false, reason: `timeline[${i}].label: ${lWrap.reason}`, wordCount, minReadableSec };
       }
     } else if (card.kind === 'map-route') {
-      minFontPx = isLong ? 42 : 34;
+      minFontPx = isLong ? 44 : 34;
       try {
         validateMapWaypoints(card.waypoints);
       } catch (err) {

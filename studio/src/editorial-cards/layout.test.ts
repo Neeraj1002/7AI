@@ -138,6 +138,21 @@ describe('editorial-cards layout validation', () => {
       const splitRes = validateCardLayout(splitCard, { format });
       expect(splitRes.ok).toBe(true);
       if (splitRes.ok) expect(splitRes.phone360Px).toBeGreaterThanOrEqual(8.0);
+
+      const mapRes = validateCardLayout(
+        {
+          kind: 'map-route',
+          title: 'Transit Path',
+          waypoints: [
+            { label: 'Origin', lat: 41.9, lon: 12.5 },
+            { label: 'Arrival', lat: 48.8, lon: 2.3, highlight: true },
+          ],
+          connectRoute: true,
+        },
+        { format },
+      );
+      expect(mapRes.ok).toBe(true);
+      if (mapRes.ok) expect(mapRes.phone360Px).toBeGreaterThanOrEqual(8.0);
     }
 
     const nanChart = validateCardLayout(
