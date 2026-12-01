@@ -19,7 +19,7 @@ export type ResolvedOptions = {
 };
 
 // Labels for the visual-source keys options.list returns (it returns the keys only).
-const VISUAL_SOURCE_LABELS: Record<string, string> = { 'stock-footage': 'Stock footage', 'ai-stills': 'AI images' };
+const VISUAL_SOURCE_LABELS: Record<string, string> = { hybrid: 'AI + Motion', 'stock-footage': 'Stock footage', 'ai-stills': 'AI images' };
 
 // What the user picked on the brief screen, before the resolver filled in any default.
 export type RunPicks = {
@@ -55,13 +55,27 @@ export function buildResolvedOptions(params: {
       ? 'profile'
       : 'default';
 
-  // A long video is AI stills only (runs.create refuses stock footage for it).
-  const visualValue = config.videoKind === 'long' ? 'ai-stills' : (config.visualDefaultSource ?? 'auto');
+  // Long-form supports 'hybrid' (AI + Motion) and 'ai-stills' (runs.create refuses stock footage for it).
+  const isLongVisual = (v: string | null | undefined): v is 'hybrid' | 'ai-stills' =>
+    v === 'hybrid' || v === 'ai-stills';
+  const visualValue =
+    config.videoKind === 'long'
+      ? isLongVisual(config.visualDefaultSource)
+        ? config.visualDefaultSource
+        : 'ai-stills'
+      : (config.visualDefaultSource ?? 'auto');
   const visualFrom: OptionSource =
-    config.videoKind === 'long' ? (picks.visualSource === 'ai-stills' ? 'run' : 'default')
-    : picks.visualSource ? 'run'
-    : p.visual?.defaultSource ? 'profile'
-    : 'default';
+    config.videoKind === 'long'
+      ? isLongVisual(picks.visualSource)
+        ? 'run'
+        : isLongVisual(p.visual?.defaultSource)
+          ? 'profile'
+          : 'default'
+      : picks.visualSource
+        ? 'run'
+        : p.visual?.defaultSource
+          ? 'profile'
+          : 'default';
 
   const musicFrom: OptionSource = picks.audioLayer ? 'run' : p.audio?.defaultMoodTag ? 'profile' : 'default';
 

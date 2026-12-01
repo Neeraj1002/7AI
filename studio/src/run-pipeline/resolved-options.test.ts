@@ -45,4 +45,18 @@ describe('buildResolvedOptions', () => {
     expect(r.visualSource).toEqual({ value: 'ai-stills', label: 'AI images', from: 'default' });
     expect(r.targetSeconds).toEqual({ value: 600, from: 'run' });
   });
+
+  it('hybrid resolves as AI + Motion for both short and long runs', () => {
+    const shortRun = buildResolvedOptions({ ...base, picks: { visualSource: 'hybrid' } });
+    expect(shortRun.visualSource).toEqual({ value: 'hybrid', label: 'AI + Motion', from: 'run' });
+
+    const longRun = buildResolvedOptions({ ...base, picks: { videoKind: 'long', visualSource: 'hybrid', targetDurationSec: 600 } });
+    expect(longRun.visualSource).toEqual({ value: 'hybrid', label: 'AI + Motion', from: 'run' });
+
+    const fromProfile = buildResolvedOptions({
+      picks: { videoKind: 'long', targetDurationSec: 600 },
+      profile: { visual: { defaultSource: 'hybrid' } } as never,
+    });
+    expect(fromProfile.visualSource).toEqual({ value: 'hybrid', label: 'AI + Motion', from: 'profile' });
+  });
 });
