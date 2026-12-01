@@ -1,5 +1,16 @@
-import { describe, it, expect } from 'vitest';
-import { distributeStillWindows } from './index';
+import { describe, it, expect, vi, afterAll } from 'vitest';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
+vi.hoisted(() => {
+  process.env.MEDIA_STUB = '1';
+  process.env.AI_VISUALS_STUB = '1';
+});
+
+import * as media from '../../media';
+import { resolvePairedQuoteVoice } from '../../media/voice-catalog.config';
+import { DATA_DIR } from '../../config/paths';
+import { distributeStillWindows, generateVideo } from './index';
 import type { TranscriptSegment } from '../../media';
 
 // Sprint 2 Task 2 (E1/E2) — distributeStillWindows is the pure, DB/I/O-free
@@ -101,4 +112,89 @@ describe('distributeStillWindows — contiguous coverage (Sprint 4 Task 8)', () 
     const sum = windows.reduce((acc, w) => acc + (w.endMs - w.startMs), 0);
     expect(sum).toBe(total);
   });
+});
+
+describe('Shorts multi-voice quote narration (R2)', () => {
+  const runIds: string[] = [];
+  afterAll(async () => {
+    for (const id of runIds) {
+      await fs.rm(path.join(DATA_DIR, 'videos', id), { recursive: true, force: true });
+    }
+  });
+
+  it('synthesizes verbatim quote spans in the paired secondary voice and produces a valid muxed MP4', async () => {
+    const runId = `shorts-quote-voice-${Date.now()}`;
+    runIds.push(runId);
+    const spy = vi.spyOn(media, 'synthesizeSpeech');
+    const primaryVoice = 'marin';
+    const expectedQuoteVoice = resolvePairedQuoteVoice(primaryVoice);
+    expect(expectedQuoteVoice).not.toBe(primaryVoice);
+
+    const result = await generateVideo({
+      pipelineRunId: runId,
+      attemptNumber: 1,
+      voice: primaryVoice,
+      scriptText: 'At the station, the guard later wrote: "I wanted to return it to its rightful home in Italy." Nobody questioned the note.',
+      brandAssets: { captionsEnabled: true } as never,
+      plan: {
+        visualSource: 'ai-stills',
+        stockFootageQuery: 'railway station',
+        stillScenePrompts: [
+          'A quiet station platform at dawn',
+          'A folded handwritten letter on a wooden desk',
+          'A lantern beside an empty corridor',
+        ],
+        captionStyle: 'phrase-grouped',
+        audioLayer: 'none',
+        pacingNotes: 'steady',
+        rationale: 'quote test',
+      },
+    });
+
+    const calledVoices = spy.mock.calls.map(([, cfg]) => cfg?.voice);
+    expect(calledVoices.length).toBeGreaterThanOrEqual(2);
+    expect(calledVoices).toContain(primaryVoice);
+    expect(calledVoices).toContain(expectedQuoteVoice);
+    expect(result.output.voice).toBe(primaryVoice);
+    expect(result.output.quoteVoice).toBe(expectedQuoteVoice);
+    expect(result.output.usedQuoteVoice).toBe(true);
+    expect(result.usage.metadata.ttsVoice).toBe(primaryVoice);
+    expect(result.usage.metadata.quoteVoice).toBe(expectedQuoteVoice);
+    expect(result.usage.metadata.usedQuoteVoice).toBe(true);
+    const stat = await fs.stat(result.output.videoPath);
+    expect(stat.size).toBeGreaterThan(1000);
+    expect(result.output.aspectRatio).toBe('9:16');
+    spy.mockRestore();
+  }, 120_000);
+
+  it('falls back to single-voice synthesis when the Short has no verbatim quote span', async () => {
+    const runId = `shorts-single-voice-${Date.now()}`;
+    runIds.push(runId);
+    const spy = vi.spyOn(media, 'synthesizeSpeech');
+
+    const result = await generateVideo({
+      pipelineRunId: runId,
+      attemptNumber: 1,
+      voice: 'coral',
+      scriptText: 'The old stone bridge still carries every cart that crosses the river today.',
+      brandAssets: { captionsEnabled: false } as never,
+      plan: {
+        visualSource: 'ai-stills',
+        stockFootageQuery: 'stone bridge',
+        stillScenePrompts: ['A stone bridge over calm water', 'A wooden cart crossing at sunrise'],
+        captionStyle: 'phrase-grouped',
+        audioLayer: 'none',
+        pacingNotes: 'steady',
+        rationale: 'single voice test',
+      },
+    });
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[1]?.voice).toBe('coral');
+    expect(result.output.voice).toBe('coral');
+    expect(result.output.quoteVoice).toBeUndefined();
+    expect(result.output.usedQuoteVoice).toBe(false);
+    expect(result.usage.metadata.usedQuoteVoice).toBe(false);
+    spy.mockRestore();
+  }, 120_000);
 });

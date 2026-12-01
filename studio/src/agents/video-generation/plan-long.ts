@@ -112,7 +112,7 @@ export type LongPlanningCallMetadata = {
   finishReason: string; validationOutcome: string; validationError: string | null;
   recoveryStrategy: "accept" | "correct" | "split" | "escalate";
 };
-function batchReplySchema(ids: string[]) {
+export function batchReplySchema(ids: string[]) {
   return z.object({
     scenes: z.object(Object.fromEntries(ids.map(id => [
       id,
@@ -230,7 +230,7 @@ async function planChapter(params: {
     let llm: LLMResponse;
     let cutOffNote: string | undefined;
     try {
-      llm = await callLLM({ purpose: "video-production-planning", system: params.system, messages, outputSchema: schema, ledger });
+      llm = await callLLM({ purpose: "video-production-planning", system: params.system, messages, ledger });
     } catch (error) {
       if (!(error instanceof LLMCutOffError)) throw error;
       llm = error.response;
@@ -249,7 +249,9 @@ async function planChapter(params: {
         outcome = "duplicate_scene_id";
         rejectDuplicateSceneIds(json, ids);
         outcome = "schema_violation";
-        reply = schema.parse(object);
+        const parsed = schema.safeParse(object);
+        if (!parsed.success) throw new Error(parsed.error.message);
+        reply = parsed.data;
         outcome = "accepted";
       } catch (error) {
         if (error instanceof SyntaxError) outcome = "malformed_json";
