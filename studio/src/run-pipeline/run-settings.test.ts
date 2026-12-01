@@ -47,12 +47,17 @@ describe('planSettingsChange', () => {
 
   it('refreshes resolvedOptions for the voice, pictures and music it changed, marked as the run\'s own', () => {
     const resolvedOptions = { voice: { key: 'coral', label: 'Coral', from: 'default' }, visualSource: { value: 'stock-footage', label: 'Stock footage', from: 'default' }, music: { label: 'calm', from: 'default' }, targetSeconds: { value: 45, from: 'default' }, videoKind: 'short' as const, formatKey: null };
-    const plan = planSettingsChange({ voice: 'onyx', visualSource: 'ai-stills', audioLayer: 'tense' }, ctx({ isLong: false, current: { voice: 'coral', audioLayer: 'calm', visualSource: 'stock-footage', privacyStatus: 'private', maxCostUsd: undefined } }, { creationOptions: { resolvedOptions } }));
+    const plan = planSettingsChange({ voice: 'onyx', visualSource: 'hybrid', audioLayer: 'tense' }, ctx({ isLong: false, current: { voice: 'coral', audioLayer: 'calm', visualSource: 'stock-footage', privacyStatus: 'private', maxCostUsd: undefined } }, { creationOptions: { resolvedOptions } }));
     expect(plan.merge.resolvedOptions).toMatchObject({
       voice: { key: 'onyx', label: 'Onyx', from: 'run' },
-      visualSource: { value: 'ai-stills', label: 'AI images', from: 'run' },
+      visualSource: { value: 'hybrid', label: 'AI + Motion', from: 'run' },
       music: { label: 'tense', from: 'run' },
       targetSeconds: { value: 45, from: 'default' },
+    });
+    expect(plan.changes.find((c) => c.label === 'Pictures')).toEqual({
+      label: 'Pictures',
+      from: 'Stock footage',
+      to: 'AI + Motion',
     });
   });
 

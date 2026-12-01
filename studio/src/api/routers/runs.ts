@@ -1000,7 +1000,9 @@ export const runsRouter = router({
       let maxCostUsd: number | undefined;
       let storedEstimate: { estimateUsd: number; retryAllowanceUsd?: number } | undefined;
       if (isLong) {
-        const effectiveVisualSource = (input.visualSource ?? request.profile?.visual?.defaultSource) as import('../../agents/video-generation/plan').VisualSource | undefined;
+        const rawProfileSource = request.profile?.visual?.defaultSource;
+        const profileSource = rawProfileSource === 'stock-footage' ? undefined : rawProfileSource;
+        const effectiveVisualSource = (input.visualSource ?? profileSource) as import('../../agents/video-generation/plan').VisualSource | undefined;
         const estimate = estimateRunCost({
           videoKind: 'long',
           targetSeconds: request.targetSeconds,
@@ -1080,6 +1082,7 @@ export const runsRouter = router({
         channelId: z.string().uuid(),
         videoKind: z.enum(['short', 'long']),
         targetDurationSec: z.number().int().optional(),
+        visualSource: z.enum(VISUAL_SOURCES).optional(),
         options: z.object({ secondsPerStill: z.number().min(1).max(10).optional() }).optional(),
       }),
     )
@@ -1090,7 +1093,13 @@ export const runsRouter = router({
         throw new TRPCError({ code: 'FORBIDDEN', message: `You are not allowed to estimate a run for channel ${input.channelId}` });
       }
       const request = await resolveVideoRequest(channel, input);
-      const effectiveVisualSource = request.profile?.visual?.defaultSource as import('../../agents/video-generation/plan').VisualSource | undefined;
+      if (request.videoKind === 'long' && input.visualSource === 'stock-footage') {
+        badRequest('Long videos use AI stills only; stock footage is not available for them');
+      }
+      const rawProfileSource = request.profile?.visual?.defaultSource;
+      const profileSource =
+        request.videoKind === 'long' && rawProfileSource === 'stock-footage' ? undefined : rawProfileSource;
+      const effectiveVisualSource = (input.visualSource ?? profileSource) as import('../../agents/video-generation/plan').VisualSource | undefined;
       const estimate = estimateRunCost({
         videoKind: request.videoKind,
         targetSeconds: request.targetSeconds,

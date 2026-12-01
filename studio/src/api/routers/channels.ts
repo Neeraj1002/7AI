@@ -21,6 +21,7 @@ import { createChannelWithCapCheck, ChannelCapExceededError } from '../../manage
 import { CreateChannelInputSchema } from '../../types';
 import type { Channel } from '../../types';
 import { ChannelProfileDataSchema, resolveChannelConfig, type ChannelProfileData } from '../../channel-profile';
+import type { VisualSource } from '../../agents/video-generation/plan';
 import { DIRECTION_PRESETS, DIRECTION_PART_KEYS, DIRECTION_PART_LABELS } from '../../channel-direction/presets';
 import { profileDirectionWarnings } from '../../channel-direction/warnings';
 import { CONTENT_FORMATS, findFormat, type ContentFormat } from '../../formats/manifest';
@@ -48,14 +49,29 @@ async function loadReadableChannel(channelId: string, ctx: Context): Promise<Cha
 // same derived field the same way.
 // `defaultVoice` keeps its old name so installed app builds keep working, but its value comes from the
 // channel's active profile (audio.defaultVoice, else the platform default), never from a Channel column.
+// Sprint 7 Task 8: also exposes `defaultVisualSource`, `defaultAudioLayer`, and `defaultShortLength`
+// from `resolveChannelConfig({ profile })` so New brief pre-selects channel defaults directly.
 async function withHasYoutubeCredential(
   channel: Channel,
   profile: ChannelProfileData | null,
-): Promise<Channel & { hasYoutubeCredential: boolean; youtubeNeedsReconnect: boolean; defaultVoice: string }> {
+): Promise<
+  Channel & {
+    hasYoutubeCredential: boolean;
+    youtubeNeedsReconnect: boolean;
+    defaultVoice: string;
+    defaultVisualSource: VisualSource | null;
+    defaultAudioLayer: string | null;
+    defaultShortLength: number;
+  }
+> {
   const credential = await findByChannel(channel.id);
+  const config = resolveChannelConfig({ profile });
   return {
     ...channel,
-    defaultVoice: resolveChannelConfig({ profile }).audioDefaultVoice,
+    defaultVoice: config.audioDefaultVoice,
+    defaultVisualSource: config.visualDefaultSource,
+    defaultAudioLayer: config.audioDefaultMoodTag,
+    defaultShortLength: config.targetSeconds,
     hasYoutubeCredential: credential !== null,
     // Bugs Task 12 (R13): the credential exists but Google rejected it (invalid_grant) - show "Reconnect needed".
     youtubeNeedsReconnect: credential !== null && Boolean(channel.brandAssets.youtubeAuthError),

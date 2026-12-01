@@ -361,7 +361,7 @@ export default function ContentProfileScreen() {
           <Card>
             <SectionHeader title="Visuals" summary={sectionSummary(form, 'visual')} open={open.visual} onPress={() => toggleSection('visual')} />
             {open.visual ? <View style={styles.sectionBody}>
-            <SelectField fieldKey="defaultSource" register={register} label="Default visual source" value={labelOf(visualSources, form.defaultSource, '')}
+            <SelectField fieldKey="defaultSource" register={register} label="Default visual source" value={labelOf(visualSources, form.defaultSource || 'hybrid', 'AI + Motion')}
               error={fieldErrors.defaultSource} onPress={() => setSheet('source')} />
             <TextField fieldKey="stylePrompt" register={register} label="Style prompt" value={form.stylePrompt} error={fieldErrors.stylePrompt} multiline
               onChange={(v) => set('stylePrompt', v)} />
@@ -377,7 +377,7 @@ export default function ContentProfileScreen() {
             {open.audio ? <View style={styles.sectionBody}>
             <SelectField fieldKey="defaultVoice" register={register} label="Default voice" value={labelOf(voices, form.defaultVoice, '')} error={fieldErrors.defaultVoice}
               onPress={() => setSheet('voice')} />
-            <SelectField fieldKey="defaultMoodTag" register={register} label="Music mood" value={labelOf(moodTags, form.defaultMoodTag, '')} error={fieldErrors.defaultMoodTag}
+            <SelectField fieldKey="defaultMoodTag" register={register} label="Music mood" value={labelOf(moodTags, form.defaultMoodTag, 'By script mood')} error={fieldErrors.defaultMoodTag}
               onPress={() => setSheet('mood')} />
             </View> : null}
           </Card>
@@ -437,7 +437,7 @@ export default function ContentProfileScreen() {
         visible={sheet === 'mood'}
         onClose={() => setSheet(null)}
         title="Music mood"
-        options={[{ value: '', label: 'Leave blank (auto)' }, ...moodTags]}
+        options={[{ value: '', label: 'By script mood' }, ...moodTags]}
         selected={form.defaultMoodTag}
         onSelect={(v) => set('defaultMoodTag', v ?? '')}
       />
@@ -445,9 +445,9 @@ export default function ContentProfileScreen() {
         visible={sheet === 'source'}
         onClose={() => setSheet(null)}
         title="Default visual source"
-        options={[{ value: '', label: 'Leave blank (auto)' }, ...visualSources]}
-        selected={form.defaultSource}
-        onSelect={(v) => set('defaultSource', v ?? '')}
+        options={visualSources}
+        selected={form.defaultSource || 'hybrid'}
+        onSelect={(v) => set('defaultSource', v ?? 'hybrid')}
       />
       <OptionSheet
         visible={sheet === 'fact'}

@@ -408,7 +408,7 @@ export default function RunDetailScreen() {
   const lastVideoPlan = latestStage(stages, 'video_generation')?.output as { plan?: { visualSource?: string } } | undefined;
   const capNextStep =
     run.lastError?.startsWith('Video Intelligence regen cap') || run.lastError?.startsWith('Gate 2 regen cap')
-      ? `${lastVideoPlan?.plan?.visualSource === 'ai-stills' ? 'The video did not pass review' : 'Stock footage did not match your topic'} after ${videoAttempts} ${videoAttempts === 1 ? 'try' : 'tries'}. Retry, edit the brief, or cancel.`
+      ? `${lastVideoPlan?.plan?.visualSource === 'stock-footage' ? 'Stock footage did not match your topic' : 'The video did not pass review'} after ${videoAttempts} ${videoAttempts === 1 ? 'try' : 'tries'}. Retry, edit the brief, or cancel.`
       : null;
 
   const openGateStage = isGate1 ? latestStage(stages, 'gate1') : isGate2 ? latestStage(stages, 'gate2') : undefined;
