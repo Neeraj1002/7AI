@@ -61,7 +61,10 @@ import { resolveChannelConfig } from '../../channel-profile';
 import { findActiveProfileForChannel } from '../../models/repositories/channel-profile-version.repository';
 import { loadResolvedConfig } from '../../run-pipeline/resolved-config';
 import { buildResolvedOptions } from '../../run-pipeline/resolved-options';
-import { sumUsageCostForRun, sumPackagingCostForRun, listUsageCostByStage } from '../../models/repositories/usage-event.repository';
+import { insertUsageEvent, sumUsageCostForRun, sumPackagingCostForRun, listUsageCostByStage } from '../../models/repositories/usage-event.repository';
+import { patchScriptFromFindings } from '../../agents/script-generation/patch';
+import { makeLlmRetryGuard } from '../../run-pipeline/llm-retry-guard';
+import { failureUsageEvents, llmUsageRows } from '../../run-pipeline/stage-failure';
 import { buildCostBreakdown, buildVideoAttempts, summarizeStages } from '../../run-pipeline/attempt-outcome';
 import { deriveDisplayChapters, deriveScriptVersions } from '../../run-pipeline/script-versions';
 import { forecastLength, resolveVoicePace } from '../../run-pipeline/length-forecast';
@@ -1407,6 +1410,105 @@ export const runsRouter = router({
         });
       }
       return { resolved: true };
+    }),
+
+  // Sprint 7 Task 9: stateless Gate 1 script patching — applies only the selected findings to the current
+  // script draft and returns `{ patchedScript }` without mutating run/stage state until the user saves.
+  applyScriptFixes: publicProcedure
+    .input(
+      z.object({
+        runId: z.string().uuid(),
+        findings: z
+          .array(
+            z.object({
+              title: z.string().trim().min(1).max(300),
+              explanation: z.string().trim().min(1).max(4000),
+              location: z.string().trim().min(1).max(500).optional(),
+              quote: z.string().trim().min(1).max(2000).optional(),
+              suggestedEdit: z.string().trim().min(1).max(4000).optional(),
+            }),
+          )
+          .min(1)
+          .max(50),
+      }),
+    )
+    .mutation(async ({ input, ctx }) => {
+      await assertGateOwnership(input.runId, ctx);
+      const run = await findPipelineRunById(input.runId);
+      if (!run || run.status !== 'paused_gate1') {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'Fixes can only be applied while the run is waiting at Gate 1.',
+        });
+      }
+      if (scriptReviewInProgress(input.runId)) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'Script review is in progress. Wait for it to finish before applying fixes.',
+        });
+      }
+      const [stages, resolved] = await Promise.all([
+        listStagesForRun(input.runId),
+        loadResolvedConfig(run),
+      ]);
+      const isLong = resolved.videoKind === 'long';
+      const scriptChapters = deriveDisplayChapters(stages);
+      const scriptVersions = deriveScriptVersions(stages);
+      const currentScript =
+        isLong && scriptChapters
+          ? formatChapterSheet(scriptChapters)
+          : (scriptVersions.approved?.text ?? scriptVersions.draft?.text ?? '');
+      if (!currentScript.trim()) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'No script draft is available to patch yet.',
+        });
+      }
+      const retryGuard = makeLlmRetryGuard(run);
+      const budgetReason = await retryGuard({ purpose: 'script-patch', reason: 'transient', unbookedCostUsd: 0 });
+      if (budgetReason) {
+        throw new TRPCError({ code: 'CONFLICT', message: budgetReason });
+      }
+      const openGate = [...stages].reverse().find((s) => s.stageName === 'gate1' && s.status === 'running');
+      try {
+        const result = await patchScriptFromFindings({
+          script: currentScript,
+          findings: input.findings,
+          isLong,
+          retryGuard,
+        });
+        if (result.llm) {
+          for (const row of llmUsageRows(result.llm)) {
+            await insertUsageEvent({
+              tenantId: run.tenantId,
+              channelId: run.channelId,
+              pipelineRunId: run.id,
+              ...(openGate ? { stageId: openGate.id } : {}),
+              agent: 'script-patch',
+              ...row,
+            });
+          }
+        }
+        return { patchedScript: result.patchedScript };
+      } catch (error) {
+        for (const spent of failureUsageEvents(error)) {
+          if (spent.provider !== 'unknown') {
+            await insertUsageEvent({
+              tenantId: run.tenantId,
+              channelId: run.channelId,
+              pipelineRunId: run.id,
+              ...(openGate ? { stageId: openGate.id } : {}),
+              agent: 'script-patch-failed-call',
+              ...spent,
+            });
+          }
+        }
+        if (error instanceof TRPCError) throw error;
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Could not auto-apply fixes — you can still edit manually',
+        });
+      }
     }),
 
   // POST /runs/:id/choose-angle — Sprint 6 Task 3 (contract C4). Records the founder's choice of angle (null = write from the

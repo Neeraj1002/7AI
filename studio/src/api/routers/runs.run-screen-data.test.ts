@@ -25,7 +25,7 @@ vi.mock('../../models/repositories/pipeline-stage.repository', () => ({
   findLatestCompletedAttempt: vi.fn(),
 }));
 vi.mock('../../models/repositories/review-log.repository', () => ({ listReviewLogsForRun: mocks.listReviewLogsForRun }));
-vi.mock('../../models/repositories/usage-event.repository', () => ({ sumUsageCostForRun: mocks.sumUsageCostForRun, listUsageCostByStage: mocks.listUsageCostByStage }));
+vi.mock('../../models/repositories/usage-event.repository', () => ({ sumUsageCostForRun: mocks.sumUsageCostForRun, listUsageCostByStage: mocks.listUsageCostByStage, insertUsageEvent: vi.fn() }));
 vi.mock('../../models/repositories/channel.repository', () => ({ findChannelById: mocks.findChannelById }));
 vi.mock('../../models/repositories/agent-credential.repository', () => ({ findByChannel: mocks.findByChannel }));
 vi.mock('../../models/repositories/channel-profile-version.repository', () => ({

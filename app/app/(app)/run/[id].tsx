@@ -62,6 +62,13 @@ import { GateActionBar, type Privacy } from '../../../components/GateActionBar';
 import { ClampedText } from '../../../components/ClampedText';
 import { QualityChecksCard } from '../../../components/QualityChecksCard';
 import { Gate1ReviewCards, RepeatTopicBanner } from '../../../components/Gate1ReviewCards';
+import {
+  activeReviewNotes,
+  defaultSelectedFindingIds,
+  selectedPatchFindings,
+  toggleFindingId,
+  type Gate1ReviewNote,
+} from '../../../lib/gate1-review';
 import { PrimaryButton, SecondaryButton, DangerOutlineButton } from '../../../components/Buttons';
 import { ConfirmSheet } from '../../../components/ConfirmSheet';
 import { IndeterminateBar } from '../../../components/IndeterminateBar';
@@ -200,7 +207,38 @@ export default function RunDetailScreen() {
   };
   const gate1Mutation = useMutation(
     trpc.runs.gate1.mutationOptions({
-      onSuccess: (_res, variables) => markDecisionSent(decisionSummary(1, variables.action)),
+      onSuccess: (_res, variables) => {
+        setPatchedEditor(null);
+        return markDecisionSent(decisionSummary(1, variables.action));
+      },
+    }),
+  );
+  const [selectionState, setSelectionState] = useState<{ key: string | null; ids: Set<string> } | null>(null);
+  const [applyFixesError, setApplyFixesError] = useState<string | null>(null);
+  const [patchedEditor, setPatchedEditor] = useState<{
+    text: string;
+    banner: string;
+    reviewNotes: Gate1ReviewNote[];
+    seq: number;
+  } | null>(null);
+  const scriptReview = data?.scriptReview ?? null;
+  const reviewSelectionKey = scriptReview
+    ? (scriptReview.reviewAttemptId ?? scriptReview.generationAttemptId ?? 'current')
+    : null;
+  const selectedFindingIds = useMemo(() => {
+    if (!scriptReview || scriptReview.state === 'in_progress') return new Set<string>();
+    if (selectionState && selectionState.key === reviewSelectionKey) return selectionState.ids;
+    return defaultSelectedFindingIds(scriptReview);
+  }, [scriptReview, reviewSelectionKey, selectionState]);
+  const allReviewNotes = useMemo(
+    () => (scriptReview ? activeReviewNotes(scriptReview) : []),
+    [scriptReview],
+  );
+  const applyFixesMutation = useMutation(
+    trpc.runs.applyScriptFixes.mutationOptions({
+      onError: () => {
+        setApplyFixesError('Could not auto-apply fixes — you can still edit manually');
+      },
     }),
   );
   const gate2Mutation = useMutation(
@@ -515,8 +553,14 @@ export default function RunDetailScreen() {
           keepEditOpen={isGate1}
           isLongScript={isLong}
           chapterBounds={chapterBoundsOf(data)}
+          reviewNotes={allReviewNotes}
+          patchedEditor={patchedEditor}
+          onPatchedEditorClose={() => setPatchedEditor(null)}
           editError={isGate1 && gate1Mutation.variables?.action === 'edit' ? gate1Mutation.error?.message : null}
-          onEditOpen={() => gate1Mutation.reset()}
+          onEditOpen={() => {
+            setPatchedEditor(null);
+            gate1Mutation.reset();
+          }}
           defaultPrivacy={defaultPrivacy}
           onApprove={(privacy) => {
             if (isGate1) gate1Mutation.mutate({ runId: run.id, action: 'approve' });
@@ -958,6 +1002,34 @@ export default function RunDetailScreen() {
         inProgress={run.currentStage === 'script_review' && run.status === 'running'}
         earlierDraft={Boolean(scriptVersions.approved?.edited) || Boolean(data.scriptReview?.generationAttemptId && data.scriptReview.generationAttemptId !== scriptGenStage?.id)}
         retry={data.scriptReviewRetry} pending={reviewPending} error={reviewRetryMutation.error?.message}
+        selectable={isGate1 && !decisionSent}
+        selectedFindingIds={selectedFindingIds}
+        onToggleFinding={(findingId) => {
+          setApplyFixesError(null);
+          setSelectionState({ key: reviewSelectionKey, ids: toggleFindingId(selectedFindingIds, findingId) });
+        }}
+        applyFixesPending={applyFixesMutation.isPending}
+        applyFixesDisabled={reviewPending}
+        applyFixesError={applyFixesError}
+        onApplyFixes={isGate1 && !decisionSent ? (ids) => {
+          const findings = selectedPatchFindings(data.scriptReview, ids);
+          if (findings.length === 0 || applyFixesMutation.isPending) return;
+          setApplyFixesError(null);
+          void applyFixesMutation
+            .mutateAsync({ runId: run.id, findings })
+            .then((res) => {
+              const count = findings.length;
+              const unchecked = activeReviewNotes(data.scriptReview, ids);
+              gate1Mutation.reset();
+              setPatchedEditor((prev) => ({
+                text: res.patchedScript,
+                banner: `Patched ${count} review ${count === 1 ? 'fix' : 'fixes'} — review and tap Save`,
+                reviewNotes: unchecked,
+                seq: (prev?.seq ?? 0) + 1,
+              }));
+            })
+            .catch(() => undefined);
+        } : undefined}
         onRetry={isGate1 ? () => {
           const retry = data.scriptReviewRetry;
           if (reviewRetryBusy.current || !retry.available || !retry.generationAttemptId || !retry.reviewAttemptId) return;
