@@ -18,7 +18,9 @@ import { bindSceneAssets, createShortSceneMapping, UnresolvedCriticalSceneError,
 import { composeTextOverlay, verifyComposedOverlay } from './text-overlay';
 import { createStillDispatchHooks, type StillReservationContext } from '../../run-pipeline/spend-reservations';
 import { pickAudioBedTrack } from '../../audio-bed';
+import { creditLinesForSfx, ensureSfxAssetFile, findSfxAsset, type SfxAsset } from '../../audio-bed/sfx-manifest';
 import { creditLinesForBeds } from '../../long-form/credits';
+import { buildAudioCueSheet } from './sfx-cues';
 import { env } from '../../config/env';
 import { NonTransientStageError, getStageErrorContext } from '../../run-pipeline/retry-with-backoff';
 import type { VideoSpend } from './spend';
@@ -55,6 +57,7 @@ import {
   computeBedGainDb,
   measureIntegratedLufs,
   parseLoudnormJson,
+  type AudioSilenceWindow,
   type MeasuredLoudness,
 } from './audio-mix';
 
@@ -94,6 +97,7 @@ export const VideoGenerationOutputSchema = z.object({
   measuredWordsPerMinute: z.number().optional(),
   audioBeds: z.array(z.string()).optional(),
   bedCredits: z.array(z.string()).optional(),
+  sfxCueCount: z.number().int().optional(),
   // Sprint 5 Task 8 (R6): pictures that still showed a logo, readable text, an invented figure or a scene
   // against its narration after their one regeneration. Shown at Video Review and Gate 2.
   flaggedStills: z.array(z.object({
@@ -157,6 +161,7 @@ export type VideoGenerationUsage = {
     // not an absent field). No real cost: the audio-bed library is local
     // and free, unlike every other per-run media cost here.
     audioLayer: AudioLayer;
+    sfxCueCount?: number;
     ttsProvider: string;
     ttsModel: string;
     ttsCharacterCount: number;
@@ -297,7 +302,15 @@ async function measureMixLoudness(params: {
   bedGainDb?: number;
   tailSeconds?: number;
   voiceDurationSeconds?: number;
+  silenceWindows?: AudioSilenceWindow[];
+  sfxCues?: Array<{ filePath: string; delayMs: number; gainDb: number }>;
 }): Promise<MeasuredLoudness | undefined> {
+  const sfxStartIndex = params.bedPath ? 2 : 1;
+  const sfxInputs = (params.sfxCues ?? []).map((c, idx) => ({
+    inputIndex: sfxStartIndex + idx,
+    delayMs: c.delayMs,
+    gainDb: c.gainDb,
+  }));
   const graph = buildAudioFilterGraph({
     voiceInputIndex: 0,
     bedInputIndex: params.bedPath ? 1 : undefined,
@@ -305,6 +318,8 @@ async function measureMixLoudness(params: {
     measureOnly: true,
     tailSeconds: params.tailSeconds,
     voiceDurationSeconds: params.voiceDurationSeconds,
+    silenceWindows: params.silenceWindows,
+    ...(sfxInputs.length > 0 && { sfxInputs }),
   });
   try {
     const { stderr } = await execFileAsync(env.FFMPEG_PATH, [
@@ -312,6 +327,7 @@ async function measureMixLoudness(params: {
       '-i',
       params.voicePath,
       ...(params.bedPath ? ['-stream_loop', '-1', '-i', params.bedPath] : []),
+      ...(params.sfxCues ?? []).flatMap((c) => ['-i', c.filePath]),
       '-filter_complex',
       graph,
       '-map',
@@ -1330,8 +1346,56 @@ export async function generateVideo(params: {
     : `${baseFilter}[outv]`;
 
   // The bed input's index depends on whether the (also optional) watermark
-  // input came before it — visual=0, tts=1, [watermark=2], bed=next.
+  // input came before it — visual=0, tts=1, [watermark=2], bed=next, sfx=after.
   const audioBedInputIndex = hasLocalWatermark ? 3 : 2;
+  const sfxStartInputIndex = (hasLocalWatermark ? 3 : 2) + (audioBedTrack ? 1 : 0);
+
+  const shortScenesForCues = (shortWindows ?? []).map((w, i) => ({
+    startSec: w.startMs / 1000,
+    endSec: w.endMs / 1000,
+    visualKind: params.plan.editorialCards?.[i]
+      ? 'editorial-card'
+      : params.plan.shortScenes?.[i]?.visualKind,
+    purpose: params.plan.sceneMeanings?.scenes[i]?.purpose,
+    pacingIntent: params.plan.shortScenes?.[i]?.pacingIntent,
+  }));
+  const silenceWindows: AudioSilenceWindow[] = [];
+  for (let i = 1; i < shortScenesForCues.length; i += 1) {
+    if (shortScenesForCues[i].pacingIntent === 'reveal-hold') {
+      const nextStart = shortScenesForCues[i].startSec;
+      silenceWindows.push({ startSec: Math.max(0, nextStart - 0.8), endSec: nextStart, fadeSec: 0.25 });
+    }
+  }
+  const audioCues = buildAudioCueSheet({
+    scenes: shortScenesForCues,
+    silenceWindows: silenceWindows.length > 0 ? silenceWindows : undefined,
+    totalDurationSec: asr.audioDurationSeconds,
+    includeRoomTone:
+      params.plan.audioLayer !== 'none' ||
+      Boolean(params.plan.shortScenes?.length || params.plan.editorialCards?.length),
+  });
+  const sfxDir = path.join(outputDir, 'sfx');
+  const resolvedSfxCues: Array<{ filePath: string; delayMs: number; gainDb: number }> = [];
+  const usedSfxAssets: SfxAsset[] = [];
+  for (const cue of audioCues) {
+    const asset = findSfxAsset(cue.kind);
+    if (!asset) continue;
+    try {
+      const filePath = await ensureSfxAssetFile(asset, sfxDir);
+      resolvedSfxCues.push({ filePath, delayMs: Math.round(cue.timestampSec * 1000), gainDb: cue.gainDb });
+      usedSfxAssets.push(asset);
+    } catch (err) {
+      console.warn(
+        `[video_generation] optional Shorts SFX cue ${cue.assetId} omitted: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+  const sfxInputs = resolvedSfxCues.map((c, idx) => ({
+    inputIndex: sfxStartInputIndex + idx,
+    delayMs: c.delayMs,
+    gainDb: c.gainDb,
+  }));
+
   // Sprint 4 Task 8 (R1) — always an audio chain now: sidechain-ducked bed
   // (when there is one) + loudnorm to -14 LUFS on every render. Two-pass: a
   // fast audio-only measuring run first, then loudnorm applies the measured
@@ -1350,6 +1414,8 @@ export async function generateVideo(params: {
     bedGainDb,
     tailSeconds,
     voiceDurationSeconds: asr.audioDurationSeconds,
+    silenceWindows: silenceWindows.length > 0 ? silenceWindows : undefined,
+    ...(resolvedSfxCues.length > 0 && { sfxCues: resolvedSfxCues }),
   });
   const audioFilterChain = buildAudioFilterGraph({
     voiceInputIndex: 1,
@@ -1358,6 +1424,8 @@ export async function generateVideo(params: {
     measured,
     tailSeconds,
     voiceDurationSeconds: asr.audioDurationSeconds,
+    silenceWindows: silenceWindows.length > 0 ? silenceWindows : undefined,
+    ...(sfxInputs.length > 0 && { sfxInputs }),
   });
 
   const ffmpegArgs = [
@@ -1372,6 +1440,7 @@ export async function generateVideo(params: {
     tts.audioPath,
     ...(hasLocalWatermark ? ['-i', watermarkPath as string] : []),
     ...(audioBedTrack ? ['-stream_loop', '-1', '-i', audioBedTrack.filePath] : []),
+    ...resolvedSfxCues.flatMap((c) => ['-i', c.filePath]),
     // Two graphs, not one: on the production ffmpeg (8.0.1) a single graph holding both chains dropped about 3 s chunks of
     // audio whenever the picture was a real stock file (the AI-stills picture was unaffected). The filters are unchanged.
     '-filter_complex',
@@ -1458,7 +1527,10 @@ export async function generateVideo(params: {
   const visualCostUsd = stockFootageMeta ? Number(stockFootageMeta.costUsd) : Number(aiVisualsMeta?.costUsd ?? '0');
   const costUsd = (Number(tts.costUsd) + Number(asr.costUsd) + visualCostUsd).toFixed(6);
 
-  const bedCredits = audioBedTrack ? creditLinesForBeds([audioBedTrack]) : [];
+  const bedCredits = [
+    ...(audioBedTrack ? creditLinesForBeds([audioBedTrack]) : []),
+    ...creditLinesForSfx(usedSfxAssets),
+  ];
   return {
     output: {
       videoPath,
@@ -1472,6 +1544,7 @@ export async function generateVideo(params: {
       usedQuoteVoice: tts.usedQuoteVoice,
       ...(audioBedTrack && { audioBeds: [audioBedTrack.label] }),
       ...(bedCredits.length > 0 && { bedCredits }),
+      ...(resolvedSfxCues.length > 0 && { sfxCueCount: resolvedSfxCues.length }),
     },
     usage: {
       provider: 'openai',
@@ -1500,6 +1573,7 @@ export async function generateVideo(params: {
           aiVisualsCostUsd: aiVisualsMeta.costUsd,
         }),
         audioLayer: params.plan.audioLayer,
+        ...(resolvedSfxCues.length > 0 && { sfxCueCount: resolvedSfxCues.length }),
         ttsProvider: ttsEntry.provider,
         ttsModel: ttsEntry.model,
         ttsCharacterCount: tts.characterCount,

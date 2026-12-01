@@ -26,29 +26,32 @@ export const SFX_MANIFEST: SfxAsset[] = [
   {
     id: 'sfx-chapter-slate',
     kind: 'chapter-slate',
-    label: 'Subtle Chapter Slate Chime',
+    label: 'Warm Chapter Slate Chime',
     license: LICENSE_PROCEDURAL_CC0,
     durationSec: 0.65,
-    defaultGainDb: -22,
-    lavfiSource: 'sine=frequency=528:duration=0.65,afade=t=in:st=0:d=0.04,afade=t=out:st=0.18:d=0.47,volume=-18dB',
+    defaultGainDb: -14,
+    lavfiSource:
+      "aevalsrc='0.45*sin(2*PI*110*t)*exp(-5*t)+0.35*sin(2*PI*220*t)*exp(-4.5*t)+0.25*sin(2*PI*330*t)*exp(-6*t)+0.15*sin(2*PI*440*t)*exp(-7*t)':s=48000:d=0.65,lowpass=f=1400,afade=t=in:st=0:d=0.015,afade=t=out:st=0.22:d=0.43,loudnorm=I=-16:TP=-1.5:LRA=7",
   },
   {
     id: 'sfx-card-tick',
     kind: 'card-tick',
-    label: 'Editorial Card Soft Tick',
+    label: 'Editorial Card Tactile Tick',
     license: LICENSE_PROCEDURAL_CC0,
     durationSec: 0.14,
-    defaultGainDb: -24,
-    lavfiSource: 'sine=frequency=880:duration=0.14,afade=t=in:st=0:d=0.005,afade=t=out:st=0.02:d=0.12,volume=-20dB',
+    defaultGainDb: -16,
+    lavfiSource:
+      "aevalsrc='0.55*sin(2*PI*660*t)*exp(-35*t)+0.30*sin(2*PI*1320*t)*exp(-45*t)+0.20*sin(2*PI*240*t)*exp(-28*t)':s=48000:d=0.14,lowpass=f=2400,afade=t=in:st=0:d=0.003,afade=t=out:st=0.03:d=0.11,loudnorm=I=-16:TP=-1.5:LRA=7",
   },
   {
     id: 'sfx-reveal-swell',
     kind: 'reveal-swell',
-    label: 'Restrained Reveal Swell',
+    label: 'Harmonic Reveal Swell',
     license: LICENSE_PROCEDURAL_CC0,
     durationSec: 0.9,
-    defaultGainDb: -21,
-    lavfiSource: 'sine=frequency=220:duration=0.9,afade=t=in:st=0:d=0.35,afade=t=out:st=0.55:d=0.35,volume=-18dB',
+    defaultGainDb: -15,
+    lavfiSource:
+      "aevalsrc='0.45*sin(2*PI*110*t)+0.35*sin(2*PI*165*t)+0.25*sin(2*PI*220*t)+0.15*sin(2*PI*330*t)':s=48000:d=0.9,lowpass=f=1100,afade=t=in:st=0:d=0.50,afade=t=out:st=0.55:d=0.35,loudnorm=I=-16:TP=-1.5:LRA=7",
   },
   {
     id: 'amb-room-tone',
@@ -56,8 +59,9 @@ export const SFX_MANIFEST: SfxAsset[] = [
     label: 'Quiet Documentary Room Tone',
     license: LICENSE_PROCEDURAL_CC0,
     durationSec: 2.0,
-    defaultGainDb: -34,
-    lavfiSource: 'anoisesrc=color=pink:amplitude=0.015:duration=2.0,lowpass=f=450',
+    defaultGainDb: -26,
+    lavfiSource:
+      'anoisesrc=color=pink:amplitude=0.25:duration=2.0,highpass=f=60,lowpass=f=450,afade=t=in:st=0:d=0.25,afade=t=out:st=1.75:d=0.25,loudnorm=I=-18:TP=-1.5:LRA=7',
   },
 ];
 

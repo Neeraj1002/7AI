@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { pickTrackByMood, pickTracksByMood } from './client';
 import { AUDIO_BED_MANIFEST } from './manifest';
-import type { AudioBedTrack } from './types';
+import { MOOD_TAGS, type AudioBedTrack } from './types';
 
 // Sprint 2 Task 3 (F2) — the license gate is a manifest-integrity check
 // (does the entry this project curated carry a license field), not a live
@@ -99,5 +99,26 @@ describe('pickTrackByMood', () => {
     const used = bedsUsed({ audioBeds: ['Calm Track B'], plan: { audioLayer: 'calm' } }, manifest);
     expect(used.map((t) => t.label)).toEqual(['Calm Track B']);
     expect(creditLinesForBeds(used)).toEqual(['Music: Calm Track B by Artist B']);
+  });
+
+  it('AUDIO_BED_MANIFEST has >= 2 tracks per mood and rotates away from excludeTrackIds / excludeLabels for every mood', () => {
+    for (const mood of MOOD_TAGS) {
+      const tracks = AUDIO_BED_MANIFEST.filter((t) => t.moodTag === mood);
+      expect(tracks.length, `mood '${mood}' should have at least 2 tracks`).toBeGreaterThanOrEqual(2);
+
+      const first = pickTrackByMood(AUDIO_BED_MANIFEST, mood, { seed: `rotate-${mood}` });
+      const rotatedById = pickTrackByMood(AUDIO_BED_MANIFEST, mood, {
+        seed: `rotate-${mood}`,
+        excludeTrackIds: first.id ? [first.id] : [],
+        excludeLabels: first.id ? undefined : [first.label],
+      });
+      expect(rotatedById.label).not.toBe(first.label);
+
+      const rotatedByLabel = pickTrackByMood(AUDIO_BED_MANIFEST, mood, {
+        seed: `rotate-${mood}`,
+        excludeLabels: [first.label],
+      });
+      expect(rotatedByLabel.label).not.toBe(first.label);
+    }
   });
 });

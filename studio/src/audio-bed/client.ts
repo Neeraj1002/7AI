@@ -12,6 +12,7 @@ function deterministicIndex(seed: string, length: number): number {
 export type PickTrackOptions = {
   seed?: string;
   excludeLabels?: string[];
+  excludeTrackIds?: string[];
 };
 
 // F2 — Licensing / Content-ID risk check, deliberately lightweight per the
@@ -51,8 +52,11 @@ export function pickTrackByMood(
   if (candidates.length === 0) {
     throw new NonTransientStageError(`No audio-bed track found for mood '${moodTag}' in the manifest`);
   }
-  const excluded = options?.excludeLabels?.length ? new Set(options.excludeLabels) : null;
-  const filtered = excluded ? candidates.filter((t) => !excluded.has(t.label)) : candidates;
+  const excludedLabels = options?.excludeLabels?.length ? new Set(options.excludeLabels) : null;
+  const excludedIds = options?.excludeTrackIds?.length ? new Set(options.excludeTrackIds) : null;
+  const filtered = excludedLabels || excludedIds
+    ? candidates.filter((t) => !(excludedLabels?.has(t.label)) && !(t.id && excludedIds?.has(t.id)))
+    : candidates;
   const pool = filtered.length > 0 ? filtered : candidates;
   const index = options?.seed ? deterministicIndex(`${moodTag}:${options.seed}`, pool.length) : 0;
   return validateTrack(pool[index], moodTag);
