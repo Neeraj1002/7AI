@@ -2,7 +2,7 @@
 
 **Date**: 2026-12-01
 **Status**: Complete
-**Branch / worktree / PR**: `SPRINT7_TASK9_BE_FE` / `D:/Study Material/7AI-SPRINT7_TASK9_BE_FE` / pending PR creation
+**Branch / worktree / PR**: `SPRINT7_TASK9_BE_FE` / `D:/Study Material/7AI-SPRINT7_TASK9_BE_FE` / PR #181 (`https://github.com/Neeraj1002/7AI/pull/181`)
 **Task doc**: committed in `973444a` (`SPRINT7_TASK9_BE_FE_DOC: add task doc`); revisions picked up: `r1` (identical to source)
 **Files Created**: 4 (`studio/src/agents/script-generation/patch.ts`, `studio/src/agents/script-generation/patch.test.ts`, `studio/src/api/routers/runs.apply-script-fixes.test.ts`, `app/components/Gate1ApplyFixes.test.ts`, plus this report `docs/execution/sprint7/reports/task9.md`)
 **Files Modified**: 11 (`studio/src/llm/types.ts`, `studio/src/llm/registry.ts`, `studio/src/llm/prompt-index.ts`, `studio/src/prompts/system-prompts.ts`, `studio/src/api/routers/runs.ts`, `studio/src/api/routers/runs.run-screen-data.test.ts`, `app/lib/gate1-review.ts`, `app/lib/gate1-review.test.ts`, `app/components/Gate1ReviewCards.tsx`, `app/components/GateActionBar.tsx`, `app/components/ScriptEditorModal.tsx`, `app/app/(app)/run/[id].tsx`)
