@@ -870,7 +870,7 @@ export default function RunDetailScreen() {
         />
       ) : null}
 
-      {isRunningOrPending && !isRevising ? <InProgressCard runId={run.id} currentStage={run.currentStage} maxCostUsd={data.maxCostUsd} isLong={isLong} /> : null}
+      {isRunningOrPending && !isRevising ? <InProgressCard runId={run.id} currentStage={run.currentStage} maxCostUsd={data.maxCostUsd} isLong={isLong} stillsProgress={data.stillsProgress} /> : null}
 
       {isPublished ? (
         <>

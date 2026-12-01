@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   listReviewLogsForRun: vi.fn(),
   sumUsageCostForRun: vi.fn(),
   listUsageCostByStage: vi.fn(),
+  listPictureUsageByStage: vi.fn(),
   getRemainingWeeklyUsd: vi.fn(),
 }));
 
@@ -25,7 +26,7 @@ vi.mock('../../models/repositories/pipeline-stage.repository', () => ({
   findLatestCompletedAttempt: vi.fn(),
 }));
 vi.mock('../../models/repositories/review-log.repository', () => ({ listReviewLogsForRun: mocks.listReviewLogsForRun }));
-vi.mock('../../models/repositories/usage-event.repository', () => ({ sumUsageCostForRun: mocks.sumUsageCostForRun, listUsageCostByStage: mocks.listUsageCostByStage, insertUsageEvent: vi.fn() }));
+vi.mock('../../models/repositories/usage-event.repository', () => ({ sumUsageCostForRun: mocks.sumUsageCostForRun, listUsageCostByStage: mocks.listUsageCostByStage, listPictureUsageByStage: mocks.listPictureUsageByStage, insertUsageEvent: vi.fn() }));
 vi.mock('../../models/repositories/channel.repository', () => ({ findChannelById: mocks.findChannelById }));
 vi.mock('../../models/repositories/agent-credential.repository', () => ({ findByChannel: mocks.findByChannel }));
 vi.mock('../../models/repositories/channel-profile-version.repository', () => ({
@@ -74,6 +75,7 @@ beforeEach(() => {
   mocks.listReviewLogsForRun.mockResolvedValue([]);
   mocks.sumUsageCostForRun.mockResolvedValue(0);
   mocks.listUsageCostByStage.mockResolvedValue(new Map());
+  mocks.listPictureUsageByStage.mockResolvedValue(new Map());
 });
 
 describe('runs.get: older run is unchanged', () => {
@@ -213,6 +215,25 @@ describe('runs.get: attempt outcomes and cost per attempt and stage (Task 8 R5, 
     expect(detail.stageSummaries).toEqual([]);
     expect(detail.cost).toMatchObject({ spentUsd: 0, attemptsUsd: 0, otherStagesUsd: 0, unattributedUsd: 0 });
     expect(detail.preflightBlock).toBeNull();
+  });
+
+  it('exposes stillsProgress when video_generation is running and attaches picture usage to video_generation', async () => {
+    mocks.findPipelineRunById.mockResolvedValue({ ...run(), status: 'running', currentStage: 'video_generation' });
+    mocks.listStagesForRun.mockResolvedValue([
+      stage('s-gen1', 'video_generation', 1, 'running', { stillsProgress: { done: 42, total: 120 } }),
+    ]);
+    mocks.listUsageCostByStage.mockResolvedValue(new Map<string | null, number>([['s-gen1', 0.85]]));
+    mocks.listPictureUsageByStage.mockResolvedValue(new Map([['s-gen1', { costUsd: 0.63, count: 42 }]]));
+    mocks.sumUsageCostForRun.mockResolvedValue(0.85);
+
+    const detail = await caller().get({ id: RUN_ID });
+    expect(detail.stillsProgress).toEqual({ done: 42, total: 120 });
+    expect(detail.videoAttempts[0].stages[0]).toMatchObject({
+      stageName: 'video_generation',
+      costUsd: 0.85,
+      picturesCostUsd: 0.63,
+      picturesCount: 42,
+    });
   });
 });
 

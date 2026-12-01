@@ -51,10 +51,19 @@ export type ImageTokenRates = {
   textInputPerMTokUsd: number;
   imageInputPerMTokUsd: number;
 };
-export type ImagePricingEntry = { perImageUsd: number; tokenRates?: ImageTokenRates };
+export type ImagePricingEntry = {
+  perImageUsd: number;
+  /** Calibrated planning rate for 1536x1024 landscape `images.generate` calls. */
+  perLandscapeImageUsd?: number;
+  /** Calibrated planning rate for 1536x1024 landscape `images.edit` continuity calls. */
+  perEditImageUsd?: number;
+  tokenRates?: ImageTokenRates;
+};
 
 const GPT_IMAGE_25_PRICING: ImagePricingEntry = {
   perImageUsd: 0.005,
+  perLandscapeImageUsd: 0.013,
+  perEditImageUsd: 0.016,
   tokenRates: { imageOutputPerMTokUsd: 30, textInputPerMTokUsd: 5, imageInputPerMTokUsd: 8 },
 };
 
@@ -71,6 +80,22 @@ export function resolveImagePricing(model: string): ImagePricingEntry {
     throw new Error(`No image pricing entry for model '${model}' — add one to ai-visuals/registry.ts's IMAGE_PRICING.`);
   }
   return entry;
+}
+
+/**
+ * Calibrated per-still planning rate for pre-run cost estimates and spend-limit reservations.
+ * Portrait Shorts use `perImageUsd`; landscape Long-form / thumbnails use `perLandscapeImageUsd`
+ * blended with `perEditImageUsd` when `continuityEditFraction` is non-zero.
+ */
+export function resolvePlanningStillUsd(
+  pricing: ImagePricingEntry,
+  options?: { landscape?: boolean; continuityEditFraction?: number },
+): number {
+  if (!options?.landscape) return pricing.perImageUsd;
+  const genUsd = pricing.perLandscapeImageUsd ?? pricing.perImageUsd;
+  const editUsd = pricing.perEditImageUsd ?? genUsd;
+  const frac = Math.max(0, Math.min(1, options.continuityEditFraction ?? 0));
+  return genUsd * (1 - frac) + editUsd * frac;
 }
 
 // The part of an images response's `usage` this module prices from.

@@ -50,6 +50,30 @@ describe('cost breakdown (runs.get.cost, videoAttempts, stageSummaries)', () => 
     expect(b.attempts[0].cost.failed).toBe(true); // failed review
     expect(b.attempts[1].cost.failed).toBe(false);
   });
+  it('splits video_generation into Pictures (N) and Voice & render when picture usage is present', () => {
+    const withPictures = {
+      cost: { spentUsd: 1.98, estimateUsd: 1.95, limitUsd: 4, retryAllowanceUsd: 3.9, attemptsUsd: 1.98, otherStagesUsd: 0, unattributedUsd: 0 },
+      videoAttempts: [
+        {
+          attempt: 1,
+          outcome: 'completed',
+          costUsd: 1.98,
+          stages: [
+            { stageId: 'g1', stageName: 'video_generation', attemptNumber: 1, status: 'completed', outcome: 'completed', costUsd: 1.95, picturesCostUsd: 1.77, picturesCount: 120, videoAttempt: 1 },
+            { stageId: 'r1', stageName: 'video_review', attemptNumber: 1, status: 'completed', outcome: 'completed', costUsd: 0.03, videoAttempt: 1 },
+          ],
+        },
+      ],
+      stageSummaries: [],
+    };
+    const b = costBreakdownOf(withPictures)!;
+    expect(b.attempts[0].cost.stages).toEqual([
+      { name: 'Pictures (120)', usd: 1.77, failed: false },
+      { name: 'Voice & render', usd: 0.18, failed: false },
+      { name: 'Video review', usd: 0.03, failed: false },
+    ]);
+    expect(attemptsAddUp(b)).toBe(true);
+  });
   it('stages outside the video loop become their own entries; the stages inside an attempt are not repeated there', () => {
     const withScript = {
       ...server,

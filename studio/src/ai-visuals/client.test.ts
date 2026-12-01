@@ -27,6 +27,7 @@ vi.mock('openai', () => {
 
 import OpenAI from 'openai';
 import { generateStillsViaProvider, rateLimitWaitMs } from './client';
+import { RunCancelledError } from '../run-pipeline/cancellation-registry';
 
 describe('generateStillsViaProvider (Sprint 2 Task 2, E1)', () => {
   beforeEach(() => {
@@ -119,13 +120,98 @@ describe('generateStillsViaProvider (Sprint 2 Task 2, E1)', () => {
         'Rate limit reached. Please try again in 3s.',
       ), { status: 429 });
       imagesGenerateMock.mockRejectedValueOnce(rateLimit);
-      const result = await generateStillsViaProvider({ scenePrompts: ['a'], model: 'gpt-image-1.5' });
-      expect(waits).toEqual([4_000]);
+      const result = await generateStillsViaProvider({ scenePrompts: ['a'], model: 'gpt-image-1.5', jitterMs: () => 0 });
+      expect(waits).toEqual([10_000]);
       expect(imagesGenerateMock).toHaveBeenCalledTimes(2);
       expect(result.imagePaths).toHaveLength(1);
     } finally {
       timeout.mockRestore();
     }
+  });
+
+  it('uses exponential backoff up to 10 attempts, caps at 60s, adds jitter, and honors retry-after header', async () => {
+    const waits: number[] = [];
+    const timeout = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => {
+      waits.push(ms ?? 0);
+      fn();
+      return 0 as unknown as NodeJS.Timeout;
+    }) as unknown as typeof setTimeout);
+    try {
+      const make429 = (msg: string, retryAfter?: string) =>
+        Object.assign(new (OpenAI as unknown as { APIError: new (m: string) => Error }).APIError(msg), {
+          status: 429,
+          ...(retryAfter ? { headers: { 'retry-after': retryAfter } } : {}),
+        });
+      // 9 consecutive 429s followed by success on attempt 10
+      for (let i = 0; i < 8; i += 1) {
+        imagesGenerateMock.mockRejectedValueOnce(make429('Rate limit reached'));
+      }
+      // Attempt 9 has a retry-after header larger than 60s
+      imagesGenerateMock.mockRejectedValueOnce(make429('Rate limit reached', '75'));
+      const result = await generateStillsViaProvider({
+        scenePrompts: ['a'],
+        model: 'gpt-image-1.5',
+        jitterMs: () => 500,
+      });
+      expect(imagesGenerateMock).toHaveBeenCalledTimes(10);
+      expect(result.imagePaths).toHaveLength(1);
+      // Attempts 1..8: 10s, 20s, 40s, 60s, 60s, 60s, 60s, 60s (+ 500ms jitter); Attempt 9: 75s (+ 500ms jitter)
+      expect(waits).toEqual([
+        10_500, 20_500, 40_500, 60_500, 60_500, 60_500, 60_500, 60_500, 75_500,
+      ]);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('activates adaptive batch pacing after any 429 in a multi-still batch', async () => {
+    const waits: number[] = [];
+    const timeout = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => {
+      waits.push(ms ?? 0);
+      fn();
+      return 0 as unknown as NodeJS.Timeout;
+    }) as unknown as typeof setTimeout);
+    try {
+      const rateLimit = Object.assign(new (OpenAI as unknown as { APIError: new (m: string) => Error }).APIError('Rate limit'), {
+        status: 429,
+      });
+      // Still 0 succeeds with no pacing delay; Still 1 hits 429 once then succeeds; Still 2 waits 2_000ms pacing cooldown.
+      imagesGenerateMock
+        .mockResolvedValueOnce({ data: [{ b64_json: Buffer.from('0').toString('base64') }] })
+        .mockRejectedValueOnce(rateLimit)
+        .mockResolvedValueOnce({ data: [{ b64_json: Buffer.from('1').toString('base64') }] })
+        .mockResolvedValueOnce({ data: [{ b64_json: Buffer.from('2').toString('base64') }] });
+
+      const result = await generateStillsViaProvider({
+        scenePrompts: ['s0', 's1', 's2'],
+        model: 'gpt-image-1.5',
+        adaptiveMinIntervalMs: 2_000,
+        jitterMs: () => 0,
+        now: () => 1_000,
+      });
+      expect(result.imagePaths).toHaveLength(3);
+      // 10_000ms backoff on s1, then 2_000ms adaptive pacing cooldown before s2
+      expect(waits).toEqual([10_000, 2_000]);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('aborts a 429 backoff wait immediately when AbortSignal fires', async () => {
+    const controller = new AbortController();
+    const rateLimit = Object.assign(new (OpenAI as unknown as { APIError: new (m: string) => Error }).APIError('Rate limit'), {
+      status: 429,
+    });
+    imagesGenerateMock.mockRejectedValueOnce(rateLimit);
+    setTimeout(() => controller.abort(), 10);
+    await expect(
+      generateStillsViaProvider({
+        scenePrompts: ['a'],
+        model: 'gpt-image-1.5',
+        signal: controller.signal,
+      }),
+    ).rejects.toBeInstanceOf(RunCancelledError);
+    expect(imagesGenerateMock).toHaveBeenCalledTimes(1);
   });
 
   it('skips a moderation-blocked prompt and keeps the rest, unbilled', async () => {

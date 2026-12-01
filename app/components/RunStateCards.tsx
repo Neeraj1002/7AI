@@ -100,21 +100,29 @@ export function InProgressCard({
   currentStage,
   maxCostUsd,
   isLong,
+  stillsProgress,
 }: {
   runId: string;
   currentStage: string | null | undefined;
   maxCostUsd?: number;
   isLong?: boolean;
+  stillsProgress?: { done: number; total: number } | null;
 }) {
   const trpc = useTRPC();
   const { data } = useQuery(trpc.runs.progress.queryOptions({ runId }, { refetchInterval: 5_000 }));
   const stage = data?.stage ?? currentStage;
   const attempt = data?.attemptNo;
-  const imageStage = Boolean(isLong) && stage === 'video_generation';
-  const fraction = imageStage ? imageStageFraction(data) : null;
+  const progress =
+    typeof data?.done === 'number' && typeof data?.total === 'number'
+      ? data
+      : stillsProgress ?? undefined;
+  const imageStage =
+    stage === 'video_generation' &&
+    (Boolean(isLong) || (typeof progress?.done === 'number' && typeof progress?.total === 'number' && progress.total > 0));
+  const fraction = imageStage ? imageStageFraction(progress) : null;
   return (
     <View style={[styles.card, styles.dark]}>
-      <Text style={[styles.title, styles.onDark]}>{imageStage ? imageStageLine(data) : stagePhrase(stage)}</Text>
+      <Text style={[styles.title, styles.onDark]}>{imageStage ? imageStageLine(progress) : stagePhrase(stage)}</Text>
       {fraction !== null ? (
         <View style={styles.track}>
           <View style={[styles.fill, { width: `${Math.round(fraction * 100)}%` }]} />

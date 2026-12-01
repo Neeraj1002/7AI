@@ -1,6 +1,6 @@
 import { resolvePurpose, resolvePricing } from '../llm';
 import { resolveMediaPurpose, resolveTtsPricing, resolveTranscriptionPricing } from '../media';
-import { resolveAiVisualsPurpose, resolveImagePricing } from '../ai-visuals/registry';
+import { resolveAiVisualsPurpose, resolveImagePricing, resolvePlanningStillUsd } from '../ai-visuals/registry';
 import type { VideoKind } from '../formats/manifest';
 import { LONG_WORDS_PER_MINUTE } from '../agents/script-generation/long-form';
 import { longStillCount } from '../agents/video-generation/plan-long';
@@ -20,6 +20,8 @@ const CHARS_PER_WORD = 6; // average English word plus its space
 const TOKENS_PER_WORD = 1.4;
 const SHORT_SECONDS_PER_STILL = 2.5;
 const ATTEMPTS_WORST_CASE = 3;
+// Estimated share of Long-form stills that use `images.edit` continuity references.
+const DEFAULT_LONG_CONTINUITY_EDIT_FRACTION = 0.25;
 // Sprint 5 Task 8 (D1): automatic retries may spend up to this many times the estimate in total; past it the
 // run pauses and asks. Also what a new run's default spend limit is built from.
 export const RETRY_ALLOWANCE_FACTOR = 2;
@@ -58,6 +60,7 @@ export function estimateRunCost(params: {
   editorialCardCount?: number;
   visualSource?: VisualSource;
   hybridStillFraction?: number;
+  continuityEditFraction?: number;
 }): CostEstimate {
   const long = params.videoKind === 'long';
   const words = Math.round((params.targetSeconds / 60) * (long ? LONG_WORDS_PER_MINUTE : SHORT_WORDS_PER_MINUTE));
@@ -75,7 +78,12 @@ export function estimateRunCost(params: {
   const stillCount = Math.round(nonCardStills * stillFraction);
 
   const imageModel = resolveAiVisualsPurpose('still-generation').model;
-  const stillsUsd = stillCount * resolveImagePricing(imageModel).perImageUsd;
+  const imagePricing = resolveImagePricing(imageModel);
+  const stillUnitUsd = resolvePlanningStillUsd(imagePricing, {
+    landscape: long,
+    continuityEditFraction: long ? (params.continuityEditFraction ?? DEFAULT_LONG_CONTINUITY_EDIT_FRACTION) : 0,
+  });
+  const stillsUsd = stillCount * stillUnitUsd;
   const narrationUsd = words * CHARS_PER_WORD * resolveTtsPricing(resolveMediaPurpose('tts').model).perCharacterUsd;
   const transcriptionUsd =
     params.targetSeconds * resolveTranscriptionPricing(resolveMediaPurpose('transcription').model).perSecondUsd;
@@ -102,7 +110,7 @@ export function estimateRunCost(params: {
       // pair of survivors is compared in both orders.
       RENDER_MAX * (llmUsd('packaging-defect-check', 1_800, 400) + llmUsd('packaging-payoff', scriptTokens + 1_800, 700) + llmUsd('packaging-critic', 1_800, 300)) +
       RENDER_MAX * 2 * llmUsd('packaging-compare', 1_800, 150) +
-      RENDER_MAX * resolveImagePricing(imageModel).perImageUsd
+      RENDER_MAX * resolvePlanningStillUsd(imagePricing, { landscape: true })
     // R7: a Short's opening is the curiosity brief and one cold-reader read of its hook line; its picture replaces the first still.
     : llmUsd('packaging-brief', scriptTokens + 1_200, 700) + llmUsd('packaging-cold-reader', 300, 150);
 
