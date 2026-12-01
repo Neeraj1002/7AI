@@ -63,7 +63,21 @@ describe('Sprint 7 Task 2: multi-voice pairing, cue-sheet SFX & audio QA', () =>
     expect(cues.some((c) => c.timestampSec === 4)).toBe(false);
     expect(cues.some((c) => c.timestampSec === 20)).toBe(false);
     expect(cues.some((c) => c.timestampSec === 15 && c.kind === 'chapter-slate')).toBe(true);
+    expect(cues.some((c) => c.timestampSec === 0 && c.kind === 'room-tone')).toBe(true);
     expect(creditLinesForSfx(SFX_MANIFEST)).toEqual([]);
+
+    const noRoomTone = buildAudioCueSheet({
+      totalDurationSec: 40,
+      includeRoomTone: false,
+      silenceWindows: [{ startSec: 0, endSec: 2 }],
+    });
+    expect(noRoomTone.some((c) => c.kind === 'room-tone')).toBe(false);
+
+    const suppressedRoomTone = buildAudioCueSheet({
+      totalDurationSec: 15,
+      silenceWindows: [{ startSec: 0, endSec: 2 }],
+    });
+    expect(suppressedRoomTone.some((c) => c.timestampSec === 0 && c.kind === 'room-tone')).toBe(false);
   });
 
   it('generates procedural SFX and mixes voice + SFX stem in FFmpeg within true-peak limits', async () => {

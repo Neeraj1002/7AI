@@ -32,6 +32,7 @@ export function buildAudioCueSheet(params: {
   totalDurationSec: number;
   minCooldownSec?: number;
   maxCuesPerMinute?: number;
+  includeRoomTone?: boolean;
 }): AudioCueEvent[] {
   const minCooldown = params.minCooldownSec ?? DEFAULT_MIN_COOLDOWN_SEC;
   const maxCues = Math.max(
@@ -95,6 +96,24 @@ export function buildAudioCueSheet(params: {
       reason: c.reason,
     });
     lastAcceptedSec = c.timestampSec;
+  }
+
+  if (params.includeRoomTone !== false && params.totalDurationSec >= 3) {
+    const roomTone = findSfxAsset('room-tone');
+    if (roomTone) {
+      const intervalSec = 24;
+      for (let t = 0; t < params.totalDurationSec - 2.2; t += intervalSec) {
+        if (isInsideSilenceWindow(t, params.silenceWindows)) continue;
+        accepted.push({
+          assetId: roomTone.id,
+          kind: 'room-tone',
+          timestampSec: Number(t.toFixed(3)),
+          gainDb: roomTone.defaultGainDb,
+          reason: t === 0 ? 'opening room tone ambience' : 'periodic room tone ambience',
+        });
+      }
+      accepted.sort((a, b) => a.timestampSec - b.timestampSec);
+    }
   }
 
   return accepted;

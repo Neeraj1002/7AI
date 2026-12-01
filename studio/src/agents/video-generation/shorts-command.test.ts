@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 
 vi.hoisted(() => {
   process.env.MEDIA_STUB = '1';
@@ -9,6 +11,10 @@ vi.hoisted(() => {
 
 import { generateVideo } from './index';
 import { DATA_DIR } from '../../config/paths';
+import { env } from '../../config/env';
+import { parseEbur128Summary } from '../video-intelligence/quality-metrics';
+
+const execFileAsync = promisify(execFile);
 
 // The inline snapshot covers the shared Shorts mux for both AI stills and
 // stock footage. Paths and measured loudness values are normalised so it
@@ -100,6 +106,76 @@ describe('Shorts render command', () => {
     `);
     expect(result.output.aspectRatio).toBe('9:16');
     
+    await fs.rm(path.join(DATA_DIR, 'videos', runId), { recursive: true, force: true });
+  }, 120_000);
+
+  it('mixes SFX cues and room-tone into Shorts audio at -14 LUFS / <= -1.0 dBTP with separate filtergraphs', async () => {
+    const runId = `shorts-sfx-${Date.now()}`;
+    const result = await generateVideo({
+      pipelineRunId: runId,
+      attemptNumber: 1,
+      scriptText:
+        'In 1911 the expedition left port at dawn. Every chronometer on board was synchronized to the second. By midnight the signal vanished from the log.',
+      brandAssets: { captionsEnabled: true } as never,
+      plan: {
+        visualSource: 'ai-stills',
+        stockFootageQuery: 'ship',
+        stillScenePrompts: ['a ship leaving port at dawn', 'brass chronometer dial', 'dark ocean at midnight'],
+        shortScenes: [
+          { words: 'In 1911 the expedition left port at dawn.', prompt: 'a ship leaving port at dawn' },
+          {
+            words: 'Every chronometer on board was synchronized to the second.',
+            prompt: 'brass chronometer dial',
+            visualKind: 'editorial-card',
+          },
+          {
+            words: 'By midnight the signal vanished from the log.',
+            prompt: 'dark ocean at midnight',
+            pacingIntent: 'reveal-hold',
+          },
+        ],
+        editorialCards: [
+          null,
+          { kind: 'quote-highlight', quote: 'Every chronometer was synchronized to the second.', attribution: 'Log 1911', highlightSpan: 'to the second' },
+          null,
+        ],
+        captionStyle: 'phrase-grouped',
+        audioLayer: 'calm',
+        pacingNotes: 'sfx-test',
+        rationale: 'sfx-test',
+      },
+    });
+
+    const notes = JSON.parse(await fs.readFile(result.artifacts.ffmpegArgsJsonPath, 'utf-8')) as {
+      args: string[];
+      filterGraphs: { video: string; audio: string };
+    };
+    expect(notes.args.filter((a) => a === '-filter_complex')).toHaveLength(2);
+    expect(notes.filterGraphs.video).toContain('[outv]');
+    expect(notes.filterGraphs.video).not.toContain('[outa]');
+    expect(notes.filterGraphs.audio).toContain('[outa]');
+    expect(notes.filterGraphs.audio).toContain('amix=inputs=');
+    expect(result.output.sfxCueCount).toBeGreaterThanOrEqual(2);
+    expect(result.usage.metadata.sfxCueCount).toBe(result.output.sfxCueCount);
+
+    const { stderr } = await execFileAsync(env.FFMPEG_PATH, [
+      '-hide_banner',
+      '-nostats',
+      '-i',
+      result.output.videoPath,
+      '-af',
+      'ebur128=peak=true',
+      '-f',
+      'null',
+      '-',
+    ]);
+    const loudness = parseEbur128Summary(stderr);
+    expect(loudness.integratedLufs).not.toBeNull();
+    expect(loudness.integratedLufs!).toBeGreaterThanOrEqual(-15.5);
+    expect(loudness.integratedLufs!).toBeLessThanOrEqual(-12.5);
+    expect(loudness.truePeakDb).not.toBeNull();
+    expect(loudness.truePeakDb!).toBeLessThanOrEqual(-1.0);
+
     await fs.rm(path.join(DATA_DIR, 'videos', runId), { recursive: true, force: true });
   }, 120_000);
 });
