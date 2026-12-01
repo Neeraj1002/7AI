@@ -1,5 +1,15 @@
-import { describe, it, expect } from 'vitest';
-import { estimateStillCount, normalizeShotList, ProductionPlanSchema } from './plan';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const llmMock = vi.hoisted(() => ({
+  callLLM: vi.fn(),
+}));
+
+vi.mock('../../llm', async (orig) => ({
+  ...(await orig<typeof import('../../llm')>()),
+  callLLM: llmMock.callLLM,
+}));
+
+import { estimateStillCount, normalizeShotList, planVideoProduction, ProductionPlanSchema } from './plan';
 
 const words = (n: number): string => Array.from({ length: n }, (_, i) => `w${i}`).join(' ');
 
@@ -48,5 +58,99 @@ describe('normalizeShotList (R5)', () => {
       rationale: 'r',
     };
     expect(ProductionPlanSchema.safeParse(normalizeShotList(plan)).success).toBe(true);
+  });
+});
+
+describe('shortScenes & optional array defensive normalization', () => {
+  const basePlan = {
+    visualSource: 'ai-stills',
+    stockFootageQuery: 'ocean waves',
+    stillScenePrompts: ['First scene still', 'Second scene still'],
+    captionStyle: 'phrase-grouped',
+    audioLayer: 'calm',
+    pacingNotes: 'Steady pacing',
+    rationale: 'Fits narration',
+  };
+
+  beforeEach(() => {
+    llmMock.callLLM.mockReset();
+  });
+
+  it('normalizes numeric words in shortScenes and passes planVideoProduction without throwing', async () => {
+    llmMock.callLLM.mockResolvedValueOnce({
+      text: JSON.stringify({
+        ...basePlan,
+        shortScenes: [
+          { words: 12, pacingIntent: 'hook-fast', minReadableSeconds: 1.8 },
+          { words: 9, visualKind: 'stock-clip', stockQuery: 'stormy sea horizon' },
+        ],
+      }),
+      model: 'test-model',
+      provider: 'test',
+    });
+
+    const { plan } = await planVideoProduction({
+      topic: 'Ocean currents',
+      scriptText: 'Deep beneath the ocean surface, powerful currents move heat around the planet.',
+    });
+
+    expect(plan.shortScenes).toEqual([
+      { words: 'First scene still', pacingIntent: 'hook-fast', minReadableSeconds: 1.8 },
+      { words: 'stormy sea horizon', visualKind: 'stock-clip', stockQuery: 'stormy sea horizon' },
+    ]);
+  });
+
+  it('falls back through spokenWords, anchor, cue, stockQuery, prompt, stillScenePrompts, stockFootageQueries, stockFootageQuery', () => {
+    const out = normalizeShotList({
+      ...basePlan,
+      stockFootageQueries: ['beat one', 'beat two', 'beat three'],
+      shortScenes: [
+        { words: 5, spokenWords: 'from spoken words' },
+        { words: '', anchor: 'from anchor' },
+        { cue: 'from cue' },
+        { words: 0, stockQuery: 'from stock query' },
+        { words: null, prompt: 'from prompt' },
+        { words: 10 },
+      ],
+    }) as { shortScenes?: Array<{ words: string }> };
+
+    expect(out.shortScenes?.map((s) => s.words)).toEqual([
+      'from spoken words',
+      'from anchor',
+      'from cue',
+      'from stock query',
+      'from prompt',
+      'ocean waves',
+    ]);
+  });
+
+  it('drops shortScenes when an entry cannot yield a non-empty words string or when not a non-empty array', () => {
+    const droppedNonObject = normalizeShotList({
+      ...basePlan,
+      stockFootageQuery: '',
+      stillScenePrompts: [],
+      shortScenes: ['bad-entry'],
+    }) as Record<string, unknown>;
+    expect('shortScenes' in droppedNonObject).toBe(false);
+
+    const droppedEmpty = normalizeShotList({
+      ...basePlan,
+      shortScenes: [],
+    }) as Record<string, unknown>;
+    expect('shortScenes' in droppedEmpty).toBe(false);
+  });
+
+  it('normalizes or drops malformed editorialCards, continuityGroups, and focalBoxes', () => {
+    const out = normalizeShotList({
+      ...basePlan,
+      editorialCards: [{ invalid: true }, null],
+      continuityGroups: [123, '  hero-ship  ', ''],
+      focalBoxes: [{ x0: 2, y0: 0, x1: 1, y1: 1 }, { x0: 0.1, y0: 0.2, x1: 0.8, y1: 0.9 }],
+    }) as Record<string, unknown>;
+
+    expect('editorialCards' in out).toBe(false);
+    expect(out.continuityGroups).toEqual([null, 'hero-ship', null]);
+    expect(out.focalBoxes).toEqual([null, { x0: 0.1, y0: 0.2, x1: 0.8, y1: 0.9 }]);
+    expect(ProductionPlanSchema.safeParse(out).success).toBe(true);
   });
 });
