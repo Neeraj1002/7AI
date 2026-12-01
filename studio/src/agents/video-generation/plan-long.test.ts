@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mocks = vi.hoisted(() => ({ callLLM: vi.fn() }));
 vi.mock('../../llm', async (orig) => ({ ...(await orig<object>()), callLLM: mocks.callLLM }));
-import { planLongVideoProduction, type LongPlanningCheckpoint, longPlanningInputHash, reusableLongPlanningCheckpoint } from './plan-long';
+import { batchReplySchema, planLongVideoProduction, type LongPlanningCheckpoint, longPlanningInputHash, reusableLongPlanningCheckpoint } from './plan-long';
 import { ProductionPlanSchema } from './plan';
 import { LLMCutOffError } from '../../llm';
 import { getStageErrorContext, NonTransientStageError, TransientStageError } from '../../run-pipeline/retry-with-backoff';
@@ -56,7 +56,7 @@ describe('bounded long-form planning', () => {
     for (const [req] of mocks.callLLM.mock.calls) {
       expect(anchors(req).length).toBeLessThanOrEqual(12);
       expect(req).not.toHaveProperty('maxTokens');
-      expect(req.outputSchema).toBeDefined();
+      expect(req.outputSchema).toBeUndefined();
       expect(req.messages[0].content).toContain('Chapters in order: 1. Opening; 2. The quarry; 3. The Daily Commute');
       if (req.messages[0].content.includes('This is chapter 3')) expect(req.messages[0].content).toContain(chapters[2].text);
     }
@@ -176,11 +176,12 @@ describe('planner paid-call guard', () => {
 
 beforeEach(() => { mocks.callLLM.mockReset().mockImplementation(goodReply); });
 
-it('strict native schema requires exactly the supplied IDs, independent of JSON property order', async () => {
+it('strict batch schema requires exactly the supplied IDs, independent of JSON property order', async () => {
   mocks.callLLM.mockImplementation(req => {
+    expect(req.outputSchema).toBeUndefined();
     const reply=JSON.parse(goodReply(req).text);
     reply.scenes=Object.fromEntries(Object.entries(reply.scenes).reverse());
-    const checked=req.outputSchema.safeParse({...reply,scenes:{...reply.scenes,scene_999:{prompt:'extra'}}});
+    const checked=batchReplySchema(Object.keys(reply.scenes)).safeParse({...reply,scenes:{...reply.scenes,scene_999:{prompt:'extra',purpose:'illustration'}}});
     expect(checked.success).toBe(false);
     return llm(JSON.stringify(reply));
   });
@@ -262,4 +263,79 @@ it('accepts a complete, normally stopped reply at the cap instead of treating to
   mocks.callLLM.mockImplementation(req=>({...goodReply(req),usage:{inputTokens:500,outputTokens:8192}}));
   const {plan,calls}=await planLongVideoProduction(params);
   expect(plan.longScenes).toHaveLength(120);expect(calls).toHaveLength(10);
+});
+
+it('plans a 12-scene batch with editorialCard variants, focalBox, and continuityGroup without passing outputSchema and catches invalid card fields on correction retry', async () => {
+  const singleChapter = [{ title: 'Chapter One', text: Array.from({ length: 220 }, (_, i) => `word${i}`).join(' ') }];
+  const chapterInput = { chapters: singleChapter, topic: 'Complex cards', targetSeconds: 60 };
+  let firstCall = true;
+  mocks.callLLM.mockImplementation((req) => {
+    expect(req.outputSchema).toBeUndefined();
+    const slots = JSON.parse(req.messages[0].content.match(/Required scene slots: (\[[^\n]*\])/)![1]) as Array<{ id: string; anchor: string }>;
+    expect(slots).toHaveLength(12);
+    if (firstCall) {
+      firstCall = false;
+      const bad = Object.fromEntries(slots.map((s, idx) => [
+        s.id,
+        idx === 0
+          ? { prompt: `Scene ${idx}`, purpose: 'explanation', editorialCard: { kind: 'stat-chart', items: [] } }
+          : { prompt: `Scene ${idx}`, purpose: 'illustration' },
+      ]));
+      return llm(JSON.stringify({ scenes: bad, audioLayer: 'calm' }));
+    }
+    const cards: Record<number, Record<string, unknown>> = {
+      0: {
+        kind: 'stat-chart',
+        title: 'Output comparison',
+        items: [
+          { label: 'Before', value: 12, displayValue: '12 units' },
+          { label: 'After', value: 38, displayValue: '38 units', highlight: true },
+        ],
+      },
+      1: {
+        kind: 'split-compare',
+        title: 'Two methods',
+        left: { badge: 'Early', heading: 'Manual', body: 'Slow step-by-step check.' },
+        right: { badge: 'Later', heading: 'Automated', body: 'Verified in seconds.', tone: 'accent' },
+      },
+      2: {
+        kind: 'map-route',
+        title: 'Transit path',
+        waypoints: [
+          { label: 'Origin', lat: 41.9, lon: 12.5 },
+          { label: 'Arrival', lat: 48.8, lon: 2.3, highlight: true },
+        ],
+        connectRoute: true,
+      },
+      3: {
+        kind: 'timeline',
+        title: 'Key dates',
+        items: [
+          { marker: 'Day 1', label: 'Initial discovery' },
+          { marker: 'Day 4', label: 'Public report', highlight: true },
+        ],
+      },
+    };
+    const scenes = Object.fromEntries(slots.map((s, idx) => [
+      s.id,
+      {
+        prompt: `Wide composition for ${s.anchor}`,
+        purpose: cards[idx] ? 'explanation' : 'illustration',
+        ...(cards[idx] ? { editorialCard: cards[idx] } : {}),
+        ...(idx === 4 ? { focalBox: { x0: 0.1, y0: 0.2, x1: 0.6, y1: 0.8 }, continuityGroup: 'lead-subject' } : {}),
+      },
+    ]));
+    return llm(JSON.stringify({ scenes, audioLayer: 'calm' }));
+  });
+
+  const { plan, calls } = await planLongVideoProduction(chapterInput);
+  expect(calls).toHaveLength(2);
+  expect(mocks.callLLM.mock.calls[1][0].messages[2].content).toContain('Your previous reply was unusable');
+  expect(plan.longScenes).toHaveLength(12);
+  expect(plan.editorialCards?.[0]?.kind).toBe('stat-chart');
+  expect(plan.editorialCards?.[1]?.kind).toBe('split-compare');
+  expect(plan.editorialCards?.[2]?.kind).toBe('map-route');
+  expect(plan.editorialCards?.[3]?.kind).toBe('timeline');
+  expect(plan.focalBoxes?.[4]).toEqual({ x0: 0.1, y0: 0.2, x1: 0.6, y1: 0.8 });
+  expect(plan.continuityGroups?.[4]).toBe('lead-subject');
 });
