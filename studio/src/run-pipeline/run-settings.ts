@@ -45,7 +45,7 @@ export type SettingsChangeEntry = {
   changes: SettingChange[];
 };
 
-const VISUAL_LABELS: Record<string, string> = { 'stock-footage': 'Stock footage', 'ai-stills': 'AI images' };
+const VISUAL_LABELS: Record<string, string> = { hybrid: 'AI + Motion', 'stock-footage': 'Stock footage', 'ai-stills': 'AI images' };
 const PRIVACY_LABELS: Record<PrivacyStatus, string> = { private: 'Private', unlisted: 'Unlisted', public: 'Public' };
 const usd = (n: number | undefined) => (n === undefined ? 'No limit' : `$${n.toFixed(2)}`);
 const voiceLabel = (key: string) => TTS_VOICES[key]?.label ?? key;

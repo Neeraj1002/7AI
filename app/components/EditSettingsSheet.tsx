@@ -106,7 +106,7 @@ function Body({ onClose, runId, status, currentStage, current, spentUsd, channel
   const labelOf = (list: { value: string; label: string }[], v: string | null, fallback: string) => (v ? (list.find((o) => o.value === v)?.label ?? v) : fallback);
   const label = {
     voice: (v: string | null) => labelOf(voices, v, `Channel default (${channelDefaultVoice})`),
-    audioLayer: (v: string | null) => labelOf(moodTags, v, 'Auto'),
+    audioLayer: (v: string | null) => labelOf(moodTags, v, 'By script mood'),
     visualSource: (v: string | null) => labelOf(visualSources, v, 'Channel default'),
   };
 

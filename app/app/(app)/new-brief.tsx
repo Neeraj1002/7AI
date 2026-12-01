@@ -17,8 +17,16 @@ import { VoiceSheet } from '../../components/VoiceSheet';
 import { FormatSheet } from '../../components/FormatSheet';
 import { SegmentedControl } from '../../components/SegmentedControl';
 import { flags } from '../../lib/feature-flags';
-import { LENGTHS, useOptionLists } from '../../lib/pipeline-options';
-import { MAX_SOURCES, evaluateBriefReadiness, extractLinksFromBriefText, formatKeyField, validateSources } from '../../lib/brief-extras';
+import { HYBRID_VISUAL_HELPER, LENGTHS, useOptionLists } from '../../lib/pipeline-options';
+import {
+  buildCreateRunPayload,
+  BY_SCRIPT_MOOD_LABEL,
+  musicSheetOptions,
+  resolveInitialBriefOptions,
+  resolveVisualForKind,
+  visualOptionsForKind,
+} from '../../lib/new-brief-options';
+import { MAX_SOURCES, evaluateBriefReadiness, extractLinksFromBriefText, validateSources } from '../../lib/brief-extras';
 import { canEditChannelProfile, formatLengthLabel, formatLengthNote } from '../../lib/formats';
 import { useAuth } from '../../lib/auth';
 import { DropdownField } from '../../components/DropdownField';
@@ -29,7 +37,6 @@ import {
   LENGTH_HELPER,
   LENGTH_PRESETS,
   TYPE_OPTIONS,
-  longRunFields,
   maxSpendError as validateMaxSpend,
   maxSpendText,
   minutesError,
@@ -75,13 +82,15 @@ export default function NewBriefScreen() {
   const [error, setError] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [focused, setFocused] = useState(false);
-  const [length, setLength] = useState<(typeof LENGTHS)[number] | 'auto'>(() => {
+  const [lengthOverride, setLengthOverride] = useState<(typeof LENGTHS)[number] | null>(() => {
     const n = Number(params.targetDurationSec);
-    return LENGTHS.includes(n as (typeof LENGTHS)[number]) ? (n as (typeof LENGTHS)[number]) : 'auto';
+    return (LENGTHS as readonly number[]).includes(n) ? (n as (typeof LENGTHS)[number]) : null;
   });
-  const [visual, setVisual] = useState<string | 'auto'>(params.visualSource ?? 'auto');
-  const [voice, setVoice] = useState<string | null>(params.voice ?? null);
-  const [music, setMusic] = useState<string | null>(params.audioLayer ?? null);
+  const [visualOverride, setVisualOverride] = useState<string | null>(params.visualSource ?? null);
+  const [voiceOverride, setVoiceOverride] = useState<string | null>(params.voice ?? null);
+  const [musicOverride, setMusicOverride] = useState<string | null | undefined>(
+    params.audioLayer !== undefined ? params.audioLayer : undefined,
+  );
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [musicOpen, setMusicOpen] = useState(false);
   // Sprint 4 FE E3 (sources) and E4 (format). Freeform = no format; `formatKey` is only ever sent when one is picked.
@@ -134,6 +143,11 @@ export default function NewBriefScreen() {
   }, []);
 
   const selected = channelById(selectedChannelId);
+  const defaults = resolveInitialBriefOptions({ channel: selected, isLong });
+  const visual = resolveVisualForKind(visualOverride ?? defaults.visual, isLong);
+  const length = lengthOverride ?? defaults.length;
+  const voice = voiceOverride ?? defaults.voice;
+  const music = musicOverride !== undefined ? musicOverride : defaults.music;
   // The link to Content profile is hidden for users who cannot edit this channel's profile.
   const { role, userId } = useAuth();
   const canEditProfile = canEditChannelProfile({ role, userId }, selected);
@@ -153,13 +167,15 @@ export default function NewBriefScreen() {
   const formatLocksLength = isLong && format !== undefined;
   const lengthSec = formatLocksLength ? format.targetSeconds : minutes !== null ? minutes * 60 : null;
   const lengthErr = isLong && !formatLocksLength ? minutesError(minutesText) : null;
-  // At most one estimate request every 500 ms while Type, Length, format or channel change.
-  const estimateKey = isLong && selectedChannelId && lengthSec !== null ? `${selectedChannelId}|${lengthSec}` : null;
+  const longVisual = visual === 'ai-stills' ? ('ai-stills' as const) : ('hybrid' as const);
+  // At most one estimate request every 500 ms while Type, Length, Visuals, format or channel change.
+  const estimateKey =
+    isLong && selectedChannelId && lengthSec !== null ? `${selectedChannelId}|${lengthSec}|${longVisual}` : null;
   const settledKey = useDebouncedValue(estimateKey, 500);
   const estimateQuery = useQuery({
     ...trpc.runs.estimateCost.queryOptions(
       estimateKey && settledKey === estimateKey && selectedChannelId && lengthSec !== null
-        ? { channelId: selectedChannelId, videoKind: 'long', targetDurationSec: lengthSec }
+        ? { channelId: selectedChannelId, videoKind: 'long', targetDurationSec: lengthSec, visualSource: longVisual }
         : skipToken,
     ),
     retry: false,
@@ -180,10 +196,8 @@ export default function NewBriefScreen() {
   const needsYoutube = selected !== undefined && !selected.hasYoutubeCredential;
   // R13: the credential exists but Google rejected it; the run would fail at upload, so say so up front (not blocked).
   const needsReconnect = selected !== undefined && selected.hasYoutubeCredential && youtubeNeedsReconnect(selected);
-  const channelVoice = selected?.defaultVoice;
-  const channelVoiceLabel = VOICES.find((v) => v.value === channelVoice)?.label ?? 'Alloy';
-  const voiceLabel = voice ? VOICES.find((v) => v.value === voice)!.label : `Channel default (${channelVoiceLabel})`;
-  const musicLabel = music ? MUSIC_MOODS.find((m) => m.value === music)!.label : 'Auto (let the pipeline pick)';
+  const voiceLabel = VOICES.find((v) => v.value === voice)?.label ?? voice;
+  const musicLabel = music ? (MUSIC_MOODS.find((m) => m.value === music)?.label ?? music) : BY_SCRIPT_MOOD_LABEL;
 
   const createRun = useMutation(
     trpc.runs.create.mutationOptions({
@@ -246,19 +260,23 @@ export default function NewBriefScreen() {
       return;
     }
     if (createBlocked) return;
-    createRun.mutate({
-      channelId: selectedChannelId,
-      briefText: briefText.trim(),
-      ...(checked.sources.length > 0 ? { sources: checked.sources } : {}),
-      ...(formatKeyField(activeKey, formats) as { formatKey?: never }),
-      ...(voice ? { voice: voice as never } : {}),
-      // A Video is AI images only, so it never sends a visual source.
-      ...(!isLong && visual !== 'auto' ? { visualSource: visual as never } : {}),
-      ...(music ? { audioLayer: music as never } : {}),
-      ...(!isLong && !format && flags.briefLength && length !== 'auto' ? ({ targetDurationSec: length } as object) : {}),
-      // A Short adds none of these: its request body is exactly as before.
-      ...longRunFields({ kind, minutes, formatLocksLength, maxSpendUsd: parseMoney(maxSpend) }),
-    });
+    createRun.mutate(
+      buildCreateRunPayload({
+        channelId: selectedChannelId,
+        briefText,
+        sources: checked.sources,
+        activeKey,
+        formats,
+        voice,
+        visual,
+        music,
+        length,
+        kind,
+        minutes,
+        formatLocksLength,
+        maxSpendUsd: parseMoney(maxSpend),
+      }),
+    );
   };
 
   return (
@@ -445,9 +463,9 @@ export default function NewBriefScreen() {
           <>
             <Text style={styles.label}>Length</Text>
             <SegmentedControl
-              options={[...LENGTHS.map((l) => ({ value: l, label: `${l}s` })), { value: 'auto' as const, label: 'Auto' }]}
+              options={LENGTHS.map((l) => ({ value: l, label: `${l}s` }))}
               value={length}
-              onChange={setLength}
+              onChange={setLengthOverride}
             />
           </>
         ) : null}
@@ -459,22 +477,13 @@ export default function NewBriefScreen() {
             </View>
           </>
         ) : null}
-        {isLong ? (
-          <>
-            <Text style={styles.label}>Visuals</Text>
-            <SegmentedControl options={[{ value: 'ai-stills' as const, label: 'AI images' }]} value="ai-stills" onChange={() => {}} />
-            <Text style={styles.tip}>Stock footage isn&apos;t available for videos.</Text>
-          </>
-        ) : (
-          <>
-            <Text style={styles.label}>Visuals</Text>
-            <SegmentedControl
-              options={[{ value: 'auto' as const, label: 'Auto' }, ...VISUAL_SOURCES]}
-              value={visual}
-              onChange={setVisual}
-            />
-          </>
-        )}
+        <Text style={styles.label}>Visuals</Text>
+        <SegmentedControl
+          options={visualOptionsForKind(VISUAL_SOURCES, isLong)}
+          value={visual}
+          onChange={setVisualOverride}
+        />
+        {visual === 'hybrid' ? <Text style={styles.tip}>{HYBRID_VISUAL_HELPER}</Text> : null}
         <Pressable style={styles.optionRow} onPress={() => setVoiceOpen(true)} accessibilityRole="button">
           <Feather name="mic" size={20} color={color.muted} />
           <View style={styles.channelText}>
@@ -621,17 +630,18 @@ export default function NewBriefScreen() {
         visible={voiceOpen}
         onClose={() => setVoiceOpen(false)}
         title="Voice"
-        defaultLabel={`Channel default (${channelVoiceLabel})`}
         selected={voice}
-        onSelect={setVoice}
+        onSelect={(v) => {
+          if (v) setVoiceOverride(v);
+        }}
       />
       <OptionSheet
         visible={musicOpen}
         onClose={() => setMusicOpen(false)}
         title="Background music"
-        options={[{ value: null, label: 'Auto (let the pipeline pick)' }, ...MUSIC_MOODS]}
+        options={musicSheetOptions(MUSIC_MOODS, selected?.defaultAudioLayer)}
         selected={music}
-        onSelect={setMusic}
+        onSelect={setMusicOverride}
       />
       <ChannelPickerSheet
         visible={pickerOpen}
@@ -642,10 +652,10 @@ export default function NewBriefScreen() {
           if (!id) return;
           setSelectedChannelId(id);
           setFormatKey(null);
-          setVoice(null);
-          setVisual('auto');
-          setMusic(null);
-          setLength('auto');
+          setVoiceOverride(null);
+          setVisualOverride(null);
+          setMusicOverride(undefined);
+          setLengthOverride(null);
         }}
       />
     </FormScreen>

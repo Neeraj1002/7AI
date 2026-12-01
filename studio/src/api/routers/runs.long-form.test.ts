@@ -164,11 +164,18 @@ describe('runs.create: long-form', () => {
     });
   });
 
-  it('refuses stock footage for a long video', async () => {
+  it('refuses stock footage for a long video and accepts ai-stills and hybrid', async () => {
     await expect(caller().create({ ...base, videoKind: 'long', visualSource: 'stock-footage' })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
     await caller().create({ ...base, videoKind: 'long', visualSource: 'ai-stills' });
+    await caller().create({ ...base, videoKind: 'long', visualSource: 'hybrid' });
+    expect(mocks.createRun.mock.calls[1]![0].creationOptions).toMatchObject({
+      visualSource: 'hybrid',
+      resolvedOptions: {
+        visualSource: { value: 'hybrid', label: 'AI + Motion', from: 'run' },
+      },
+    });
   });
 
   it('validates maxCostUsd: below the estimate and above the absolute cap are refused, a good one is stored', async () => {
@@ -223,8 +230,17 @@ describe('runs.estimateCost', () => {
     await expect(caller().estimateCost({ channelId: CHANNEL_ID, videoKind: 'long', targetDurationSec: 90 })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
+    await expect(caller().estimateCost({ channelId: CHANNEL_ID, videoKind: 'long', visualSource: 'stock-footage' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
     mocks.findChannelById.mockResolvedValue({ id: CHANNEL_ID, tenantId: 'other' });
     await expect(caller().estimateCost({ channelId: CHANNEL_ID, videoKind: 'long' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('adjusts long-form estimate when visualSource is hybrid vs ai-stills', async () => {
+    const hybrid = await caller().estimateCost({ channelId: CHANNEL_ID, videoKind: 'long', targetDurationSec: 600, visualSource: 'hybrid' });
+    const stills = await caller().estimateCost({ channelId: CHANNEL_ID, videoKind: 'long', targetDurationSec: 600, visualSource: 'ai-stills' });
+    expect(hybrid.estimateUsd).toBeLessThan(stills.estimateUsd);
   });
 });
 
