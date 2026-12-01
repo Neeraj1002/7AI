@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { View, Text, TextInput, Pressable, StyleSheet, ActivityIndicator } from 'react-native';
 import { BottomSheet } from './BottomSheet';
 import { ConfirmSheet } from './ConfirmSheet';
-import { ScriptEditorModal } from './ScriptEditorModal';
+import { ScriptEditorModal, type ScriptEditorReviewNote } from './ScriptEditorModal';
 import type { ChapterBounds } from '../lib/chapter-bounds';
 import { PrimaryButton, SecondaryButton } from './Buttons';
 import { flags } from '../lib/feature-flags';
@@ -46,6 +46,10 @@ export function GateActionBar(props: {
   isLongScript?: boolean;
   /** Chapter limits from the server (`runs.get.chapterBounds`), or null. */
   chapterBounds?: ChapterBounds | null;
+  /** Sprint 7 Task 9: active review notes for the ScriptEditorModal collapsible drawer, and programmatic patched text. */
+  reviewNotes?: ScriptEditorReviewNote[];
+  patchedEditor?: { text: string; banner: string; reviewNotes?: ScriptEditorReviewNote[]; seq: number } | null;
+  onPatchedEditorClose?: () => void;
 }) {
   const [mode, setMode] = useState<Mode>(null);
   const [privacy, setPrivacy] = useState<Privacy>(props.defaultPrivacy ?? 'private');
@@ -53,7 +57,7 @@ export function GateActionBar(props: {
   const showVisibility = props.gate === 2 && flags.gate2Visibility;
   const effective: Privacy = showVisibility ? privacy : 'private';
 
-  if (props.isSubmitting && !(props.keepEditOpen && mode === 'edit')) {
+  if (props.isSubmitting && !(props.keepEditOpen && (mode === 'edit' || Boolean(props.patchedEditor)))) {
     return (
       <View style={styles.submitting}>
         <ActivityIndicator />
@@ -115,15 +119,24 @@ export function GateActionBar(props: {
 
       {props.gate === 1 ? (
         <ScriptEditorModal
-          visible={mode === 'edit'}
-          initialText={props.initialEditText ?? ''}
+          visible={mode === 'edit' || Boolean(props.patchedEditor)}
+          editorKey={props.patchedEditor ? `patch-${props.patchedEditor.seq}` : 'manual'}
+          initialText={props.patchedEditor ? props.patchedEditor.text : (props.initialEditText ?? '')}
+          patchBanner={props.patchedEditor ? props.patchedEditor.banner : null}
+          reviewNotes={props.patchedEditor ? props.patchedEditor.reviewNotes : props.reviewNotes}
           isLong={Boolean(props.isLongScript)}
           bounds={props.chapterBounds ?? null}
           pending={Boolean(props.keepEditOpen && props.isSubmitting)}
           error={props.keepEditOpen ? (props.editError ?? null) : null}
-          onClose={() => setMode(null)}
+          onClose={() => {
+            setMode(null);
+            props.onPatchedEditorClose?.();
+          }}
           onSave={(text) => {
-            if (!props.keepEditOpen) setMode(null);
+            if (!props.keepEditOpen) {
+              setMode(null);
+              props.onPatchedEditorClose?.();
+            }
             props.onEditOrRevise(text);
           }}
         />
