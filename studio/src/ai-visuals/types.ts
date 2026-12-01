@@ -42,6 +42,11 @@ export type GenerateStillsParams = {
   onProgress?: (progress: { done: number; total: number }) => void;
   // Sprint 7 Task 6: AbortSignal propagated from pipeline-runner for mid-stage cancellation.
   signal?: AbortSignal;
+  // Adaptive batch pacing & deterministic test hooks.
+  minIntervalMs?: number;
+  adaptiveMinIntervalMs?: number;
+  jitterMs?: () => number;
+  now?: () => number;
 };
 
 export type GeneratedStillsResult = {

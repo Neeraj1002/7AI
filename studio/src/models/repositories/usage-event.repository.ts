@@ -2,6 +2,7 @@ import { prisma } from '../prisma-client';
 import type { Prisma, UsageEvent as PrismaUsageEvent } from '@prisma/client';
 import type { ChannelPlatform, CreateUsageEventInput, UsageEvent } from '../../types';
 import type { DbClient } from './pipeline-stage.repository';
+import { IMAGE_PRICING } from '../../ai-visuals/registry';
 
 function toDomainUsageEvent(row: PrismaUsageEvent): UsageEvent {
   return {
@@ -140,4 +141,46 @@ export async function listUsageCostByStage(pipelineRunId: string): Promise<Map<s
     _sum: { costUsd: true },
   });
   return new Map(rows.map((r) => [r.stageId ?? null, r._sum.costUsd ? Number(r._sum.costUsd) : 0]));
+}
+
+export type PictureUsageSummary = { costUsd: number; count: number };
+
+/**
+ * Aggregates image-generation UsageEvents per `stageId` so `runs.get` / `CostCard`
+ * can display `Pictures (N)` separately from `Voice & render`.
+ */
+export async function listPictureUsageByStage(pipelineRunId: string): Promise<Map<string, PictureUsageSummary>> {
+  if (typeof prisma?.usageEvent?.findMany !== 'function') return new Map();
+  const rows = await prisma.usageEvent.findMany({
+    where: { pipelineRunId, stageId: { not: null } },
+    select: { stageId: true, model: true, costUsd: true, metadata: true },
+  });
+  const perStill = new Map<string, PictureUsageSummary>();
+  const summaryFallback = new Map<string, PictureUsageSummary>();
+  for (const row of rows) {
+    if (!row.stageId) continue;
+    const meta = (row.metadata && typeof row.metadata === 'object' ? row.metadata : null) as Record<string, unknown> | null;
+    const part = typeof meta?.part === 'string' ? meta.part : undefined;
+    const isStillRow =
+      part === 'still' ||
+      part === 'visual-repair-still' ||
+      (part !== 'still-check' && Object.prototype.hasOwnProperty.call(IMAGE_PRICING, row.model));
+    if (isStillRow) {
+      const prev = perStill.get(row.stageId) ?? { costUsd: 0, count: 0 };
+      perStill.set(row.stageId, {
+        costUsd: prev.costUsd + (row.costUsd ? Number(row.costUsd) : 0),
+        count: prev.count + 1,
+      });
+    } else if (typeof meta?.stillsCostUsd === 'number' && meta.stillsCostUsd > 0) {
+      const prev = summaryFallback.get(row.stageId) ?? { costUsd: 0, count: 0 };
+      const cnt = typeof meta.stillsCount === 'number' ? meta.stillsCount : 0;
+      summaryFallback.set(row.stageId, {
+        costUsd: prev.costUsd + meta.stillsCostUsd,
+        count: prev.count + cnt,
+      });
+    }
+  }
+  const result = new Map<string, PictureUsageSummary>(summaryFallback);
+  for (const [stageId, val] of perStill) result.set(stageId, val);
+  return result;
 }

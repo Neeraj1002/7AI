@@ -63,8 +63,12 @@ function mapOpenAiError(error: unknown, context: Record<string, unknown>): Error
 // on still 17 of 18 must not throw away (and re-bill) the 16 already generated,
 // which is what letting it propagate to the pipeline-level retry would do. So
 // a rate limit is waited out per still, honouring the provider's own hint.
-const RATE_LIMIT_MAX_ATTEMPTS = 6;
+const RATE_LIMIT_MAX_ATTEMPTS = 10;
 const RATE_LIMIT_DEFAULT_WAIT_MS = 15_000;
+const RATE_LIMIT_BASE_WAIT_MS = 10_000;
+const RATE_LIMIT_MAX_WAIT_MS = 60_000;
+const RATE_LIMIT_MAX_JITTER_MS = 3_000;
+const DEFAULT_ADAPTIVE_INTERVAL_MS = 2_000;
 
 export function rateLimitWaitMs(message: string): number {
   const m = /try again in (\d+(?:\.\d+)?)\s*(ms|s)(?![a-z])/i.exec(message);
@@ -74,7 +78,99 @@ export function rateLimitWaitMs(message: string): number {
   return Math.ceil((m[2].toLowerCase() === 'ms' ? value : value * 1000) + 1000);
 }
 
-async function generateOneStill(model: string, prompt: string, size: StillSize, idempotencyKey?: string): Promise<OpenAI.Images.ImagesResponse> {
+/**
+ * Sleeps for `ms` milliseconds, rejecting immediately with `RunCancelledError`
+ * if `signal` is already aborted or aborts during the wait.
+ */
+export function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new RunCancelledError('Still generation aborted'));
+  }
+  if (ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new RunCancelledError('Still generation aborted'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function readRetryAfterMs(error: InstanceType<typeof OpenAI.APIError>): number {
+  const headers = (error as { headers?: unknown }).headers;
+  if (!headers || typeof headers !== 'object') return 0;
+  let raw: string | null | undefined;
+  if (typeof (headers as { get?: unknown }).get === 'function') {
+    raw = (headers as { get: (k: string) => string | null }).get('retry-after');
+  } else {
+    const rec = headers as Record<string, unknown>;
+    const v = rec['retry-after'] ?? rec['Retry-After'];
+    if (typeof v === 'string') raw = v;
+  }
+  if (!raw) return 0;
+  const sec = Number(raw.trim());
+  return Number.isFinite(sec) && sec > 0 ? Math.ceil(sec * 1000) : 0;
+}
+
+export function computeRateLimitBackoffMs(
+  attempt: number,
+  error: InstanceType<typeof OpenAI.APIError>,
+  jitterFn?: () => number,
+): number {
+  const expWait = Math.min(RATE_LIMIT_MAX_WAIT_MS, RATE_LIMIT_BASE_WAIT_MS * 2 ** (attempt - 1));
+  const headerWait = readRetryAfterMs(error);
+  const hasMsgHint = /try again in (\d+(?:\.\d+)?)\s*(ms|s)(?![a-z])/i.test(error.message);
+  const hintWait = Math.max(headerWait, hasMsgHint ? rateLimitWaitMs(error.message) : 0);
+  const jitter = jitterFn ? jitterFn() : Math.floor(Math.random() * (RATE_LIMIT_MAX_JITTER_MS + 1));
+  return Math.max(hintWait, expWait) + jitter;
+}
+
+type RateLimitRetryOptions = {
+  signal?: AbortSignal;
+  jitterMs?: () => number;
+  onRateLimited?: () => void;
+};
+
+async function withRateLimitRetry<T>(
+  fn: () => Promise<T>,
+  label: string,
+  options: RateLimitRetryOptions,
+): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    if (options.signal?.aborted) throw new RunCancelledError('Still generation aborted');
+    try {
+      return await fn();
+    } catch (error) {
+      if (
+        error instanceof OpenAI.APIError &&
+        error.status === 429 &&
+        error.code !== 'insufficient_quota' &&
+        attempt < RATE_LIMIT_MAX_ATTEMPTS
+      ) {
+        options.onRateLimited?.();
+        const waitMs = computeRateLimitBackoffMs(attempt, error, options.jitterMs);
+        console.warn(
+          `[ai-visuals] rate limited ${label} (attempt ${attempt}/${RATE_LIMIT_MAX_ATTEMPTS}) — waiting ${(waitMs / 1000).toFixed(1)}s, keeping stills generated so far`,
+        );
+        await sleepWithAbort(waitMs, options.signal);
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+async function generateOneStill(
+  model: string,
+  prompt: string,
+  size: StillSize,
+  idempotencyKey?: string,
+  retryOptions: RateLimitRetryOptions = {},
+): Promise<OpenAI.Images.ImagesResponse> {
   const body = {
     model,
     prompt,
@@ -82,21 +178,14 @@ async function generateOneStill(model: string, prompt: string, size: StillSize, 
     quality: STILL_QUALITY,
     n: 1 as const,
   };
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      return (await (idempotencyKey
+  return withRateLimitRetry(
+    () =>
+      (idempotencyKey
         ? getClient().images.generate(body, { idempotencyKey })
-        : getClient().images.generate(body))) as OpenAI.Images.ImagesResponse;
-    } catch (error) {
-      if (error instanceof OpenAI.APIError && error.status === 429 && error.code !== 'insufficient_quota' && attempt < RATE_LIMIT_MAX_ATTEMPTS) {
-        const waitMs = rateLimitWaitMs(error.message);
-        console.warn(`[ai-visuals] rate limited (attempt ${attempt}/${RATE_LIMIT_MAX_ATTEMPTS}) — waiting ${(waitMs / 1000).toFixed(0)}s, keeping stills generated so far`);
-        await new Promise((resolve) => setTimeout(resolve, waitMs));
-        continue;
-      }
-      throw error;
-    }
-  }
+        : getClient().images.generate(body)) as Promise<OpenAI.Images.ImagesResponse>,
+    'on generate',
+    retryOptions,
+  );
 }
 
 async function editOneStill(
@@ -105,10 +194,11 @@ async function editOneStill(
   referenceImagePath: string,
   size: StillSize,
   idempotencyKey?: string,
+  retryOptions: RateLimitRetryOptions = {},
 ): Promise<OpenAI.Images.ImagesResponse> {
   const imageBytes = await fs.readFile(referenceImagePath);
-  for (let attempt = 1; ; attempt += 1) {
-    try {
+  return withRateLimitRetry(
+    async () => {
       const imageFile = await OpenAI.toFile(imageBytes, path.basename(referenceImagePath), { type: 'image/png' });
       const body = {
         model,
@@ -121,16 +211,10 @@ async function editOneStill(
       return (await (idempotencyKey
         ? getClient().images.edit(body, { idempotencyKey })
         : getClient().images.edit(body))) as OpenAI.Images.ImagesResponse;
-    } catch (error) {
-      if (error instanceof OpenAI.APIError && error.status === 429 && error.code !== 'insufficient_quota' && attempt < RATE_LIMIT_MAX_ATTEMPTS) {
-        const waitMs = rateLimitWaitMs(error.message);
-        console.warn(`[ai-visuals] rate limited on edit (attempt ${attempt}/${RATE_LIMIT_MAX_ATTEMPTS}) — waiting ${(waitMs / 1000).toFixed(0)}s, keeping stills generated so far`);
-        await new Promise((resolve) => setTimeout(resolve, waitMs));
-        continue;
-      }
-      throw error;
-    }
-  }
+    },
+    'on edit',
+    retryOptions,
+  );
 }
 
 export async function generateStillsViaProvider(
@@ -156,6 +240,16 @@ export async function generateStillsViaProvider(
     if (params.cacheDir) await fs.mkdir(params.cacheDir, { recursive: true });
     const total = params.scenePrompts.length;
     let finished = 0;
+    const now = params.now ?? Date.now;
+    let adaptiveIntervalMs = params.minIntervalMs ?? 0;
+    let lastRequestAt = 0;
+    const retryOptions: RateLimitRetryOptions = {
+      signal: params.signal,
+      jitterMs: params.jitterMs,
+      onRateLimited: () => {
+        adaptiveIntervalMs = Math.max(adaptiveIntervalMs, params.adaptiveMinIntervalMs ?? DEFAULT_ADAPTIVE_INTERVAL_MS);
+      },
+    };
     const anchorByGroup = new Map<string, { imagePath: string; sha256: string; blocked?: boolean }>();
     params.onProgress?.({ done: 0, total });
     for (let index = 0; index < params.scenePrompts.length; index += 1) {
@@ -210,11 +304,18 @@ export async function generateStillsViaProvider(
       }
       const idempotencyKey = params.idempotencyKeys?.[index];
       await params.onBeforeStillDispatch?.({ index, prompt, idempotencyKey });
+      if (adaptiveIntervalMs > 0 && lastRequestAt > 0) {
+        const elapsed = now() - lastRequestAt;
+        if (elapsed < adaptiveIntervalMs) {
+          await sleepWithAbort(adaptiveIntervalMs - elapsed, params.signal);
+        }
+      }
       let response: OpenAI.Images.ImagesResponse;
       try {
         response = resolvedRefPath
-          ? await editOneStill(params.model, prompt, resolvedRefPath, size, idempotencyKey)
-          : await generateOneStill(params.model, prompt, size, idempotencyKey);
+          ? await editOneStill(params.model, prompt, resolvedRefPath, size, idempotencyKey, retryOptions)
+          : await generateOneStill(params.model, prompt, size, idempotencyKey, retryOptions);
+        lastRequestAt = now();
       } catch (error) {
         // A provider safety refusal of one scene (e.g. a minor in a medical
         // setting) is a property of that prompt, not an outage: skip the still
@@ -289,6 +390,7 @@ export async function generateStillsViaProvider(
       ...(params.cacheDir && { cachedCount, promptIndexes }),
     };
   } catch (error) {
+    if (error instanceof RunCancelledError) throw error;
     const partial = { partialStillCount: imagePaths.length, partialCostUsd: totalCostUsd.toFixed(6) };
     if (error instanceof TransientStageError || error instanceof NonTransientStageError) {
       // Merge into the thrower's own context (the retry logic reads the class, not this).

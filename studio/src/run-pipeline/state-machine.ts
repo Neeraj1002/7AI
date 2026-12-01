@@ -65,7 +65,7 @@ import {
   prismaSpendReservationStore,
   sumCommittedRunSpendUsd,
 } from './spend-reservations';
-import { resolveAiVisualsPurpose, resolveImagePricing } from '../ai-visuals/registry';
+import { resolveAiVisualsPurpose, resolveImagePricing, resolvePlanningStillUsd } from '../ai-visuals/registry';
 import { extractChannelTextRestrictions, resolveAllScenePolicies } from '../agents/video-generation/text-policy';
 import { describeRetryAllowancePause } from './manual-retries';
 import { effectivePrivacy } from './run-settings';
@@ -1142,7 +1142,10 @@ export async function runVideoGenerationStage(
           costUsd: fields.costUsd.toFixed(6),
           metadata: { ...fields.metadata, stubFlags: spend.stubFlags },
         });
-      const stillPriceUsd = resolveImagePricing(resolveAiVisualsPurpose('still-generation').model).perImageUsd;
+      const stillPriceUsd = resolvePlanningStillUsd(
+        resolveImagePricing(resolveAiVisualsPurpose('still-generation').model),
+        { landscape: isLong },
+      );
       const approvedInputRevision = buildApprovedInputRevision({
         planInputHash,
         sanctionedScriptText,

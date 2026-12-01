@@ -125,6 +125,9 @@ export type StageSummary = StageOutcomeInfo & {
   attemptNumber: number;
   status: string;
   costUsd: number;
+  // Picture-generation spend & count for `video_generation` stages (subset of `costUsd`).
+  picturesCostUsd?: number;
+  picturesCount?: number;
   // The video attempt this row belongs to; absent for stages outside the video loop.
   videoAttempt?: number;
 };
@@ -149,7 +152,11 @@ export type RunCostBreakdown = {
 
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
 
-export function summarizeStages(stages: RollupStage[], costByStage: Map<string | null, number>): StageSummary[] {
+export function summarizeStages(
+  stages: RollupStage[],
+  costByStage: Map<string | null, number>,
+  pictureUsageByStage?: Map<string, { costUsd: number; count: number }>,
+): StageSummary[] {
   const generation = stages.filter((s) => s.stageName === 'video_generation');
   const owner = new Map<string, number>(); // stageId -> video attempt number
   for (const g of generation) {
@@ -161,15 +168,22 @@ export function summarizeStages(stages: RollupStage[], costByStage: Map<string |
       if ((r.input as { videoPath?: string } | null)?.videoPath === videoPath) owner.set(r.id, g.attemptNumber);
     }
   }
-  return stages.map((s) => ({
-    stageId: s.id,
-    stageName: s.stageName,
-    attemptNumber: s.attemptNumber,
-    status: s.status,
-    ...describeStageOutcome(s),
-    costUsd: round6(costByStage.get(s.id) ?? 0),
-    ...(owner.has(s.id) && { videoAttempt: owner.get(s.id) }),
-  }));
+  return stages.map((s) => {
+    const pic = s.stageName === 'video_generation' ? pictureUsageByStage?.get(s.id) : undefined;
+    return {
+      stageId: s.id,
+      stageName: s.stageName,
+      attemptNumber: s.attemptNumber,
+      status: s.status,
+      ...describeStageOutcome(s),
+      costUsd: round6(costByStage.get(s.id) ?? 0),
+      ...(pic && (pic.count > 0 || pic.costUsd > 0) && {
+        picturesCostUsd: round6(pic.costUsd),
+        picturesCount: pic.count,
+      }),
+      ...(owner.has(s.id) && { videoAttempt: owner.get(s.id) }),
+    };
+  });
 }
 
 // One entry per video_generation attempt, oldest first.

@@ -46,12 +46,24 @@ export const stageDisplayName = (stageName: string) => STAGE_NAME[stageName] ?? 
 /** A provider call that did not go through: $0 there means "failed", not "free" or "under-counted". */
 const NOT_CHARGED = ['failed_error', 'blocked', 'cancelled'];
 
-function stageCost(s: Row, parentAttempt?: number): StageCost | null {
+function stageCostList(s: Row, parentAttempt?: number): StageCost[] {
   const usd = num(s.costUsd);
-  if (typeof s.stageName !== 'string' || usd === null) return null;
+  if (typeof s.stageName !== 'string' || usd === null) return [];
+  const failed = typeof s.outcome === 'string' && NOT_CHARGED.includes(s.outcome);
+  const picUsd = num(s.picturesCostUsd);
+  const picCount = num(s.picturesCount);
+  if (s.stageName === 'video_generation' && ((picCount !== null && picCount > 0) || (picUsd !== null && picUsd > 0))) {
+    const picturesCost = picUsd ?? 0;
+    const voiceRenderCost = Math.max(0, Math.round((usd - picturesCost) * 1e6) / 1e6);
+    const picLabel = picCount !== null && picCount > 0 ? `Pictures (${picCount})` : 'Pictures';
+    return [
+      { name: picLabel, usd: picturesCost, failed },
+      { name: 'Voice & render', usd: voiceRenderCost, failed },
+    ];
+  }
   // A try number is shown only when the stage was tried again on its own (a review retried inside one video attempt).
   const again = typeof s.attemptNumber === 'number' && s.attemptNumber > 1 && s.attemptNumber !== parentAttempt ? ` (try ${s.attemptNumber})` : '';
-  return { name: `${stageDisplayName(s.stageName)}${again}`, usd, failed: typeof s.outcome === 'string' && NOT_CHARGED.includes(s.outcome) };
+  return [{ name: `${stageDisplayName(s.stageName)}${again}`, usd, failed }];
 }
 
 /** Reads `runs.get.cost`, `videoAttempts` and `stageSummaries`; null when the server does not send them. */
@@ -68,8 +80,7 @@ export function costBreakdownOf(data: unknown): CostBreakdown | null {
     if (typeof a?.attempt !== 'number' || usd === null) continue;
     const stages = (Array.isArray(a.stages) ? (a.stages as Row[]) : []).flatMap((s) => {
       if (typeof s.stageId === 'string') inAttempt.add(s.stageId);
-      const sc = stageCost(s, a.attempt as number);
-      return sc ? [sc] : [];
+      return stageCostList(s, a.attempt as number);
     });
     attempts.push({ stageName: 'video_generation', attemptNumber: a.attempt, outcome: typeof a.outcome === 'string' ? a.outcome : undefined, cost: { totalUsd: usd, failed: typeof a.outcome === 'string' && a.outcome.startsWith('failed'), stages } });
   }

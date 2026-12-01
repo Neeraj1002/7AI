@@ -61,7 +61,7 @@ import { resolveChannelConfig } from '../../channel-profile';
 import { findActiveProfileForChannel } from '../../models/repositories/channel-profile-version.repository';
 import { loadResolvedConfig } from '../../run-pipeline/resolved-config';
 import { buildResolvedOptions } from '../../run-pipeline/resolved-options';
-import { sumUsageCostForRun, sumPackagingCostForRun, listUsageCostByStage } from '../../models/repositories/usage-event.repository';
+import { sumUsageCostForRun, sumPackagingCostForRun, listUsageCostByStage, listPictureUsageByStage } from '../../models/repositories/usage-event.repository';
 import { buildCostBreakdown, buildVideoAttempts, summarizeStages } from '../../run-pipeline/attempt-outcome';
 import { deriveDisplayChapters, deriveScriptVersions } from '../../run-pipeline/script-versions';
 import { forecastLength, resolveVoicePace } from '../../run-pipeline/length-forecast';
@@ -594,16 +594,17 @@ async function getRunDetail(id: string, ctx: Context) {
       message: `You are not allowed to view run ${id}`,
     });
   }
-  const [channel, stages, reviewLogs, spentUsd, costByStage] = await Promise.all([
+  const [channel, stages, reviewLogs, spentUsd, costByStage, pictureUsageByStage] = await Promise.all([
     findChannelById(run.channelId),
     listStagesForRun(id),
     listReviewLogsForRun(id),
     sumUsageCostForRun(id),
     listUsageCostByStage(id),
+    typeof listPictureUsageByStage === 'function' ? listPictureUsageByStage(id) : Promise.resolve(new Map()),
   ]);
   // Sprint 5 Task 8 (R5, R8.7): what each stage row and each video attempt really ended as, and what each
   // cost, from the rows and ledger that already exist.
-  const stageSummaries = summarizeStages(stages, costByStage);
+  const stageSummaries = summarizeStages(stages, costByStage, pictureUsageByStage);
   const videoAttempts = buildVideoAttempts(stageSummaries);
   // Sprint 3 Task 11 (R2/B13) — computed at read time, not stored (no schema
   // change): both derive purely from data `getRunDetail` already fetched.
@@ -663,9 +664,18 @@ async function getRunDetail(id: string, ctx: Context) {
     scriptReviewOutput: latestScriptReview?.output, currentScriptText: forecastText ?? null,
   });
 
+  const latestVideoGen = [...stages]
+    .filter((s) => s.stageName === 'video_generation')
+    .sort((a, b) => b.attemptNumber - a.attemptNumber)[0];
+  const stillsProgress =
+    run.currentStage === 'video_generation' && latestVideoGen?.status === 'running'
+      ? (readStillsProgress(latestVideoGen.output) ?? null)
+      : null;
+
   return {
     thumbnail,
     storyTests,
+    stillsProgress,
     run,
     channel,
     stages,

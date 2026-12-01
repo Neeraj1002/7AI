@@ -28,7 +28,7 @@ test('mm:ss', () => {
 });
 
 test('image stage line: count only when the server sends one, never a percentage', () => {
-  assert.equal(imageStageLine({ done: 34, total: 120 }), 'Generating images 34 of 120');
+  assert.equal(imageStageLine({ done: 34, total: 120 }), 'Generated 34 of 120 images');
   assert.equal(imageStageLine({}), 'Generating images…');
   assert.equal(imageStageLine(undefined), 'Generating images…');
   assert.equal(imageStageLine({ done: 0, total: 0 }), 'Generating images…');

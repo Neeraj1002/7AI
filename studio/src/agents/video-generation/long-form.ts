@@ -6,7 +6,7 @@ import { generateStills } from '../../ai-visuals';
 import { searchStockFootage } from '../../stock-footage';
 import { STILL_SIZE_LANDSCAPE } from '../../ai-visuals/sizes';
 import { stillsCacheDir } from '../../ai-visuals/cache';
-import { resolveAiVisualsPurpose, resolveImagePricing } from '../../ai-visuals/registry';
+import { resolveAiVisualsPurpose, resolveImagePricing, resolvePlanningStillUsd } from '../../ai-visuals/registry';
 import { pickAudioBedTracks } from '../../audio-bed';
 import { creditLinesForSfx, ensureSfxAssetFile, findSfxAsset, type SfxAsset } from '../../audio-bed/sfx-manifest';
 import { buildAudioCueSheet } from './sfx-cues';
@@ -315,7 +315,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
     .map((_, i) => i)
     .filter((i) => resolvedKinds[i] !== 'stock-clip' && !isStandaloneEditorialCard(activePlan.editorialCards?.[i]));
   const stillModel = resolveAiVisualsPurpose('still-generation').model;
-  const stillPriceUsd = resolveImagePricing(stillModel).perImageUsd;
+  const stillPriceUsd = resolvePlanningStillUsd(resolveImagePricing(stillModel), { landscape: true });
   if (aiSceneIndexes.length > 0) {
     await guard(stillPriceUsd);
   }

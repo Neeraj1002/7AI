@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { estimateRunCost, suggestMaxUsd, longFormStillCount } from './cost-estimate';
-import { resolveAiVisualsPurpose, resolveImagePricing } from '../ai-visuals/registry';
+import { resolveAiVisualsPurpose, resolveImagePricing, resolvePlanningStillUsd } from '../ai-visuals/registry';
 
 describe('suggestMaxUsd', () => {
   it('is the retry allowance (2 x the estimate, decision D1) rounded up to the next fifty cents', () => {
@@ -22,13 +22,24 @@ describe('longFormStillCount', () => {
 });
 
 describe('estimateRunCost (long)', () => {
-  it('prices stills through resolveImagePricing and lands near the pilot figure for 10 minutes', () => {
+  it('prices stills through resolveImagePricing and lands near the calibrated 10-minute figure', () => {
     const e = estimateRunCost({ videoKind: 'long', targetSeconds: 600 });
+    const pricing = resolveImagePricing(resolveAiVisualsPurpose('still-generation').model);
     expect(e.breakdown.stillCount).toBe(120);
-    expect(e.breakdown.stillsUsd).toBeCloseTo(120 * resolveImagePricing(resolveAiVisualsPurpose('still-generation').model).perImageUsd, 4);
-    expect(e.estimateUsd).toBeGreaterThan(0.8);
-    expect(e.estimateUsd).toBeLessThan(2.5);
+    expect(e.breakdown.stillsUsd).toBeCloseTo(
+      120 * resolvePlanningStillUsd(pricing, { landscape: true, continuityEditFraction: 0.25 }),
+      4,
+    );
+    expect(e.estimateUsd).toBeGreaterThan(1.6);
+    expect(e.estimateUsd).toBeLessThan(2.3);
     expect(e.suggestedMaxUsd).toBeGreaterThanOrEqual(e.estimateUsd * 2);
+  });
+  it('deducts $0 editorialCardCount before applying hybrid visualSource fraction', () => {
+    const full = estimateRunCost({ videoKind: 'long', targetSeconds: 600, visualSource: 'hybrid' });
+    const withCards = estimateRunCost({ videoKind: 'long', targetSeconds: 600, visualSource: 'hybrid', editorialCardCount: 20 });
+    expect(full.breakdown.stillCount).toBe(60);
+    expect(withCards.breakdown.stillCount).toBe(50);
+    expect(withCards.breakdown.stillsUsd).toBeLessThan(full.breakdown.stillsUsd);
   });
   it('states a range that includes retries: one clean attempt up to twice that (R8.1)', () => {
     const e = estimateRunCost({ videoKind: 'long', targetSeconds: 120, secondsPerStill: 5 });

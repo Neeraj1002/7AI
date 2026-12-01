@@ -19,7 +19,7 @@ export function mmss(totalSeconds: number): string {
 export function imageStageLine(progress: { done?: number; total?: number } | undefined): string {
   const { done, total } = progress ?? {};
   return typeof done === 'number' && typeof total === 'number' && total > 0
-    ? `Generating images ${done} of ${total}`
+    ? `Generated ${done} of ${total} images`
     : 'Generating images…';
 }
 
