@@ -37,8 +37,10 @@ export async function recordManualRetry(run: PipelineRun, stage: StageName): Pro
 // Past it the run waits for a person; this prefix is what marks that wait, and a Retry lifts the allowance.
 export const RETRY_ALLOWANCE_PREFIX = 'Automatic retry allowance used';
 export const RETRY_ALLOWANCE_UNLIMITED_USD = 1_000_000;
+export const RETRY_ALLOWANCE_SPEND_PREFIX = 'Spend limit reached: Retry/repair allowance reached';
 export function isRetryAllowancePause(lastError: string | null | undefined): boolean {
-  return (lastError ?? '').startsWith(RETRY_ALLOWANCE_PREFIX);
+  const msg = lastError ?? '';
+  return msg.startsWith(RETRY_ALLOWANCE_PREFIX) || msg.startsWith(RETRY_ALLOWANCE_SPEND_PREFIX);
 }
 export function describeRetryAllowancePause(spentUsd: number, allowanceUsd: number, reason: string): string {
   return `${RETRY_ALLOWANCE_PREFIX}: this video has spent $${spentUsd.toFixed(2)} of its $${allowanceUsd.toFixed(2)} (2 x the estimate), so it was paused instead of making another attempt. The last review said: ${reason} Tap Retry to make one more attempt, or edit the brief.`;

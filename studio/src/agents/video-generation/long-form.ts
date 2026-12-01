@@ -186,8 +186,42 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
       silenceWindows.push({ startSec: Math.max(0, nextStart - 1.4), endSec: nextStart, fadeSec: 0.35 });
     }
   }
+  const timelineFor = (p: ProductionPlan, durationSec: number) => {
+    const base = buildSceneTimeline({
+      scenes: p.longScenes!,
+      chapterTimings: narration.chapterTimings,
+      words: narration.words,
+      chapters: params.chapters,
+      meanings: p.sceneMeanings?.scenes,
+      totalSec: durationSec,
+    });
+    return applyPacingToTimedScenes(
+      base,
+      p.longScenes!.map((s, i) => ({
+        words: s.words,
+        pacingIntent: s.pacingIntent,
+        minReadableSeconds: p.editorialCards?.[i] ? 3.5 : undefined,
+        isCritical: isCriticalSceneRequirement(p.sceneRequirements?.[i]) || Boolean(p.editorialCards?.[i]),
+      })),
+      'long',
+    );
+  };
+  const cueTimeline = timelineFor(plan, narration.durationSeconds + END_TAIL_SECONDS);
   const audioCues = buildAudioCueSheet({
     chapterTimings: narration.chapterTimings,
+    scenes: cueTimeline.map((t, i) => ({
+      startSec: t.startSec,
+      endSec: t.endSec,
+      visualKind: resolveSceneVisualKind({
+        visualSource: plan.visualSource,
+        plannedKind: plan.longScenes?.[i]?.visualKind,
+        isCritical: isCriticalSceneRequirement(plan.sceneRequirements?.[i]) || Boolean(plan.editorialCards?.[i]),
+        hasEditorialCard: isStandaloneEditorialCard(plan.editorialCards?.[i]),
+        purpose: plan.sceneMeanings?.scenes[i]?.purpose,
+      }),
+      purpose: plan.sceneMeanings?.scenes[i]?.purpose,
+      pacingIntent: plan.longScenes?.[i]?.pacingIntent,
+    })),
     silenceWindows,
     totalDurationSec: narration.durationSeconds,
   });
@@ -226,28 +260,8 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
   //     A scene over the shot-length limit is fixed here: first by moving scene starts (free), and only
   //     if a chapter has too few scenes by adding scenes, which are the only new pictures needed.
   const totalSec = mixed.durationSeconds;
-  const timelineFor = (p: ProductionPlan) => {
-    const base = buildSceneTimeline({
-      scenes: p.longScenes!,
-      chapterTimings: narration.chapterTimings,
-      words: narration.words,
-      chapters: params.chapters,
-      meanings: p.sceneMeanings?.scenes,
-      totalSec,
-    });
-    return applyPacingToTimedScenes(
-      base,
-      p.longScenes!.map((s, i) => ({
-        words: s.words,
-        pacingIntent: s.pacingIntent,
-        minReadableSeconds: p.editorialCards?.[i] ? 3.5 : undefined,
-        isCritical: isCriticalSceneRequirement(p.sceneRequirements?.[i]) || Boolean(p.editorialCards?.[i]),
-      })),
-      'long',
-    );
-  };
   let activePlan: ProductionPlan = plan;
-  let timeline = timelineFor(activePlan);
+  let timeline = timelineFor(activePlan, totalSec);
   let shotPlan: { longestBefore: number; longestAfter: number; adjustedChapters: number[]; addedScenes: number } | undefined;
   if (params.maxShotSeconds) {
     const longestBefore = Math.max(...timeline.map((t) => t.endSec - t.startSec));
@@ -257,7 +271,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
       activePlan = addScenesToChapters(activePlan, params.chapters, balance.splits);
       validateScenePlan(activePlan, params.chapters);
       addedScenes = activePlan.longScenes!.length - scenes.length;
-      timeline = timelineFor(activePlan);
+      timeline = timelineFor(activePlan, totalSec);
       balance = rebalanceShotLengths(timeline, params.maxShotSeconds);
     }
     timeline = balance.timeline;

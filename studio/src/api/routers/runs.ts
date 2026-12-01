@@ -884,11 +884,15 @@ async function prepareRetry(run: PipelineRun, channel: Channel, maxCostUsd: numb
   }
   // Sprint 4 Task 9 (R7.3): a run stopped at its spend limit can be retried with a higher one.
   const newMaxCostUsd = maxCostUsd !== undefined ? validateMaxCostUsd(run, maxCostUsd) : undefined;
-  // Sprint 5 Task 8 (D1): a Retry after the automatic-retry allowance pause is the person agreeing to spend on, so
-  // the allowance moves up to the run's spend limit (the new one when they raised it).
-  const liftedAllowance = isRetryAllowancePause(run.lastError)
-    ? newMaxCostUsd ?? run.creationOptions?.maxCostUsd ?? RETRY_ALLOWANCE_UNLIMITED_USD
-    : undefined;
+  // Sprint 5 Task 8 (D1): a Retry after the automatic-retry allowance pause — or any Retry where the user
+  // explicitly sets a higher spend limit — lifts the retry allowance up to the run's spend limit.
+  const currentAllowance = run.creationOptions?.retryAllowanceUsd ?? 0;
+  const liftedAllowance =
+    isRetryAllowancePause(run.lastError)
+      ? Math.max(currentAllowance, newMaxCostUsd ?? run.creationOptions?.maxCostUsd ?? RETRY_ALLOWANCE_UNLIMITED_USD)
+      : newMaxCostUsd !== undefined && newMaxCostUsd > currentAllowance
+        ? newMaxCostUsd
+        : undefined;
   return {
     target,
     regenCapped: target !== run.currentStage,
@@ -2042,10 +2046,16 @@ export const runsRouter = router({
       const issues = await settingsPreflightIssues(run, [...checks], { ...(run.creationOptions ?? {}), ...plan.merge });
       if (issues.length > 0) badRequest(issues.map((i) => i.message).join(' '));
 
-      // All checks passed: one write.
+      // All checks passed: one write. If the user explicitly raised maxCostUsd, lift retryAllowanceUsd
+      // alongside it so a previous 2x-estimate cap does not block the newly approved limit.
+      const raisedAllowance =
+        plan.merge.maxCostUsd !== undefined && plan.merge.maxCostUsd > (run.creationOptions?.retryAllowanceUsd ?? 0)
+          ? { retryAllowanceUsd: plan.merge.maxCostUsd }
+          : {};
+      const finalMerge = { ...plan.merge, ...raisedAllowance };
       const updated = retryPlan
-        ? await commitRetry(run, retryPlan, plan.merge)
-        : await updatePipelineRun(run.id, { creationOptionsMerge: plan.merge });
+        ? await commitRetry(run, retryPlan, finalMerge)
+        : await updatePipelineRun(run.id, { creationOptionsMerge: finalMerge });
       return { run: updated, changes: plan.changes };
     }),
 
