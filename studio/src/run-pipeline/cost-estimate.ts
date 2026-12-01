@@ -94,8 +94,12 @@ export function estimateRunCost(params: {
     llmUsd('intake-parsing', 600, 150) +
     llmUsd('script-generation', 3_000 + (long ? 1_500 : 0), scriptTokens + 200) +
     llmUsd('script-review', scriptTokens + 1_500, 700);
+  const planningBatches = long ? Math.max(1, Math.ceil(stillCount / 12)) : 1;
+  const planningInputTokens = long
+    ? planningBatches * (Math.round(scriptTokens / Math.min(planningBatches, 6)) + 2_200)
+    : scriptTokens + 2_000;
   const videoWork =
-    llmUsd('video-production-planning', scriptTokens + 2_000, sceneTokens + 500) +
+    llmUsd('video-production-planning', planningInputTokens, sceneTokens + planningBatches * 250) +
     // The Video Review call: up to 12 key frames (about 1,600 tokens each) and a short verdict.
     llmUsd('video-intelligence-own-draft', 12 * 1_600 + 800, 300);
 

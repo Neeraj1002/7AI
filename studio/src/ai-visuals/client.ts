@@ -68,7 +68,7 @@ const RATE_LIMIT_DEFAULT_WAIT_MS = 15_000;
 const RATE_LIMIT_BASE_WAIT_MS = 10_000;
 const RATE_LIMIT_MAX_WAIT_MS = 60_000;
 const RATE_LIMIT_MAX_JITTER_MS = 3_000;
-const DEFAULT_ADAPTIVE_INTERVAL_MS = 2_000;
+const DEFAULT_ADAPTIVE_INTERVAL_MS = 5_000;
 
 export function rateLimitWaitMs(message: string): number {
   const m = /try again in (\d+(?:\.\d+)?)\s*(ms|s)(?![a-z])/i.exec(message);
