@@ -120,7 +120,12 @@ describe('runs.retry with a higher spend limit (R7.3)', () => {
   it('stores the new limit on a long run and continues it', async () => {
     mocks.findPipelineRunById.mockResolvedValue(run());
     await caller().retry({ runId: RUN_ID, maxCostUsd: 5 });
-    expect(mocks.updatePipelineRun).toHaveBeenCalledWith(RUN_ID, expect.objectContaining({ creationOptionsMerge: { maxCostUsd: 5 } }));
+    expect(mocks.updatePipelineRun).toHaveBeenCalledWith(
+      RUN_ID,
+      expect.objectContaining({
+        creationOptionsMerge: expect.objectContaining({ maxCostUsd: 5, retryAllowanceUsd: 5 }),
+      }),
+    );
     expect(mocks.continuePipelineInBackground).toHaveBeenCalledWith(RUN_ID);
   });
 
