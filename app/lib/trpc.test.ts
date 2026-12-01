@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { createTrpcClient } from './trpc';
+import { createTrpcClient, LONG_LLM_MUTATION_TIMEOUT_MS } from './trpc';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -34,4 +34,32 @@ it('keeps the five Content profile reads under the Fastify route parameter limit
     'channels.listProfileVersions',
     'options.list',
   ]);
+});
+
+it('gives runs.applyScriptFixes a 90s timeout instead of the 10s default', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal('fetch', (_url: string, init?: RequestInit) => {
+      return new Promise<Response>((resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted.', 'AbortError'));
+        });
+        setTimeout(() => {
+          resolve(Response.json({ result: { data: { json: { patchedScript: 'patched text' } } } }));
+        }, 15_000);
+      });
+    });
+
+    const client = createTrpcClient('https://example.test', 'test-token');
+    const promise = client.runs.applyScriptFixes.mutate({
+      runId: '00000000-0000-4000-8000-000000000001',
+      findings: [{ title: 'Fix', explanation: 'Apply fix' }],
+    });
+
+    expect(LONG_LLM_MUTATION_TIMEOUT_MS).toBe(90_000);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await expect(promise).resolves.toEqual({ patchedScript: 'patched text' });
+  } finally {
+    vi.useRealTimers();
+  }
 });

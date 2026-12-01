@@ -15,21 +15,36 @@ export const { TRPCProvider, useTRPC, useTRPCClient } = createTRPCContext<AppRou
 // Recreated whenever the stored token/apiUrl change (AuthProvider) — see
 // app/_layout.tsx. The auth header is attached per-request here, the same
 // single-shared-token model the API itself expects (no session, no refresh).
+export const LONG_LLM_MUTATION_TIMEOUT_MS = 90_000;
+
 export function createTrpcClient(apiUrl: string, token: string) {
-  const transport = {
+  const baseTransport = {
     url: `${apiUrl.replace(/\/$/, '')}/trpc`,
     transformer: superjson,
     headers: () => ({ authorization: `Bearer ${token}` }),
+  };
+  const transport = {
+    ...baseTransport,
     // Bugs Task 8 (R2) — bounded, so a dead server fails instead of hanging.
     fetch: (url: RequestInfo | URL, options?: RequestInit) => fetchWithTimeout(url, options),
+  };
+  const longLlmTransport = {
+    ...baseTransport,
+    // Synchronous LLM mutations (like script patching on long-form scripts) routinely take >10s.
+    fetch: (url: RequestInfo | URL, options?: RequestInit) =>
+      fetchWithTimeout(url, options, LONG_LLM_MUTATION_TIMEOUT_MS),
   };
   return createTRPCClient<AppRouter>({
     links: [
       splitLink({
-        // These catalogs made the Content profile batch exceed Fastify's 100-character route parameter.
-        condition: ({ path }) => path === 'channels.directionPresets' || path === 'channels.listFormats',
-        true: httpLink(transport),
-        false: httpBatchLink(transport),
+        condition: ({ path }) => path === 'runs.applyScriptFixes',
+        true: httpLink(longLlmTransport),
+        false: splitLink({
+          // These catalogs made the Content profile batch exceed Fastify's 100-character route parameter.
+          condition: ({ path }) => path === 'channels.directionPresets' || path === 'channels.listFormats',
+          true: httpLink(transport),
+          false: httpBatchLink(transport),
+        }),
       }),
     ],
   });
