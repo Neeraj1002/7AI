@@ -283,18 +283,155 @@ export function computeDesiredStillCount(
   );
 }
 
-// The shot list is best-effort planning data, not worth failing the whole stage
-// over: too long is truncated to the cap; too short (or empty/not an array) is
-// dropped so the single stockFootageQuery fallback is used instead.
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function normalizeShortScenes(
+  raw: unknown,
+  stillScenePrompts: unknown,
+  stockFootageQueries: unknown,
+  stockFootageQuery: unknown,
+): Array<{
+  words: string;
+  prompt?: string;
+  stockQuery?: string;
+  pacingIntent?: PacingIntent;
+  visualKind?: VisualKind;
+  minReadableSeconds?: number;
+}> | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const prompts = Array.isArray(stillScenePrompts) ? stillScenePrompts : undefined;
+  const queries = Array.isArray(stockFootageQueries) ? stockFootageQueries : undefined;
+  const normalized: Array<{
+    words: string;
+    prompt?: string;
+    stockQuery?: string;
+    pacingIntent?: PacingIntent;
+    visualKind?: VisualKind;
+    minReadableSeconds?: number;
+  }> = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) return undefined;
+    const entry = item as Record<string, unknown>;
+    const words =
+      nonEmptyString(entry.words) ??
+      nonEmptyString(entry.spokenWords) ??
+      nonEmptyString(entry.anchor) ??
+      nonEmptyString(entry.cue) ??
+      nonEmptyString(entry.stockQuery) ??
+      nonEmptyString(entry.prompt) ??
+      nonEmptyString(prompts?.[i]) ??
+      nonEmptyString(queries?.[i]) ??
+      nonEmptyString(stockFootageQuery);
+    if (!words) return undefined;
+    const prompt = nonEmptyString(entry.prompt);
+    const stockQuery = nonEmptyString(entry.stockQuery);
+    const pacingIntent =
+      typeof entry.pacingIntent === 'string' && (PACING_INTENTS as readonly string[]).includes(entry.pacingIntent)
+        ? (entry.pacingIntent as PacingIntent)
+        : undefined;
+    const visualKind =
+      typeof entry.visualKind === 'string' && (VISUAL_KINDS as readonly string[]).includes(entry.visualKind)
+        ? (entry.visualKind as VisualKind)
+        : undefined;
+    const minReadableSeconds =
+      typeof entry.minReadableSeconds === 'number' &&
+      Number.isFinite(entry.minReadableSeconds) &&
+      entry.minReadableSeconds > 0
+        ? entry.minReadableSeconds
+        : undefined;
+    normalized.push({
+      words,
+      ...(prompt !== undefined && { prompt }),
+      ...(stockQuery !== undefined && { stockQuery }),
+      ...(pacingIntent !== undefined && { pacingIntent }),
+      ...(visualKind !== undefined && { visualKind }),
+      ...(minReadableSeconds !== undefined && { minReadableSeconds }),
+    });
+  }
+  return normalized;
+}
+
+function normalizeOptionalArray<T>(
+  raw: unknown,
+  normalizeItem: (item: unknown) => T | null,
+): Array<T | null> | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const normalized = raw.map(normalizeItem);
+  return normalized.some((item) => item !== null) ? normalized : undefined;
+}
+
+// The shot list and optional per-scene arrays are best-effort planning data, not worth
+// failing the whole stage over: stockFootageQueries too long is truncated to the cap or
+// dropped when too short; shortScenes / editorialCards / continuityGroups / focalBoxes
+// with malformed or ambiguous LLM entries are normalized or dropped cleanly.
 export function normalizeShotList(parsed: unknown): unknown {
-  if (typeof parsed !== 'object' || parsed === null || !('stockFootageQueries' in parsed)) return parsed;
-  const { stockFootageQueries, ...rest } = parsed as Record<string, unknown>;
-  const list = Array.isArray(stockFootageQueries)
-    ? stockFootageQueries.filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
-    : [];
-  return list.length >= QUALITY_SPEC.stock.minBeats
-    ? { ...rest, stockFootageQueries: list.slice(0, QUALITY_SPEC.stock.maxBeats) }
-    : rest;
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return parsed;
+  const record = { ...(parsed as Record<string, unknown>) };
+
+  if ('stockFootageQueries' in record) {
+    const list = Array.isArray(record.stockFootageQueries)
+      ? record.stockFootageQueries.filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
+      : [];
+    if (list.length >= QUALITY_SPEC.stock.minBeats) {
+      record.stockFootageQueries = list.slice(0, QUALITY_SPEC.stock.maxBeats);
+    } else {
+      delete record.stockFootageQueries;
+    }
+  }
+
+  if ('shortScenes' in record) {
+    const shortScenes = normalizeShortScenes(
+      record.shortScenes,
+      record.stillScenePrompts,
+      record.stockFootageQueries,
+      record.stockFootageQuery,
+    );
+    if (shortScenes) {
+      record.shortScenes = shortScenes;
+    } else {
+      delete record.shortScenes;
+    }
+  }
+
+  if ('editorialCards' in record) {
+    const editorialCards = normalizeOptionalArray(record.editorialCards, (item) => {
+      const res = EditorialCardSpecSchema.safeParse(item);
+      return res.success ? res.data : null;
+    });
+    if (editorialCards) {
+      record.editorialCards = editorialCards;
+    } else {
+      delete record.editorialCards;
+    }
+  }
+
+  if ('continuityGroups' in record) {
+    const continuityGroups = normalizeOptionalArray(record.continuityGroups, (item) =>
+      typeof item === 'string' && item.trim().length > 0 ? item.trim().slice(0, 60) : null,
+    );
+    if (continuityGroups) {
+      record.continuityGroups = continuityGroups;
+    } else {
+      delete record.continuityGroups;
+    }
+  }
+
+  if ('focalBoxes' in record) {
+    const focalBoxes = normalizeOptionalArray(record.focalBoxes, (item) => {
+      const res = FocalBoxSchema.safeParse(item);
+      return res.success ? res.data : null;
+    });
+    if (focalBoxes) {
+      record.focalBoxes = focalBoxes;
+    } else {
+      delete record.focalBoxes;
+    }
+  }
+
+  return record;
 }
 
 // Per the decision doc's Section 5 ("Exact caption style Path A should
