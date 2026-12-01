@@ -107,6 +107,19 @@ export class UncertainSpendError extends NonTransientStageError {
   }
 }
 
+export const MAX_SCENE_KEY_LENGTH = 80;
+
+/**
+ * Bounds `sceneKey` to `@db.VarChar(80)` deterministically so multi-scene batch keys
+ * (e.g. 20+ failing scenes in `repair_verification`) never overflow Postgres.
+ */
+export function boundSceneKey(key: string | null | undefined): string | null {
+  if (!key) return null;
+  if (key.length <= MAX_SCENE_KEY_LENGTH) return key;
+  const hash = createHash('sha256').update(key).digest('hex').slice(0, 16);
+  return `${key.slice(0, MAX_SCENE_KEY_LENGTH - 17)}_${hash}`;
+}
+
 export function buildOperationKey(params: {
   runId: string;
   approvedInputRevision: string;
@@ -631,7 +644,7 @@ export const prismaSpendReservationStore: SpendReservationStore = {
                   pipelineRunId: item.pipelineRunId,
                   approvedInputRevision: item.approvedInputRevision,
                   operationKind: item.operationKind,
-                  sceneKey: item.sceneKey ?? null,
+                  sceneKey: boundSceneKey(item.sceneKey),
                   authorizedAttempt: item.authorizedAttempt,
                   status: 'reserved',
                   reservedUsd: item.reservedUsd.toFixed(6),

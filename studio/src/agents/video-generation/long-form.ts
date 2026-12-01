@@ -50,6 +50,7 @@ import { checkStills, strongerPrompt, type StillIssue } from './still-check';
 import { isCriticalSceneRequirement } from './text-policy';
 import { composeTextOverlay, verifyComposedOverlay } from './text-overlay';
 import {
+  boundSceneKey,
   buildOperationKey,
   createStillDispatchHooks,
   UncertainSpendError,
@@ -444,11 +445,12 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
           authorizedAttempt: params.attemptNumber,
         }),
       );
+      const batchSceneKey = boundSceneKey(`batch_${failing.map((f) => f.sceneIndex).join('_')}`) ?? 'batch';
       const verifyOpKey = buildOperationKey({
         runId: params.pipelineRunId,
         approvedInputRevision: sr?.approvedInputRevision ?? String(params.attemptNumber),
         operationKind: 'repair_verification',
-        sceneKey: `batch_${failing.map((f) => f.sceneIndex).join('_')}`,
+        sceneKey: batchSceneKey,
         authorizedAttempt: params.attemptNumber,
       });
 
@@ -476,7 +478,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
               pipelineRunId: params.pipelineRunId,
               approvedInputRevision: sr.approvedInputRevision,
               operationKind: 'repair_verification' as const,
-              sceneKey: `batch_${failing.map((f) => f.sceneIndex).join('_')}`,
+              sceneKey: batchSceneKey,
               authorizedAttempt: params.attemptNumber,
               reservedUsd: verifyEstUsd,
             },
