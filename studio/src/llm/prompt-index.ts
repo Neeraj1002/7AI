@@ -22,4 +22,5 @@ export const PROMPT_INDEX: Record<Purpose, string[]> = {
   'packaging-compare': [SYSTEM_PROMPTS, 'packaging/vision.ts'],
   'story-angles': [SYSTEM_PROMPTS, 'story-tests/angle-step.ts'],
   'story-pair-reader': [SYSTEM_PROMPTS, 'story-tests/angle-step.ts'],
+  'script-patch': [SYSTEM_PROMPTS, 'agents/script-generation/patch.ts', 'api/routers/runs.ts'],
 };

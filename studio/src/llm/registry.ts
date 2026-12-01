@@ -184,6 +184,15 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     reasoning: "off",
   },
 
+  // Sprint 7 Task 9: Gate 1 one-tap script patching from selected review findings.
+  // Uses the fast/cheap tier (claude-haiku-4-5) with the full script output ceiling (16,000) so long scripts fit.
+  "script-patch": {
+    provider: "anthropic",
+    model: "claude-haiku-4-5",
+    label: "Script Patch",
+    maxOutputTokens: 16_000,
+    reasoning: "off",
+  },
 
 };
 
