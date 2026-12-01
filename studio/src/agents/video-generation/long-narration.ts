@@ -3,7 +3,14 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { synthesizeSpeech, transcribe, resolveMediaPurpose, resolveNarrationDirection, type TranscriptSegment } from '../../media';
+import {
+  DEFAULT_TTS_VOICE,
+  synthesizeSpeech,
+  transcribe,
+  resolveMediaPurpose,
+  resolveNarrationDirection,
+  type TranscriptSegment,
+} from '../../media';
 import { resolvePairedQuoteVoice } from '../../media/voice-catalog.config';
 import { env } from '../../config/env';
 import { execFileWithAbort } from '../../run-pipeline/abort-exec';
@@ -210,6 +217,165 @@ export type ChapterSceneRoleSummary = {
   purposes?: string[];
 };
 
+export type SynthesizedSegment = {
+  speakerRole: SpeakerRole;
+  text: string;
+  voice: string | undefined;
+  audioPath: string;
+  characterCount: number;
+  ttsCostUsd: number;
+};
+
+export type SegmentedNarrationResult = {
+  audioPath: string;
+  characterCount: number;
+  costUsd: string;
+  primaryVoice: string | undefined;
+  quoteVoice: string | undefined;
+  usedQuoteVoice: boolean;
+  segments: SynthesizedSegment[];
+};
+
+async function synthesizeSegmentAudioChunk(params: {
+  label: string;
+  text: string;
+  voice: string | undefined;
+  direction: string | null | undefined;
+  speakerRole: SpeakerRole;
+  workDir: string;
+  onTtsPaid?: (info: { characterCount: number; ttsCostUsd: number }) => Promise<void> | void;
+}): Promise<{ audioPath: string; characterCount: number; ttsCostUsd: number; key: string }> {
+  const segTtsModel = resolveMediaPurpose('tts', params.voice).model;
+  const key = chunkKey(params.voice, segTtsModel, params.direction, params.text, params.speakerRole);
+  const audioPath = path.join(params.workDir, `${key}.mp3`);
+  const ttsMetaPath = path.join(params.workDir, `${key}.tts.json`);
+  let ttsMeta: { characterCount: number; ttsCostUsd: number } | undefined;
+  try {
+    ttsMeta = JSON.parse(await fs.readFile(ttsMetaPath, 'utf-8')) as { characterCount: number; ttsCostUsd: number };
+    await fs.access(audioPath);
+  } catch {
+    ttsMeta = undefined;
+  }
+  if (!ttsMeta) {
+    const tts = await withChunkRetry(`${params.label} TTS`, () =>
+      synthesizeSpeech(params.text, {
+        voice: params.voice,
+        ...(params.direction ? { direction: params.direction } : {}),
+      }),
+    );
+    await fs.copyFile(tts.audioPath, audioPath);
+    // MEDIA_STUB keeps the spoken text beside its audio; carry it along so the stub transcription still works.
+    await fs.copyFile(`${tts.audioPath}.stub-text.txt`, `${audioPath}.stub-text.txt`).catch(() => undefined);
+    ttsMeta = { characterCount: tts.characterCount, ttsCostUsd: Number(tts.costUsd) };
+    await fs.writeFile(ttsMetaPath, JSON.stringify(ttsMeta), 'utf-8');
+    await params.onTtsPaid?.(ttsMeta);
+  }
+  return { audioPath, characterCount: ttsMeta.characterCount, ttsCostUsd: ttsMeta.ttsCostUsd, key };
+}
+
+export async function synthesizeSegmentedNarration(params: {
+  text: string;
+  voice?: string;
+  quoteVoice?: string;
+  multiVoice?: boolean;
+  direction?: string | null;
+  workDir: string;
+  outputPath: string;
+  signal?: AbortSignal;
+}): Promise<SegmentedNarrationResult> {
+  const multiVoice = params.multiVoice ?? true;
+  const primaryForPairing = params.voice ?? DEFAULT_TTS_VOICE;
+  const candidateQuoteVoice = multiVoice
+    ? (params.quoteVoice ?? resolvePairedQuoteVoice(primaryForPairing))
+    : undefined;
+  const quoteVoice = candidateQuoteVoice && candidateQuoteVoice !== primaryForPairing ? candidateQuoteVoice : undefined;
+  const rawSegments = multiVoice
+    ? segmentChapterQuotes(params.text)
+    : [{ speakerRole: 'narrator' as const, text: params.text }];
+  const hasQuote = Boolean(quoteVoice && rawSegments.some((s) => s.speakerRole === 'quote'));
+
+  if (!hasQuote) {
+    const tts = await synthesizeSpeech(params.text, {
+      voice: params.voice,
+      ...(params.direction ? { direction: params.direction } : {}),
+    });
+    return {
+      audioPath: tts.audioPath,
+      characterCount: tts.characterCount,
+      costUsd: tts.costUsd,
+      primaryVoice: params.voice,
+      quoteVoice: undefined,
+      usedQuoteVoice: false,
+      segments: [
+        {
+          speakerRole: 'narrator',
+          text: params.text,
+          voice: params.voice,
+          audioPath: tts.audioPath,
+          characterCount: tts.characterCount,
+          ttsCostUsd: Number(tts.costUsd),
+        },
+      ],
+    };
+  }
+
+  await fs.mkdir(params.workDir, { recursive: true });
+  await fs.mkdir(path.dirname(params.outputPath), { recursive: true });
+
+  const segmentChunks: Array<{ speakerRole: SpeakerRole; text: string; voice: string | undefined }> = [];
+  for (const seg of rawSegments) {
+    const segVoice = seg.speakerRole === 'quote' ? quoteVoice : params.voice;
+    for (const piece of splitIntoChunks(seg.text)) {
+      segmentChunks.push({ speakerRole: seg.speakerRole, text: piece, voice: segVoice });
+    }
+  }
+
+  const pieces: string[] = [];
+  const synthesized: SynthesizedSegment[] = [];
+  let totalCharacters = 0;
+  let totalCostUsd = 0;
+
+  for (let i = 0; i < segmentChunks.length; i += 1) {
+    params.signal?.throwIfAborted();
+    if (i > 0) pieces.push(await silenceFile(params.workDir, CHUNK_GAP_SECONDS));
+    const { speakerRole, text, voice: segVoice } = segmentChunks[i];
+    const chunk = await synthesizeSegmentAudioChunk({
+      label: `segment ${i + 1}`,
+      text,
+      voice: segVoice,
+      direction: params.direction,
+      speakerRole,
+      workDir: params.workDir,
+    });
+    pieces.push(chunk.audioPath);
+    totalCharacters += chunk.characterCount;
+    totalCostUsd += chunk.ttsCostUsd;
+    synthesized.push({
+      speakerRole,
+      text,
+      voice: segVoice,
+      audioPath: chunk.audioPath,
+      characterCount: chunk.characterCount,
+      ttsCostUsd: chunk.ttsCostUsd,
+    });
+  }
+
+  await joinAudio(pieces, params.outputPath, params.signal, true);
+  if (env.MEDIA_STUB === '1') {
+    await fs.writeFile(`${params.outputPath}.stub-text.txt`, segmentChunks.map((c) => c.text).join(' '), 'utf-8');
+  }
+
+  return {
+    audioPath: params.outputPath,
+    characterCount: totalCharacters,
+    costUsd: totalCostUsd.toFixed(6),
+    primaryVoice: params.voice,
+    quoteVoice,
+    usedQuoteVoice: true,
+    segments: synthesized,
+  };
+}
+
 export async function narrateChapters(params: {
   chapters: ScriptChapter[];
   voice?: string;
@@ -226,7 +392,11 @@ export async function narrateChapters(params: {
   signal?: AbortSignal;
 }): Promise<LongNarration> {
   await fs.mkdir(params.workDir, { recursive: true });
-  const quoteVoice = params.multiVoice ? (params.quoteVoice ?? resolvePairedQuoteVoice(params.voice)) : undefined;
+  const primaryForPairing = params.voice ?? DEFAULT_TTS_VOICE;
+  const candidateQuoteVoice = params.multiVoice
+    ? (params.quoteVoice ?? resolvePairedQuoteVoice(primaryForPairing))
+    : undefined;
+  const quoteVoice = candidateQuoteVoice && candidateQuoteVoice !== primaryForPairing ? candidateQuoteVoice : undefined;
   const chunks: NarrationChunk[] = [];
   const words: TranscriptSegment[] = [];
   const pieces: string[] = [];
@@ -255,7 +425,7 @@ export async function narrateChapters(params: {
       chapterCount: params.chapters.length,
       scenePurposes: params.chapterSceneRoles?.[ci]?.purposes,
     });
-    const rawSegments = params.multiVoice
+    const rawSegments = params.multiVoice && quoteVoice
       ? segmentChapterQuotes(chapter.text)
       : [{ speakerRole: 'narrator' as const, text: chapter.text }];
     const segmentChunks: Array<{ speakerRole: SpeakerRole; text: string; voice: string | undefined }> = [];
@@ -290,30 +460,26 @@ export async function narrateChapters(params: {
         const label = `chapter ${ci + 1} chunk ${ki + 1}`;
         // The TTS call is paid for as soon as it returns: the audio and its cost are kept and booked
         // right away, so a failure in the Whisper call below cannot make a retry pay for it again.
-        const ttsMetaPath = path.join(params.workDir, `${key}.tts.json`);
-        let ttsMeta: { characterCount: number; ttsCostUsd: number } | undefined;
-        try {
-          ttsMeta = JSON.parse(await fs.readFile(ttsMetaPath, 'utf-8')) as { characterCount: number; ttsCostUsd: number };
-          await fs.access(audioPath);
-        } catch {
-          ttsMeta = undefined;
-        }
-        if (!ttsMeta) {
-          const tts = await withChunkRetry(`${label} TTS`, () =>
-            synthesizeSpeech(text, {
-              voice: segVoice,
-              ...(effectiveDirection ? { direction: effectiveDirection } : {}),
-            }),
-          );
-          await fs.copyFile(tts.audioPath, audioPath);
-          // MEDIA_STUB keeps the spoken text beside its audio; carry it along so the stub transcription still works.
-          await fs.copyFile(`${tts.audioPath}.stub-text.txt`, `${audioPath}.stub-text.txt`).catch(() => undefined);
-          ttsMeta = { characterCount: tts.characterCount, ttsCostUsd: Number(tts.costUsd) };
-          await fs.writeFile(ttsMetaPath, JSON.stringify(ttsMeta), 'utf-8');
-          totals.ttsCharacters += ttsMeta.characterCount;
-          totals.ttsCostUsd += ttsMeta.ttsCostUsd;
-          await params.onPaid?.({ chapterIndex: ci, chunkIndex: ki, ttsCharacters: ttsMeta.characterCount, ttsCostUsd: ttsMeta.ttsCostUsd, transcriptionSeconds: 0, transcriptionCostUsd: 0 });
-        }
+        const ttsChunk = await synthesizeSegmentAudioChunk({
+          label,
+          text,
+          voice: segVoice,
+          direction: effectiveDirection,
+          speakerRole,
+          workDir: params.workDir,
+          onTtsPaid: async (ttsMeta) => {
+            totals.ttsCharacters += ttsMeta.characterCount;
+            totals.ttsCostUsd += ttsMeta.ttsCostUsd;
+            await params.onPaid?.({
+              chapterIndex: ci,
+              chunkIndex: ki,
+              ttsCharacters: ttsMeta.characterCount,
+              ttsCostUsd: ttsMeta.ttsCostUsd,
+              transcriptionSeconds: 0,
+              transcriptionCostUsd: 0,
+            });
+          },
+        });
         const size = (await fs.stat(audioPath)).size;
         if (size > WHISPER_MAX_BYTES) {
           throw new NonTransientStageError(
@@ -322,8 +488,8 @@ export async function narrateChapters(params: {
         }
         const asr = await withChunkRetry(`${label} transcription`, () => transcribe(audioPath));
         meta = {
-          characterCount: ttsMeta.characterCount,
-          ttsCostUsd: ttsMeta.ttsCostUsd,
+          characterCount: ttsChunk.characterCount,
+          ttsCostUsd: ttsChunk.ttsCostUsd,
           words: asr.segments,
           transcriptionSeconds: asr.audioDurationSeconds,
           transcriptionCostUsd: Number(asr.costUsd),

@@ -1,10 +1,12 @@
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
-import { synthesizeSpeech, transcribe, resolveMediaPurpose, resolveNarrationDirection, type TranscriptSegment } from '../../media';
+import { transcribe, resolveMediaPurpose, resolveNarrationDirection, type TranscriptSegment } from '../../media';
+import { synthesizeSegmentedNarration } from './long-narration';
 import { buildStockShotList, normalizeStockClipToSegment } from './stock-shotlist';
 import { searchStockFootage } from '../../stock-footage';
 import { generateStills } from '../../ai-visuals';
@@ -83,6 +85,9 @@ export const VideoGenerationOutputSchema = z.object({
   frameCount: z.number().nullable().optional(),
   chapterTimings: z.array(z.object({ title: z.string(), startSec: z.number(), endSec: z.number() })).optional(),
   subtitlesPath: z.string().optional(),
+  voice: z.string().optional(),
+  quoteVoice: z.string().optional(),
+  usedQuoteVoice: z.boolean().optional(),
   // Long-form: the narration pace actually measured, to keep the script-length target calibrated.
   scriptWordCount: z.number().optional(),
   narrationSeconds: z.number().optional(),
@@ -156,6 +161,9 @@ export type VideoGenerationUsage = {
     ttsModel: string;
     ttsCharacterCount: number;
     ttsCostUsd: string;
+    ttsVoice?: string;
+    quoteVoice?: string;
+    usedQuoteVoice?: boolean;
     transcriptionProvider: string;
     transcriptionModel: string;
     transcriptionAudioDurationSeconds: number;
@@ -566,14 +574,32 @@ export async function generateVideo(params: {
   // caption style, visual source, and footage/scene prompts all come from
   // it, per docs/decisions/VIDEO_GENERATION_LOOP_AND_VISUAL_STRATEGY.md
   // Section 2 and Sprint 2 Task 2 (E2).
+  const outputDir = path.resolve(DATA_DIR, 'videos', params.pipelineRunId);
+  await fs.mkdir(outputDir, { recursive: true });
+
   const effectiveDirection = resolveNarrationDirection({
     voice: params.voice,
     presetKey: params.presetKey,
   });
-  const tts = await synthesizeSpeech(params.scriptText, {
+  const narrationKey = crypto
+    .createHash('sha256')
+    .update([params.voice ?? '', effectiveDirection ?? '', params.scriptText].join('\u0000'))
+    .digest('hex')
+    .slice(0, 16);
+  const tts = await synthesizeSegmentedNarration({
+    text: params.scriptText,
     voice: params.voice,
-    ...(effectiveDirection ? { direction: effectiveDirection } : {}),
+    multiVoice: true,
+    direction: effectiveDirection,
+    workDir: path.join(outputDir, 'narration'),
+    outputPath: path.join(outputDir, `${params.attemptNumber}-narration-${narrationKey}.mp3`),
+    signal: params.signal,
   });
+  if (tts.usedQuoteVoice) {
+    console.log(
+      `[video_generation] run ${params.pipelineRunId} attempt ${params.attemptNumber}: Short narration multi-voice (${tts.segments.length} segments, voice=${tts.primaryVoice ?? 'default'}, quoteVoice=${tts.quoteVoice})`,
+    );
+  }
   if (params.spend) {
     const entry = resolveMediaPurpose('tts', params.voice);
     params.spend.ttsProvider = entry.provider;
@@ -593,9 +619,6 @@ export async function generateVideo(params: {
   if (voiceMismatch) throw new NonTransientStageError(voiceMismatch);
   // Bugs Closure 2 (P8): the short hold after the last spoken word.
   const tailSeconds = END_TAIL_SECONDS;
-
-  const outputDir = path.resolve(DATA_DIR, 'videos', params.pipelineRunId);
-  await fs.mkdir(outputDir, { recursive: true });
 
   const assFilename = `${params.attemptNumber}.ass`;
   const videoFilename = `${params.attemptNumber}.mp4`;
@@ -1444,6 +1467,9 @@ export async function generateVideo(params: {
       narrationSeconds: Number(voiceSeconds.toFixed(2)),
       aspectRatio: '9:16',
       plan: params.plan,
+      ...(tts.primaryVoice && { voice: tts.primaryVoice }),
+      ...(tts.usedQuoteVoice && tts.quoteVoice && { quoteVoice: tts.quoteVoice }),
+      usedQuoteVoice: tts.usedQuoteVoice,
       ...(audioBedTrack && { audioBeds: [audioBedTrack.label] }),
       ...(bedCredits.length > 0 && { bedCredits }),
     },
@@ -1478,6 +1504,9 @@ export async function generateVideo(params: {
         ttsModel: ttsEntry.model,
         ttsCharacterCount: tts.characterCount,
         ttsCostUsd: tts.costUsd,
+        ...(tts.primaryVoice && { ttsVoice: tts.primaryVoice }),
+        ...(tts.usedQuoteVoice && tts.quoteVoice && { quoteVoice: tts.quoteVoice }),
+        usedQuoteVoice: tts.usedQuoteVoice,
         transcriptionProvider: transcriptionEntry.provider,
         transcriptionModel: transcriptionEntry.model,
         transcriptionAudioDurationSeconds: asr.audioDurationSeconds,
