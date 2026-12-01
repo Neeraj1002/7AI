@@ -2,7 +2,7 @@
 
 **Date**: 2026-12-01
 **Status**: Complete
-**Branch / worktree / PR**: `SPRINT7_TASK8_FE` / `D:/Study Material/7AI-SPRINT7_TASK8_FE` / *(PR number recorded after push)*
+**Branch / worktree / PR**: `SPRINT7_TASK8_FE` / `D:/Study Material/7AI-SPRINT7_TASK8_FE` / PR #179 (`https://github.com/Neeraj1002/7AI/pull/179`)
 **Task doc**: committed in `f77e443` (`SPRINT7_TASK8_FE_DOC: add task doc`); revisions picked up: `r1` (identical to source)
 **Files Created**: 4 (`app/lib/new-brief-options.ts`, `app/lib/new-brief-options.test.ts`, `app/components/NewBriefScreen.test.ts`, `docs/execution/sprint7/reports/task8.md`)
 **Files Modified**: 13 (`app/lib/pipeline-options.ts`, `app/app/(app)/new-brief.tsx`, `app/components/EditSettingsSheet.tsx`, `app/app/(app)/channel/[id]/profile.tsx`, `app/app/(app)/run/[id].tsx`, `studio/src/api/routers/channels.ts`, `studio/src/api/routers/runs.ts`, `studio/src/run-pipeline/resolved-options.ts`, `studio/src/run-pipeline/run-settings.ts`, `studio/src/api/routers/channels.default-voice.test.ts`, `studio/src/api/routers/runs.long-form.test.ts`, `studio/src/run-pipeline/resolved-options.test.ts`, `studio/src/run-pipeline/run-settings.test.ts`)
