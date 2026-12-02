@@ -214,3 +214,21 @@ describe('Short planner previousPlan reuse on fixNotes retries (R2)', () => {
       .toBe(stillCacheKey({ model: 'm', size: '1024x1536', quality: 'low', prompt: previousPlan.stillScenePrompts[2] }));
   });
 });
+
+import { extractBriefVisualCues } from './plan';
+
+describe('extractBriefVisualCues', () => {
+  it('extracts visual/card instructions while skipping sources/facts and capping length', () => {
+    const cues = extractBriefVisualCues([
+      'Topic: 1994 Caribbean Cup match.',
+      'Pictures: Use a place-date-lower-third card ("Saint Michael, Barbados", "January 27, 1994") and a split-compare card.',
+      'Constraint: 110 words.',
+      'Facts: 1. Barbados beat Grenada.',
+      'Sources: https://example.com/match',
+    ].join('\n'));
+    expect(cues).toContain('place-date-lower-third');
+    expect(cues).toContain('split-compare');
+    expect(cues).not.toContain('https://example.com');
+    expect(cues).not.toContain('Constraint:');
+  });
+});

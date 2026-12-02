@@ -76,7 +76,7 @@ import type { ScriptChapter } from '../agents/script-generation/long-form';
 import { createStillsProgressReporter } from './stills-progress';
 import { logFfmpegVersion } from '../media/ffmpeg-version';
 import { generateVideo, type VideoArtifacts, type VideoGenerationOutput, type VideoGenerationUsage } from '../agents/video-generation';
-import { planVideoProduction, computeDesiredStillCount, AUDIO_LAYERS, type AudioLayer, type ProductionPlan, type VisualSource } from '../agents/video-generation/plan';
+import { extractBriefVisualCues, planVideoProduction, computeDesiredStillCount, AUDIO_LAYERS, type AudioLayer, type ProductionPlan, type VisualSource } from '../agents/video-generation/plan';
 import { reviewVideo, MAX_VIDEO_REGEN_ATTEMPTS } from '../agents/video-intelligence';
 import { TIMING_FAILURE_CODES } from '../agents/video-intelligence/quality-metrics';
 import { measureQualityMetrics } from '../agents/video-intelligence/quality-metrics';
@@ -1007,6 +1007,7 @@ export async function runVideoGenerationStage(
         },
         chapters: sanctionedChapters as ScriptChapter[],
         topic: run.intakeParsed!.topic,
+        ...(extractBriefVisualCues(run.briefText) && { briefVisualCues: extractBriefVisualCues(run.briefText) }),
         targetSeconds: config.targetSeconds,
         secondsPerStill: config.visualSecondsPerStill,
         audioLayerOverride: resolveAudioLayerOverride(config.audioDefaultMoodTag ?? undefined),
@@ -1048,6 +1049,7 @@ export async function runVideoGenerationStage(
         retryGuard: makeLlmRetryGuard(run),
         scriptText: sanctionedScriptText,
         topic: run.intakeParsed!.topic,
+        ...(extractBriefVisualCues(run.briefText) && { briefVisualCues: extractBriefVisualCues(run.briefText) }),
         fixNotes: fixNotes ?? undefined,
         ...(previousPlanForRetry && { previousPlan: previousPlanForRetry }),
         visualNegativePrompt: config.visualNegativePrompt,

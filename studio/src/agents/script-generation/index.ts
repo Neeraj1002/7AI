@@ -249,6 +249,21 @@ function withCompletedCalls(error: unknown, calls: LLMResponse[]): unknown {
 
 type ParsedReply ={ ok: true; output: ScriptGenerationOutput } | { ok: false; failure: ReplyFailure };
 
+const INTERNAL_PACING_TOKEN_RE =
+  /(?:^|\s)(?:\[(?:reveal[- ]hold|hook[- ]fast|explanatory[- ]hold|escalation)\]|(?:reveal[- ]hold|hook[- ]fast|explanatory[- ]hold)[.!?]?)(?=\s|$)/gi;
+
+/**
+ * Strips leaked internal planner/pacing tokens (e.g. `Reveal hold.`, `reveal-hold`,
+ * `hook-fast`, `explanatory-hold`) from spoken narration text so TTS never reads them aloud.
+ */
+export function stripInternalPacingTokens(text: string): string {
+  return text
+    .replace(INTERNAL_PACING_TOKEN_RE, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .trim();
+}
+
 function parseScriptReply(llm: LLMResponse): ParsedReply {
   let parsedJson: unknown;
   try {
@@ -261,7 +276,13 @@ function parseScriptReply(llm: LLMResponse): ParsedReply {
   if (!result.success) {
     return { ok: false, failure: { what: 'output failed schema validation', cause: result.error, parseError: result.error.message } };
   }
-  return { ok: true, output: result.data };
+  return {
+    ok: true,
+    output: {
+      ...result.data,
+      scriptText: stripInternalPacingTokens(result.data.scriptText),
+    },
+  };
 }
 
 // Bugs Task 11 (R3) - schema-constrained output is the primary path: the provider's decoder escapes quotes and
@@ -332,7 +353,10 @@ function parseLongScriptReply(llm: LLMResponse, bounds: ChapterBounds): ParsedLo
       },
     };
   }
-  const chapters: ScriptChapter[] = result.data.chapters.map((c) => ({ title: c.title.trim(), text: c.text.trim() }));
+  const chapters: ScriptChapter[] = result.data.chapters.map((c) => ({
+    title: c.title.trim(),
+    text: stripInternalPacingTokens(c.text),
+  }));
   // scriptText is the concatenation of the chapter texts; the SRT is built from the script
   // itself later, so the model is not asked for caption text.
   return { ok: true, output: { scriptText: joinChapterTexts(chapters), captions: '', hashtags: result.data.hashtags, chapters } };

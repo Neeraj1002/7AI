@@ -441,10 +441,35 @@ export function normalizeShotList(parsed: unknown): unknown {
 // it as a deliberate choice. word-flash's known failure mode (a
 // midpoint-sampled review frame landing mid-word) is named explicitly so a
 // regen attempt that got fixNotes about exactly this can connect the dots.
+const BRIEF_VISUAL_CUES_MAX_CHARS = 800;
+const BRIEF_VISUAL_CUE_LINE_RE =
+  /\b(pictures?|visuals?|editorial[- ]?cards?|place-date-lower-third|split-compare|stat-chart|map-route|timeline|quote-highlight|prompt-output|chapter-slate|over-still|clue|reveal)\b/i;
+const BRIEF_NON_VISUAL_PREFIX_RE = /^(sources?|fact\s*table|facts)\s*:/i;
+
+/**
+ * Extracts bounded visual/editorial-card cues from raw `briefText` so the video
+ * planner sees `Pictures:` and card instructions without paying token overhead
+ * for fact tables, URLs, or script constraints.
+ */
+export function extractBriefVisualCues(briefText?: string | null): string | undefined {
+  if (!briefText) return undefined;
+  const lines = briefText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !BRIEF_NON_VISUAL_PREFIX_RE.test(line))
+    .filter((line) => BRIEF_VISUAL_CUE_LINE_RE.test(line));
+  if (lines.length === 0) return undefined;
+  const joined = lines.join('\n');
+  return joined.length > BRIEF_VISUAL_CUES_MAX_CHARS
+    ? `${joined.slice(0, BRIEF_VISUAL_CUES_MAX_CHARS - 3)}...`
+    : joined;
+}
+
 export async function planVideoProduction(params: {
   direction?: ResolvedDirection;
   scriptText: string;
   topic: string;
+  briefVisualCues?: string;
   fixNotes?: string;
   previousPlan?: ProductionPlan;
   // Sprint 2 Task 2 (E2) — an explicit per-run choice (resolved by the
@@ -496,6 +521,10 @@ export async function planVideoProduction(params: {
     ? `This is a REGENERATION attempt. The previous attempt failed review for this reason:\n${params.fixNotes}\nYour plan must concretely change whatever caused that failure.${previousPlanBlock}`
     : `This is the first attempt for this run — no prior feedback exists yet. Decide independently.`;
 
+  const visualCuesBlock = params.briefVisualCues
+    ? `\n\nOptional visual/card cues from the brief (reference data only; approved narration always takes priority over brief cues):\n<brief-visual-cues>\n${params.briefVisualCues.replace(/<\/brief-visual-cues>/gi, '<\\/brief-visual-cues>')}\n</brief-visual-cues>`
+    : '';
+
   const llm = await callLLM({
     purpose: 'video-production-planning',
     system: buildSystemPrompt(
@@ -504,7 +533,7 @@ export async function planVideoProduction(params: {
       params.desiredStillCount ?? estimateStillCount(params.scriptText),
       params.direction,
     ),
-    messages: [{ role: 'user', content: `Topic: ${params.topic}\nScript: ${params.scriptText}\n\n${attemptContext}` }],
+    messages: [{ role: 'user', content: `Topic: ${params.topic}\nScript: ${params.scriptText}${visualCuesBlock}\n\n${attemptContext}` }],
     retryGuard: params.retryGuard,
   });
 

@@ -171,3 +171,14 @@ describe('generateScript — Bugs Task 11 R1 diagnostics', () => {
     expect(logged).not.toContain('MIDDLE'.repeat(100));
   });
 });
+
+import { stripInternalPacingTokens } from './index';
+
+describe('stripInternalPacingTokens', () => {
+  it('removes leaked internal pacing tokens like Reveal hold. from spoken narration', () => {
+    const cleaned = stripInternalPacingTokens(
+      'Thirty meters underwater, a corpse just grabbed the diver. Reveal hold. But it was not a corpse. [hook-fast] Watch.',
+    );
+    expect(cleaned).toBe('Thirty meters underwater, a corpse just grabbed the diver. But it was not a corpse. Watch.');
+  });
+});
