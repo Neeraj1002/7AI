@@ -82,8 +82,7 @@ export async function executeVisualRepair(params: ExecuteRepairParams): Promise<
   for (const segment of prepared.unchangedChapters) {
     await verifyFile(segment.path, segment.sha256, 'unchanged chapter');
   }
-  for (const [i, scene] of mapping.scenes.entries()) {
-    if (!isLong && params.baselineOutput.plan?.visualSource === 'hybrid' && params.baselineOutput.plan.shortScenes?.[i]?.visualKind === 'stock-clip') continue;
+  for (const scene of mapping.scenes) {
     const image = await assertActualUnder(assetRoot, scene.imagePath);
     if (await inspect(image, imgDims) !== scene.imageSha256) {
       throw new NonTransientStageError(`Visual repair baseline image changed after eligibility check: ${scene.sceneId}`);

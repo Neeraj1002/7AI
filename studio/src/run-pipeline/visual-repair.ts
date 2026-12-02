@@ -241,6 +241,9 @@ export async function prepareVisualRepair(input: RepairBaselineInput): Promise<P
     if (!ProductionPlanSchema.safeParse(plan).success || !plan.sceneMeanings) return fail('baseline lacks a valid stable scene contract');
   } else {
     if (!plan || (plan.visualSource !== 'ai-stills' && plan.visualSource !== 'hybrid') || !(plan.stillScenePrompts?.length ?? 0)) return fail('baseline is not a short AI-stills render');
+    if (plan.shortScenes?.some(s => s.visualKind === 'stock-clip') || plan.editorialCards?.some(c => c && c.kind !== 'place-date-lower-third')) {
+      return fail('baseline contains non-still segments unsupported by targeted visual repair');
+    }
     if (!ProductionPlanSchema.safeParse(plan).success) return fail('baseline lacks a valid stable scene contract');
   }
   const inputDefects = input.defects ?? (input.defect ? [input.defect] : []);
@@ -285,8 +288,7 @@ export async function prepareVisualRepair(input: RepairBaselineInput): Promise<P
   const videoSha256 = sha256Bytes(await bytes(baselineVideo));
   const inspect = input.inspect ?? inspectImage;
   const imgDims = stillDimensionsForKind(videoKind);
-  for (const [i, mapped] of mapping.scenes.entries()) {
-    if (!isLong && plan.visualSource === 'hybrid' && plan.shortScenes?.[i]?.visualKind === 'stock-clip') continue;
+  for (const mapped of mapping.scenes) {
     const p = await assertActualUnder(input.rootDir ?? DATA_DIR, mapped.imagePath);
     const hash = await inspect(p, imgDims);
     if (hash !== mapped.imageSha256) fail(`baseline image changed: ${mapped.sceneId}`);

@@ -233,3 +233,26 @@ it('reserves N targeted_repair operations plus 1 repair_verification atomically 
   expect(releasedKeys).toHaveLength(1);
   expect(replacementCalls).toBe(2);
 });
+
+it('rejects targeted_repair for a hybrid Short containing a stock-clip scene so state-machine falls back to previousPlan', async () => {
+  const f = await fixture();
+  const hybridPlan: ProductionPlan = {
+    visualSource: 'hybrid',
+    stockFootageQuery: 'bridge',
+    stillScenePrompts: ['red bridge', 'blue bridge'],
+    shortScenes: [
+      { words: 'red bridge', prompt: 'red bridge', visualKind: 'ai-still' },
+      { words: 'blue bridge', visualKind: 'stock-clip', stockQuery: 'blue bridge' },
+    ],
+    captionStyle: 'phrase-grouped',
+    audioLayer: 'none',
+    pacingNotes: 'two beats',
+    rationale: 'hybrid test',
+  };
+  await expect(prepareVisualRepair({
+    ...f.input,
+    videoKind: 'short',
+    previousOutput: { ...f.input.previousOutput, videoKind: 'short', plan: hybridPlan },
+    defects: [{ sceneId: 'short:0', timestampSeconds: 0.2, kind: 'artifact', reason: 'blur', requiredVisualConstraints: ['sharp'] }],
+  })).rejects.toThrow(/non-still segments unsupported/);
+});

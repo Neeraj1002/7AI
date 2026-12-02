@@ -39,7 +39,6 @@
 
 - `studio/src/prompts/system-prompts.ts`
 - `studio/src/agents/prompt-goldens.json`
-- `studio/src/agents/script-generation/__snapshots__/prompt.test.ts.snap`
 - `studio/src/agents/video-intelligence/index.ts`
 - `studio/src/agents/video-intelligence/review-not-run.test.ts`
 - `studio/src/agents/video-generation/plan.ts`
