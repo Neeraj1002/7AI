@@ -49,7 +49,17 @@ function mapOpenAiError(error: unknown, context: Record<string, unknown>): Error
     }
     return new NonTransientStageError(`OpenAI image generation failed: ${error.message}`, error, context);
   }
-  return new NonTransientStageError('OpenAI image generation failed with an unrecognized error', error, context);
+  const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  context.rawErrorMessage = detail;
+  const isTransientConnection =
+    error instanceof Error &&
+    /APIConnection|Timeout|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|UND_ERR_|fetch failed|socket hang up/i.test(
+      `${error.name} ${error.message}`,
+    );
+  if (isTransientConnection) {
+    return new TransientStageError(`OpenAI image generation failed (retryable connection error): ${detail}`, error, context);
+  }
+  return new NonTransientStageError(`OpenAI image generation failed (${detail})`, error, context);
 }
 
 // Portrait, closest of the GPT image models' fixed sizes to the project's
@@ -68,7 +78,7 @@ const RATE_LIMIT_DEFAULT_WAIT_MS = 15_000;
 const RATE_LIMIT_BASE_WAIT_MS = 10_000;
 const RATE_LIMIT_MAX_WAIT_MS = 60_000;
 const RATE_LIMIT_MAX_JITTER_MS = 3_000;
-const DEFAULT_ADAPTIVE_INTERVAL_MS = 5_000;
+const DEFAULT_ADAPTIVE_INTERVAL_MS = 12_000;
 
 export function rateLimitWaitMs(message: string): number {
   const m = /try again in (\d+(?:\.\d+)?)\s*(ms|s)(?![a-z])/i.exec(message);
