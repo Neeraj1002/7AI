@@ -887,18 +887,32 @@ export function createStillDispatchHooks(params: {
     const key = idempotencyKeys[info.index];
     if (!key) return;
     dispatchedKeys.delete(key);
-    await ctx.store.settle(key, {
-      actualUsd: info.costUsd,
-      provider: 'openai',
-      model: info.model,
-      providerRequestId: info.requestId ?? key,
-    });
+    try {
+      await ctx.store.settle(key, {
+        actualUsd: info.costUsd,
+        provider: 'openai',
+        model: info.model,
+        providerRequestId: info.requestId ?? key,
+      });
+    } catch (error) {
+      // The image is already generated, cached to disk, and booked via onStillPaid;
+      // a missing reservation row must never crash the rest of the batch.
+      console.warn(
+        `[spend-reservations] settle warning for ${key}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   };
 
   const markPendingUncertain = async (error: unknown) => {
     const msg = error instanceof Error ? error.message : String(error);
     for (const key of dispatchedKeys) {
-      await ctx.store.markUncertain(key, msg);
+      try {
+        await ctx.store.markUncertain(key, msg);
+      } catch (err) {
+        console.warn(
+          `[spend-reservations] markUncertain warning for ${key}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
     dispatchedKeys.clear();
   };
