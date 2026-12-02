@@ -1072,7 +1072,7 @@ export async function generateVideo(params: {
       .map((k, i) => (k !== 'stock-clip' && !isStandaloneEditorialCard(params.plan.editorialCards?.[i]) ? i : -1))
       .filter((i) => i >= 0);
     const aiPrompts = applyFrameZero(
-      aiIdx.map((i) => shortScenes[i].prompt ?? shortScenes[i].words),
+      aiIdx.map((i) => shortScenes[i].prompt ?? params.plan.stillScenePrompts?.[i] ?? shortScenes[i].words),
       aiIdx[0] === 0 ? params.opening?.firstStillPrompt : undefined,
     );
     const stillHooks = params.spendReservation && aiIdx.length > 0

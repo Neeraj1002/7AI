@@ -7,12 +7,13 @@ vi.hoisted(() => {
   process.env.AI_VISUALS_STUB = '1';
 });
 
-const callsLog = vi.hoisted(() => ({ fresh: 0, sizes: [] as string[] }));
+const callsLog = vi.hoisted(() => ({ fresh: 0, sizes: [] as string[], prompts: [] as string[] }));
 vi.mock('../../ai-visuals', async () => {
   const stub = await import('../../ai-visuals/stub');
   return {
     generateStills: async (params: { scenePrompts: string[]; size?: string; onStillGenerated?: (info: { index: number; costUsd: number; model: string }) => Promise<void> | void } & Record<string, unknown>) => {
       const result = await stub.stubGenerateStills(params as never);
+      callsLog.prompts.push(...params.scenePrompts);
       for (const [i] of params.scenePrompts.entries()) {
         callsLog.fresh += 1;
         if (params.size) callsLog.sizes.push(params.size);
@@ -291,6 +292,47 @@ describe('Shorts multi-voice quote narration (R2)', () => {
     expect(repaired.usage.metadata.aiVisualsStillCount).toBe(1);
     const stat = await fs.stat(repaired.output.videoPath);
     expect(stat.size).toBeGreaterThan(1000);
+    await removeRunWorkFiles(runId);
+    await fs.rm(path.join(DATA_DIR, 'videos', runId), { recursive: true, force: true });
+  }, 120_000);
+
+  it('hybrid Short falls back to stillScenePrompts[i] rather than shortScenes[i].words when shortScenes[i].prompt is omitted', async () => {
+    const { removeRunWorkFiles } = await import('../../ai-visuals/cache');
+    const runId = `shorts-hybrid-prompt-fallback-${Date.now()}`;
+    runIds.push(runId);
+    callsLog.fresh = 0;
+    callsLog.prompts = [];
+
+    const result = await generateVideo({
+      pipelineRunId: runId,
+      attemptNumber: 1,
+      voice: 'coral',
+      scriptText: 'The old stone bridge still carries every cart that crosses the river today.',
+      brandAssets: { captionsEnabled: false } as never,
+      plan: {
+        visualSource: 'hybrid',
+        stockFootageQuery: 'stone bridge',
+        stillScenePrompts: [
+          'Detailed visual description of an ancient stone bridge at dawn',
+          'Detailed visual description of a wooden cart crossing the river',
+        ],
+        shortScenes: [
+          { words: 'The old stone bridge', visualKind: 'ai-still' },
+          { words: 'still carries every cart', visualKind: 'ai-still' },
+        ],
+        captionStyle: 'phrase-grouped',
+        audioLayer: 'none',
+        pacingNotes: 'steady',
+        rationale: 'hybrid prompt fallback test',
+      },
+    });
+
+    expect(callsLog.fresh).toBe(2);
+    expect(callsLog.prompts.some((p) => p.includes('Detailed visual description of an ancient stone bridge at dawn'))).toBe(true);
+    expect(callsLog.prompts.some((p) => p.includes('Detailed visual description of a wooden cart crossing the river'))).toBe(true);
+    expect(callsLog.prompts.some((p) => p.startsWith('The old stone bridge'))).toBe(false);
+    expect(callsLog.prompts.some((p) => p.startsWith('still carries every cart'))).toBe(false);
+    expect((await fs.stat(result.output.videoPath)).size).toBeGreaterThan(1000);
     await removeRunWorkFiles(runId);
     await fs.rm(path.join(DATA_DIR, 'videos', runId), { recursive: true, force: true });
   }, 120_000);
