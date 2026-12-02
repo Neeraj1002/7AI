@@ -166,5 +166,51 @@ describe('Short planner Layer 2 prompt guidance (R3)', () => {
     expect(prompt).toContain('"split-compare"');
     expect(prompt).toContain('3–6 exact consecutive spoken words');
     expect(prompt).toContain('NEVER a word count number');
+    expect(prompt).toContain('keep every unaffected scene');
+  });
+});
+
+describe('Short planner previousPlan reuse on fixNotes retries (R2)', () => {
+  beforeEach(() => {
+    llmMock.callLLM.mockReset();
+  });
+
+  it('serializes previousPlan in <previous_plan> when fixNotes is present and preserves stillCacheKey on unchanged scenes', async () => {
+    const { stillCacheKey } = await import('../../ai-visuals/cache');
+    const previousPlan = {
+      visualSource: 'ai-stills' as const,
+      stockFootageQuery: 'ocean waves',
+      stillScenePrompts: ['Scene zero prompt', 'Scene one prompt', 'Scene two prompt'],
+      captionStyle: 'word-flash' as const,
+      audioLayer: 'calm' as const,
+      pacingNotes: 'Steady',
+      rationale: 'Attempt 1',
+    };
+    const updatedPlan = {
+      ...previousPlan,
+      stillScenePrompts: ['Scene zero prompt', 'Scene one repaired prompt', 'Scene two prompt'],
+      captionStyle: 'phrase-grouped' as const,
+      rationale: 'Fixed scene 1 and caption style',
+    };
+    llmMock.callLLM.mockResolvedValueOnce({
+      text: JSON.stringify(updatedPlan),
+      model: 'test-model',
+      provider: 'test',
+    });
+
+    const { plan } = await planVideoProduction({
+      topic: 'Ocean',
+      scriptText: 'Ocean script',
+      fixNotes: 'Scene 1 had an artifact; switch off word-flash.',
+      previousPlan,
+    });
+
+    const userMsg = llmMock.callLLM.mock.calls[0][0].messages[0].content as string;
+    expect(userMsg).toContain('<previous_plan>');
+    expect(userMsg).toContain('Scene zero prompt');
+    expect(stillCacheKey({ model: 'm', size: '1024x1536', quality: 'low', prompt: plan.stillScenePrompts![0] }))
+      .toBe(stillCacheKey({ model: 'm', size: '1024x1536', quality: 'low', prompt: previousPlan.stillScenePrompts[0] }));
+    expect(stillCacheKey({ model: 'm', size: '1024x1536', quality: 'low', prompt: plan.stillScenePrompts![2] }))
+      .toBe(stillCacheKey({ model: 'm', size: '1024x1536', quality: 'low', prompt: previousPlan.stillScenePrompts[2] }));
   });
 });

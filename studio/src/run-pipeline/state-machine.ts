@@ -112,12 +112,12 @@ import { recordSnapshot } from '../agents/performance-analytics';
 import { env } from '../config/env';
 import { DATA_DIR } from '../config/paths';
 import { SceneMappingSchema, RepairReceiptSchema, prepareVisualRepair, inspectImage,
-  hasUsedLocalRepair, type PreparedRepair, type VisualDefect } from './visual-repair';
+  hasUsedLocalRepair, maxVisualDefectsForKind, stillDimensionsForKind, stillSizeForKind,
+  type PreparedRepair, type VisualDefect } from './visual-repair';
 import { executeVisualRepair } from './visual-repair-render';
 import { prismaVisualRepairRecordStore } from '../models/repositories/visual-repair-record.repository';
 import { generateStills } from '../ai-visuals';
 import { stillsCacheDir } from '../ai-visuals/cache';
-import { STILL_SIZE_LANDSCAPE } from '../ai-visuals/sizes';
 import { STAGE_NAMES } from '../types';
 import type { CreatePipelineRunInput, IntakeParsed, PipelineRun, StageName } from '../types';
 
@@ -855,14 +855,17 @@ export async function runVideoGenerationStage(
   // A located failure can select one visual-only revision. Eligibility is
   // checked before stage creation or a provider call. Missing/stale assets
   // leave the existing bounded full-generation path in place.
+  const repairVideoKind: 'short' | 'long' = isLong ? 'long' : 'short';
+  const maxDefectsForRepair = maxVisualDefectsForKind(repairVideoKind);
   let repairPrepared: PreparedRepair | undefined;
   let repairBaselineOutput: VideoGenerationOutput | undefined;
   let repairUnavailable: string | undefined;
-  if (isLong && previousAttempt && attemptNumber <= MAX_VIDEO_REGEN_ATTEMPTS + 1) {
+  if (previousAttempt && attemptNumber <= MAX_VIDEO_REGEN_ATTEMPTS + 1) {
     const previousReview = await findLatestAttempt(runId, 'video_review');
     const reviewOutput = previousReview?.status === 'completed' ? previousReview.output as
       { verdict?: string; visualDefects?: VisualDefect[] } | null : null;
-    if (reviewOutput?.verdict === 'fail' && reviewOutput.visualDefects?.length === 1) {
+    if (reviewOutput?.verdict === 'fail' && reviewOutput.visualDefects &&
+        reviewOutput.visualDefects.length >= 1 && reviewOutput.visualDefects.length <= maxDefectsForRepair) {
       try {
         const completedBaseline = previousAttempt.status === 'completed'
           ? previousAttempt : await findLatestCompletedAttempt(runId, 'video_generation');
@@ -875,21 +878,28 @@ export async function runVideoGenerationStage(
           throw new NonTransientStageError('Visual defect review does not belong to the completed baseline video');
         }
         repairPrepared = await prepareVisualRepair({ runId, baselineAttempt: completedBaseline.attemptNumber,
-          repairAttempt: attemptNumber, previousInput: completedBaseline.input as typeof stageInput,
+          repairAttempt: attemptNumber, videoKind: repairVideoKind,
+          previousInput: completedBaseline.input as typeof stageInput,
           currentInput: stageInput, previousOutput: completedBaseline.output as VideoGenerationOutput,
-          defect: reviewOutput.visualDefects[0],
+          defects: reviewOutput.visualDefects,
           sceneStyle: { stylePrompt: config.visualStylePrompt, negativePrompt: config.visualNegativePrompt,
             safetyNegatives: env.AI_VISUALS_SAFETY_NEGATIVES_ENABLED === '1', allowBrandMarks: briefAllowsBrandMarks(run.briefText) } });
         repairBaselineOutput = completedBaseline.output as VideoGenerationOutput;
         if (previousAttempt.status !== 'completed') {
           const oldOutput = previousAttempt.output as { visualRepairReceipt?: unknown } | null;
           const carried = RepairReceiptSchema.safeParse(oldOutput?.visualRepairReceipt);
+          const carriedIds = carried.success ? (carried.data.sceneIds ?? [carried.data.sceneId]) : [];
+          const preparedIds = repairPrepared.receipt.sceneIds ?? [repairPrepared.receipt.sceneId];
           if (carried.success && carried.data.baselineAttempt === completedBaseline.attemptNumber &&
-              carried.data.sceneId === repairPrepared.receipt.sceneId &&
+              isDeepStrictEqual(carriedIds, preparedIds) &&
               isDeepStrictEqual(carried.data.baseline, repairPrepared.receipt.baseline) &&
-              carried.data.replacement) {
-            repairPrepared.receipt = { ...repairPrepared.receipt, status: 'replacement-ready',
-              replacement: carried.data.replacement };
+              (carried.data.replacement || carried.data.replacements)) {
+            repairPrepared.receipt = {
+              ...repairPrepared.receipt,
+              status: 'replacement-ready',
+              ...(carried.data.replacement && { replacement: carried.data.replacement }),
+              ...(carried.data.replacements && { replacements: carried.data.replacements }),
+            };
           }
         }
       } catch (error) {
@@ -971,6 +981,13 @@ export async function runVideoGenerationStage(
   // may not even run (forcedPlan test override).
   // Keep completed batches across stage retries and same-input manual recovery.
   let planningCheckpoint: unknown = carriedCheckpoint;
+  const previousPlanForRetry = fixNotes
+    ? ((previousAttempt?.status === 'completed'
+        ? previousAttempt
+        : previousAttempt
+          ? await findLatestCompletedAttempt(runId, 'video_generation')
+          : null)?.output as VideoGenerationOutput | null)?.plan
+    : undefined;
   const attemptPlanOnce = async (): Promise<ProductionPlan> => {
     if (repairPrepared) return repairBaselineOutput!.plan as ProductionPlan;
     if (timingRepair) return timingRepair.plan;
@@ -999,6 +1016,7 @@ export async function runVideoGenerationStage(
         safetyNegatives: env.AI_VISUALS_SAFETY_NEGATIVES_ENABLED === '1',
         scriptGuide: config.scriptGuide,
         fixNotes: fixNotes ?? undefined,
+        ...(previousPlanForRetry && { previousPlan: previousPlanForRetry }),
         onCall: async (llm, metadata) => {
           // An automatic cut-off retry inside callLLM is two billed calls: the cut-off ones first, each
           // marked as such, then the reply this metadata describes.
@@ -1031,6 +1049,7 @@ export async function runVideoGenerationStage(
         scriptText: sanctionedScriptText,
         topic: run.intakeParsed!.topic,
         fixNotes: fixNotes ?? undefined,
+        ...(previousPlanForRetry && { previousPlan: previousPlanForRetry }),
         visualNegativePrompt: config.visualNegativePrompt,
         safetyNegatives: env.AI_VISUALS_SAFETY_NEGATIVES_ENABLED === '1',
         // Sprint 2 Task 2 (E2) — an explicit per-run choice always wins; with
@@ -1192,12 +1211,12 @@ export async function runVideoGenerationStage(
               if (!allowance.ok) throw new NonTransientStageError(`Visual repair stopped: ${describeBudgetRefusal(allowance)}`);
             },
             onReceipt: async receipt => { await patchStageOutput(stage.id, { visualRepairReceipt: receipt }); },
-            replacement: async (styledPrompt, sceneIndex) => {
-              const repairKey = `${runId}:${approvedInputRevision}:targeted_repair:${repairPrepared!.receipt.sceneId}:${attemptNumber}`;
-              const stills = await generateStills({ scenePrompts: [styledPrompt], size: STILL_SIZE_LANDSCAPE,
+            replacement: async (styledPrompt, sceneIndex, sceneId) => {
+              const repairKey = `${runId}:${approvedInputRevision}:targeted_repair:${sceneId ?? repairPrepared!.receipt.sceneId}:${attemptNumber}`;
+              const stills = await generateStills({ scenePrompts: [styledPrompt], size: stillSizeForKind(repairVideoKind),
                 cacheDir: stillsCacheDir(runId),
                 idempotencyKeys: [repairKey],
-                validateCachedStill: async file => inspectImage(file, { width: 1536, height: 1024 }).then(() => true).catch(() => false),
+                validateCachedStill: async file => inspectImage(file, stillDimensionsForKind(repairVideoKind)).then(() => true).catch(() => false),
                 onStillGenerated: async info => {
                   await bookPaidCall({ model: info.model, costUsd: info.costUsd,
                     metadata: { part: 'visual-repair-still', sceneIndex, requestId: info.requestId } });
@@ -1698,6 +1717,8 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
       );
     }
 
+    const maxReviewDefects = maxVisualDefectsForKind(isLongForm ? 'long' : 'short');
+    const reviewDefectCount = outcome.visualDefects?.length ?? 0;
     const pauseForMultipleOrAmbiguousDefect =
       !isRepairedCut &&
       outcome.verdict === 'fail' &&
@@ -1705,7 +1726,7 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
       visualSource === 'ai-stills' &&
       outcome.multimodalRan &&
       outcome.classification === 'material_defect' &&
-      (outcome.multipleDefects || outcome.visualDefects?.length !== 1);
+      (outcome.multipleDefects || reviewDefectCount < 1 || reviewDefectCount > maxReviewDefects);
 
     const runPatch: Parameters<typeof updatePipelineRun>[1] = overAllowance
       ? {

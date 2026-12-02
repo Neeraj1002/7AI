@@ -339,3 +339,40 @@ it('plans a 12-scene batch with editorialCard variants, focalBox, and continuity
   expect(plan.focalBoxes?.[4]).toEqual({ x0: 0.1, y0: 0.2, x1: 0.6, y1: 0.8 });
   expect(plan.continuityGroups?.[4]).toBe('lead-subject');
 });
+
+it('forwards previousPlan scenes in <previous_plan_scenes> on fixNotes retry and preserves stillCacheKey for unaffected scenes', async () => {
+  const { stillCacheKey } = await import('../../ai-visuals/cache');
+  const firstRun = await planLongVideoProduction(params);
+  const previousPlan = firstRun.plan;
+  mocks.callLLM.mockClear();
+  mocks.callLLM.mockImplementation((req) => {
+    const reqSlots = JSON.parse(req.messages[0].content.match(/Required scene slots: (\[[^\n]*\])/)![1]) as Array<{ id: string; anchor: string }>;
+    const prevBlock = req.messages[0].content.match(/<previous_plan_scenes>\n([^\n]*)\n<\/previous_plan_scenes>/)?.[1];
+    const prevScenes = prevBlock ? (JSON.parse(prevBlock) as Array<{ sceneId: string; prompt: string }>) : [];
+    const byId = new Map(prevScenes.map((s) => [s.sceneId, s.prompt]));
+    return llm(JSON.stringify({
+      scenes: Object.fromEntries(reqSlots.map((s) => [
+        s.id,
+        { prompt: s.id === 'scene_0' ? `Updated composition for ${s.anchor}` : (byId.get(s.id) ?? `Fallback ${s.anchor}`), purpose: 'illustration' },
+      ])),
+      audioLayer: 'mysterious',
+    }));
+  });
+
+  const retryRun = await planLongVideoProduction({
+    ...params,
+    fixNotes: 'Scene 0:0 needs a different framing.',
+    previousPlan,
+  });
+
+  const firstUserMsg = mocks.callLLM.mock.calls[0][0].messages[0].content as string;
+  expect(firstUserMsg).toContain('<previous_plan_scenes>');
+  expect(mocks.callLLM.mock.calls[0][0].system).toContain('keep every unaffected scene\'s "prompt" byte-identical');
+  expect(longPlanningInputHash({ ...params, fixNotes: 'n', previousPlan })).not.toBe(
+    longPlanningInputHash({ ...params, fixNotes: 'n' }),
+  );
+  // Scene 1:0 (unchanged) retains exact prompt and stillCacheKey
+  expect(retryRun.plan.longScenes![1].prompt).toBe(previousPlan.longScenes![1].prompt);
+  expect(stillCacheKey({ model: 'm', size: '1536x1024', quality: 'low', prompt: retryRun.plan.longScenes![1].prompt }))
+    .toBe(stillCacheKey({ model: 'm', size: '1536x1024', quality: 'low', prompt: previousPlan.longScenes![1].prompt }));
+});

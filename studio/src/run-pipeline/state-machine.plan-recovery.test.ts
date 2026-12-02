@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   config: vi.fn(),
   prepareRepair: vi.fn(),
   executeRepair: vi.fn(),
+  listReviewLogs: vi.fn(),
 }));
 
 vi.mock('../models/prisma-client', () => ({
@@ -50,7 +51,7 @@ vi.mock('../agents/video-generation/long-form', () => ({ generateLongVideo: mock
 vi.mock('./resolved-config', () => ({ loadResolvedConfig: mocks.config }));
 vi.mock('./visual-repair', async orig => ({ ...(await orig<object>()), prepareVisualRepair: mocks.prepareRepair }));
 vi.mock('./visual-repair-render', () => ({ executeVisualRepair: mocks.executeRepair }));
-vi.mock('../models/repositories/review-log.repository', async (orig) => ({ ...(await orig<object>()), listReviewLogsForRun: vi.fn().mockResolvedValue([]) }));
+vi.mock('../models/repositories/review-log.repository', async (orig) => ({ ...(await orig<object>()), listReviewLogsForRun: mocks.listReviewLogs }));
 
 
 import { runVideoGenerationStage } from './state-machine';
@@ -60,6 +61,7 @@ const chapters = [{ title: 'Chapter', text: 'the script' }];
 let previous: Record<string, unknown> | null;
 beforeEach(() => {
   vi.clearAllMocks(); previous = null;
+  mocks.listReviewLogs.mockResolvedValue([]);
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   mocks.findPipelineRunById.mockResolvedValue({ id: 'r', tenantId: 't', channelId: 'c', intakeParsed: { topic: 'history' }, creationOptions: { videoKind: 'long' } });
   mocks.findChannelById.mockResolvedValue({ id: 'c', platform: 'youtube', brandAssets: {} });
@@ -144,5 +146,63 @@ describe('persisted plan recovery in video generation', () => {
     });
     expect(mocks.planLong).not.toHaveBeenCalled();
     expect(mocks.generateLong).not.toHaveBeenCalled();
+  });
+
+  it('routes 2-defect Long-form review failure through multi-defect targeted_repair without replanning', async () => {
+    const defects = [
+      { sceneId: '0:0', timestampSeconds: 1, kind: 'continuity' as const, reason: 'wrong color', requiredVisualConstraints: ['same color'] },
+      { sceneId: '0:1', timestampSeconds: 4, kind: 'artifact' as const, reason: 'extra limb', requiredVisualConstraints: ['clean pose'] },
+    ];
+    const baseline = {
+      status: 'completed',
+      attemptNumber: 1,
+      input: { resolvedVoice: 'v' },
+      output: { ...plan, plan, videoKind: 'long', videoPath: 'baseline.mp4' },
+    };
+    mocks.findLatestAttempt.mockImplementation(async (_id, stage) => {
+      if (stage === 'gate1') return { status: 'completed', output: { sanctionedScriptText: 'the script', chapters } };
+      if (stage === 'video_generation') return baseline;
+      if (stage === 'video_review') return { status: 'completed', input: { videoPath: 'baseline.mp4' }, output: { verdict: 'fail', visualDefects: defects } };
+      return null;
+    });
+    mocks.prepareRepair.mockResolvedValue({ receipt: { sceneId: '0:0', sceneIds: ['0:0', '0:1'] }, receiptPath: 'receipt.json' });
+    mocks.executeRepair.mockRejectedValue(new NonTransientStageError('mock render stopped'));
+
+    await runVideoGenerationStage('r');
+
+    expect(mocks.prepareRepair).toHaveBeenCalledWith(expect.objectContaining({
+      baselineAttempt: 1,
+      repairAttempt: 2,
+      videoKind: 'long',
+      defects,
+    }));
+    expect(mocks.executeRepair).toHaveBeenCalledTimes(1);
+    expect(mocks.planLong).not.toHaveBeenCalled();
+  });
+
+  it('passes previousPlan into planLongVideoProduction when falling back to full re-planning on 0-defect fixNotes retry', async () => {
+    const baseline = {
+      status: 'completed',
+      attemptNumber: 1,
+      input: { resolvedVoice: 'v' },
+      output: { ...plan, plan, videoKind: 'long', videoPath: 'baseline.mp4' },
+    };
+    mocks.findLatestAttempt.mockImplementation(async (_id, stage) => {
+      if (stage === 'gate1') return { status: 'completed', output: { sanctionedScriptText: 'the script', chapters } };
+      if (stage === 'video_generation') return baseline;
+      if (stage === 'video_review') return { status: 'completed', input: { videoPath: 'baseline.mp4' }, output: { verdict: 'fail', rationale: 'Adjust pacing overall' } };
+      return null;
+    });
+
+    mocks.listReviewLogs.mockResolvedValueOnce([
+      { agent: 'video-intelligence-own-draft', verdict: 'fail', rationale: 'Adjust pacing overall' },
+    ]);
+    await runVideoGenerationStage('r');
+
+    expect(mocks.prepareRepair).not.toHaveBeenCalled();
+    expect(mocks.planLong).toHaveBeenCalledWith(expect.objectContaining({
+      fixNotes: 'Adjust pacing overall',
+      previousPlan: plan,
+    }));
   });
 });

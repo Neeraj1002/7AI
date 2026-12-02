@@ -51,15 +51,22 @@ describe('video review reply handling', () => {
     expect(mocks.callProviderModel).toHaveBeenCalledTimes(2);
   });
 
-  it('two defects in a valid reply keep the first (the bound is enforced in code too)', () => {
+  it('retains up to maxDefects located defects and caps excess defects', () => {
     const defect = (id: string) => ({ sceneId: id, timestampSeconds: 1, kind: 'artifact' as const, reason: 'r', requiredVisualConstraints: [] });
     const outcome = outcomeFromJson(
-      { ok: true, value: { verdict: 'fail', notes: 'n', visualDefects: [defect('a'), defect('b')] }, calls: [{} as never], failures: [] },
+      { ok: true, value: { verdict: 'fail', notes: 'n', visualDefects: [defect('a'), defect('b'), defect('c'), defect('d')] }, calls: [{} as never], failures: [] },
       undefined,
       [1],
-      [{ sceneId: 'a', startSec: 0, endSec: 2 }, { sceneId: 'b', startSec: 0, endSec: 2 }],
+      [
+        { sceneId: 'a', startSec: 0, endSec: 2 },
+        { sceneId: 'b', startSec: 0, endSec: 2 },
+        { sceneId: 'c', startSec: 0, endSec: 2 },
+        { sceneId: 'd', startSec: 0, endSec: 2 },
+      ],
+      { maxDefects: 3 },
     );
-    expect(outcome.visualDefects?.map((d) => d.sceneId)).toEqual(['a']);
+    expect(outcome.visualDefects?.map((d) => d.sceneId)).toEqual(['a', 'b', 'c']);
+    expect(outcome.multipleDefects).toBe(true);
   });
 });
 

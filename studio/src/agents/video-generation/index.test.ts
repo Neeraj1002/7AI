@@ -7,6 +7,23 @@ vi.hoisted(() => {
   process.env.AI_VISUALS_STUB = '1';
 });
 
+const callsLog = vi.hoisted(() => ({ fresh: 0, sizes: [] as string[], prompts: [] as string[] }));
+vi.mock('../../ai-visuals', async () => {
+  const stub = await import('../../ai-visuals/stub');
+  return {
+    generateStills: async (params: { scenePrompts: string[]; size?: string; onStillGenerated?: (info: { index: number; costUsd: number; model: string }) => Promise<void> | void } & Record<string, unknown>) => {
+      const result = await stub.stubGenerateStills(params as never);
+      callsLog.prompts.push(...params.scenePrompts);
+      for (const [i] of params.scenePrompts.entries()) {
+        callsLog.fresh += 1;
+        if (params.size) callsLog.sizes.push(params.size);
+        await params.onStillGenerated?.({ index: i, costUsd: 0.0053, model: 'gpt-image-2.5-flare-2026-09-08' });
+      }
+      return result;
+    },
+  };
+});
+
 import * as media from '../../media';
 import { resolvePairedQuoteVoice } from '../../media/voice-catalog.config';
 import { DATA_DIR } from '../../config/paths';
@@ -196,5 +213,127 @@ describe('Shorts multi-voice quote narration (R2)', () => {
     expect(result.output.usedQuoteVoice).toBe(false);
     expect(result.usage.metadata.usedQuoteVoice).toBe(false);
     spy.mockRestore();
+  }, 120_000);
+
+  it('1-defect Shorts targeted_repair dispatches image generation only for the 1 failed scene at STILL_SIZE_PORTRAIT (callsLog.fresh === 1)', async () => {
+    const { buildEvidencePacket, factualBaseline } = await import('../../content-evidence/packet');
+    const { prepareVisualRepair, inspectImage } = await import('../../run-pipeline/visual-repair');
+    const { executeVisualRepair } = await import('../../run-pipeline/visual-repair-render');
+    const { generateStills } = await import('../../ai-visuals');
+    const { stillsCacheDir, removeRunWorkFiles } = await import('../../ai-visuals/cache');
+    const { STILL_SIZE_PORTRAIT } = await import('../../ai-visuals/sizes');
+
+    const runId = `shorts-repair-${Date.now()}`;
+    runIds.push(runId);
+    callsLog.fresh = 0;
+    callsLog.sizes = [];
+
+    const first = await generateVideo({
+      pipelineRunId: runId,
+      attemptNumber: 1,
+      voice: 'coral',
+      scriptText: 'The old stone bridge still carries every cart that crosses the river today.',
+      brandAssets: { captionsEnabled: false } as never,
+      plan: {
+        visualSource: 'ai-stills',
+        stockFootageQuery: 'stone bridge',
+        stillScenePrompts: ['A stone bridge over calm water', 'A wooden cart crossing at sunrise'],
+        captionStyle: 'phrase-grouped',
+        audioLayer: 'none',
+        pacingNotes: 'steady',
+        rationale: 'shorts repair test',
+      },
+    });
+    expect(callsLog.fresh).toBe(2);
+
+    callsLog.fresh = 0;
+    callsLog.sizes = [];
+    const mappingJson = JSON.parse(await fs.readFile(first.artifacts.sceneMappingPath!, 'utf8')) as {
+      scenes: Array<{ sceneId: string; startSec: number; endSec: number }>;
+    };
+    const targetScene = mappingJson.scenes[1];
+    const fact = factualBaseline(buildEvidencePacket({ briefText: 'Stone bridge brief.', factPolicy: 'brief-only' }), 'Approved script');
+    const prepared = await prepareVisualRepair({
+      runId,
+      baselineAttempt: 1,
+      repairAttempt: 2,
+      videoKind: 'short',
+      previousInput: { factualBaseline: fact, resolvedVoice: 'coral' },
+      currentInput: { factualBaseline: fact, resolvedVoice: 'coral' },
+      previousOutput: first.output,
+      defects: [
+        { sceneId: targetScene.sceneId, timestampSeconds: Number(((targetScene.startSec + targetScene.endSec) / 2).toFixed(2)), kind: 'artifact', reason: 'cart wheel artifact', requiredVisualConstraints: ['clean wheel'] },
+      ],
+    });
+
+    const repaired = await executeVisualRepair({
+      prepared,
+      baselineOutput: first.output,
+      sceneStyle: {},
+      replacement: async (styledPrompt) => {
+        const stills = await generateStills({
+          scenePrompts: [styledPrompt],
+          size: STILL_SIZE_PORTRAIT,
+          cacheDir: stillsCacheDir(runId),
+          validateCachedStill: async (file) => inspectImage(file, { width: 1024, height: 1536 }).then(() => true).catch(() => false),
+        });
+        return {
+          path: stills.imagePaths[0],
+          provider: stills.provider,
+          model: stills.model,
+          costUsd: Number(stills.costUsd),
+          cached: stills.cachedCount === 1,
+        };
+      },
+    });
+
+    expect(callsLog.fresh).toBe(1);
+    expect(callsLog.sizes).toEqual([STILL_SIZE_PORTRAIT]);
+    expect(repaired.usage.metadata.aiVisualsStillCount).toBe(1);
+    const stat = await fs.stat(repaired.output.videoPath);
+    expect(stat.size).toBeGreaterThan(1000);
+    await removeRunWorkFiles(runId);
+    await fs.rm(path.join(DATA_DIR, 'videos', runId), { recursive: true, force: true });
+  }, 120_000);
+
+  it('hybrid Short falls back to stillScenePrompts[i] rather than shortScenes[i].words when shortScenes[i].prompt is omitted', async () => {
+    const { removeRunWorkFiles } = await import('../../ai-visuals/cache');
+    const runId = `shorts-hybrid-prompt-fallback-${Date.now()}`;
+    runIds.push(runId);
+    callsLog.fresh = 0;
+    callsLog.prompts = [];
+
+    const result = await generateVideo({
+      pipelineRunId: runId,
+      attemptNumber: 1,
+      voice: 'coral',
+      scriptText: 'The old stone bridge still carries every cart that crosses the river today.',
+      brandAssets: { captionsEnabled: false } as never,
+      plan: {
+        visualSource: 'hybrid',
+        stockFootageQuery: 'stone bridge',
+        stillScenePrompts: [
+          'Detailed visual description of an ancient stone bridge at dawn',
+          'Detailed visual description of a wooden cart crossing the river',
+        ],
+        shortScenes: [
+          { words: 'The old stone bridge', visualKind: 'ai-still' },
+          { words: 'still carries every cart', visualKind: 'ai-still' },
+        ],
+        captionStyle: 'phrase-grouped',
+        audioLayer: 'none',
+        pacingNotes: 'steady',
+        rationale: 'hybrid prompt fallback test',
+      },
+    });
+
+    expect(callsLog.fresh).toBe(2);
+    expect(callsLog.prompts.some((p) => p.includes('Detailed visual description of an ancient stone bridge at dawn'))).toBe(true);
+    expect(callsLog.prompts.some((p) => p.includes('Detailed visual description of a wooden cart crossing the river'))).toBe(true);
+    expect(callsLog.prompts.some((p) => p.startsWith('The old stone bridge'))).toBe(false);
+    expect(callsLog.prompts.some((p) => p.startsWith('still carries every cart'))).toBe(false);
+    expect((await fs.stat(result.output.videoPath)).size).toBeGreaterThan(1000);
+    await removeRunWorkFiles(runId);
+    await fs.rm(path.join(DATA_DIR, 'videos', runId), { recursive: true, force: true });
   }, 120_000);
 });
