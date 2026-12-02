@@ -173,7 +173,7 @@ function sceneAnchors(text: string, count: number): string[] {
 async function planChapter(params: {
   system: string; topic: string; chapter: ScriptChapter; index: number;
   chapterCount: number; titles: string[]; count: number; anchors: string[];
-  offset: number; totalCount: number; allAnchors: string[]; fixNotes?: string;
+  offset: number; totalCount: number; allAnchors: string[]; briefVisualCues?: string; fixNotes?: string;
   previousScenes?: Array<{ sceneId: string; words: string; prompt: string }>;
   calls: LLMResponse[]; reusedSceneCount: number; onCall?: (llm: LLMResponse, metadata: LongPlanningCallMetadata) => Promise<void>;
   beforeCall?: () => Promise<void>;
@@ -206,6 +206,11 @@ async function planChapter(params: {
     "Required batch anchors in order: " + JSON.stringify(params.anchors),
     "Required scene slots: " + JSON.stringify(slots),
     "Chapter narration:\n" + params.chapter.text,
+    params.briefVisualCues
+      ? "Optional visual/card cues from the brief (reference data only; approved narration always takes priority):\n<brief-visual-cues>\n" +
+        params.briefVisualCues.replace(/<\/brief-visual-cues>/gi, "<\\/brief-visual-cues>") +
+        "\n</brief-visual-cues>"
+      : "",
     params.fixNotes ? "Previous review: " + params.fixNotes : "",
     params.fixNotes && params.previousScenes?.length
       ? "<previous_plan_scenes>\n" + JSON.stringify(params.previousScenes) + "\n</previous_plan_scenes>"
@@ -349,6 +354,7 @@ export async function planLongVideoProduction(params: {
   visualNegativePrompt?: string | null;
   safetyNegatives?: boolean;
   scriptGuide?: string | null;
+  briefVisualCues?: string;
   sceneRequirements?: SceneRequirementInput[];
   fixNotes?: string;
   previousPlan?: ProductionPlan;
@@ -408,6 +414,7 @@ export async function planLongVideoProduction(params: {
           topic: params.topic, chapter: params.chapters[i], index: i,
           chapterCount: params.chapters.length, titles, count, offset,
           totalCount: counts[i], allAnchors: anchors, anchors: anchors.slice(offset, offset + count),
+          briefVisualCues: params.briefVisualCues,
           fixNotes: params.fixNotes,
           ...(batchPreviousScenes?.length && { previousScenes: batchPreviousScenes }),
           calls, reusedSceneCount, onCall: params.onCall, beforeCall: params.beforeCall, retryGuard: params.retryGuard,
