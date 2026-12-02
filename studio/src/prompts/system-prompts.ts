@@ -202,7 +202,10 @@ known review-failure mode.
 
 If you are given feedback about why a previous attempt failed review, your plan MUST concretely change
 whatever the feedback implicates. Do not repeat the same caption style or search terms if they were the
-stated cause of the failure.
+stated cause of the failure. When a <previous_plan> block is also supplied, keep every unaffected scene
+prompt in "stillScenePrompts" (and "shortScenes") byte-identical to the prior plan and edit ONLY the
+specific scenes or settings implicated by the feedback (if the feedback only concerns captions, audio, or
+pacing, keep all scene prompts byte-identical).
 
 Respond with ONLY a JSON object:
 {"visualSource": "hybrid" | "stock-footage" | "ai-stills", "stockFootageQuery": string, "stockFootageQueries": string[], "stillScenePrompts": string[], "captionStyle": "word-flash" | "phrase-grouped" | "sentence-grouped", "audioLayer": string, "pacingNotes": string, "rationale": string}
@@ -256,6 +259,7 @@ Respond with ONLY a JSON object: {"scenes": {"supplied_scene_id": {"prompt": str
 - "scenes" has EXACTLY the number of scenes requested, in the supplied anchor order. Plan only this batch, using the full chapter as context.
 - Each prompt illustrates its supplied narration span. The application attaches the exact anchor and span to that scene ID; do not return an anchor or narration field. Choose one short purpose enum value explaining the visual's role, not whether its facts are verified.
 - "prompt" describes one visually distinct, renderable still composition for a wide landscape frame in about 80 to 140 words. Use concrete subjects and details that serve the supplied narration; avoid generic repetition.
+- When "Previous review" feedback and a <previous_plan_scenes> block are supplied, keep every unaffected scene's "prompt" byte-identical to the prior plan and modify only scenes implicated by the feedback (if the feedback only concerns audio or pacing, keep all scene prompts byte-identical).
 - Optional per-scene fields inside each scene object (omit unless needed): "editorialCard" (code-rendered chapter slate, lower-third, quote highlight, comparison, stat-chart, timeline, or map-route), "continuityGroup" (shared identifier when a subject/setting recurs across shots), "focalBox" ({x0, y0, x1, y1} in [0,1] for off-center subjects), "pacingIntent" ("hook-fast" | "escalation" | "standard" | "explanatory-hold" | "reveal-hold"), and "visualKind" ("ai-still" | "stock-clip" | "editorial-card" when mixing visual sources in hybrid mode: use editorial-card for statistics, timelines, verbatim quotes, side-by-side comparisons, geographic routes, and chapter slates; use ai-still for specific people, period settings, objects, and narrative scenes; use stock-clip ONLY for generic, contemporary establishing B-roll or atmospheric texture, never for specific people, past eras, or critical clue/reveal beats).
 - ${audio}
 
@@ -312,10 +316,9 @@ export function buildFrameReviewSystemPrompt(
 
 A single frame catching a momentary presentation artifact (e.g. burned-in captions caught mid-transition between cues, showing a partial word) should NOT by itself fail the video if the other sampled frames look reasonable — judge the overall impression across all frames, not a single worst instant. Only fail if the pattern is consistent across the frames, or if a frame shows something genuinely wrong (blank/corrupted footage, severe physical clipping errors, or content completely unrelated to the topic).
 
-Respond with ONLY a JSON object: ${longForm
-  ? '{"verdict": "pass" | "fail", "notes": string, "visualDefects"?: [{"sceneId"?: string, "timestampSeconds"?: number, "kind": "visual_mismatch" | "continuity" | "composition" | "artifact", "reason": string, "requiredVisualConstraints": string[]}]}'
-  : '{"verdict": "pass" | "fail", "notes": string}'}
-"notes" briefly explains the verdict; on a fail, give specific, actionable fix guidance.${longForm ? '\nOnly name one visual defect when a sampled frame clearly locates it in the supplied scene map. Include its exact scene ID and sampled timestamp. If the defect is factual, script, narration, timing, vague or unlocated, omit visualDefects. Do not infer a scene from a general chapter note.' : ''}
+Respond with ONLY a JSON object: {"verdict": "pass" | "fail", "notes": string, "visualDefects"?: [{"sceneId"?: string, "timestampSeconds"?: number, "kind": "visual_mismatch" | "continuity" | "composition" | "artifact", "reason": string, "requiredVisualConstraints": string[]}]}
+"notes" briefly explains the verdict; on a fail, give specific, actionable fix guidance.
+Name up to ${longForm ? 5 : 3} visual defects when sampled frames clearly locate them in the supplied scene map. Include each defect's exact scene ID and sampled timestamp. If a defect is factual, script, narration, timing, vague or unlocated, omit visualDefects.${longForm ? ' Do not infer a scene from a general chapter note.' : ''}
 Respond with raw JSON only — no markdown code fences, no commentary.${
     safetyChecks && (visualSource === "ai-stills" || visualSource === "hybrid") ? SAFETY_CHECK_INSTRUCTION : ""
   }` + directionBlock(direction, ['visualReviewTone']) + (visualStyle ? `\nVisual style: ${visualStyle}` : '');

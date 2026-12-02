@@ -9,8 +9,10 @@ import { DATA_DIR } from '../config/paths';
 import { NonTransientStageError } from './retry-with-backoff';
 import { renderProfileFor, type RenderProfile } from '../agents/video-generation/render-profile';
 import { chapterSegmentPath, type ChapterSegmentPlan } from '../agents/video-generation/long-render';
+import { buildSceneFramingHint, selectFramingMove, type FramingMove } from '../agents/video-generation/framing';
 import { buildStyledScenePrompts, type SceneStyle } from '../agents/video-generation/scene-prompts';
 import { ProductionPlanSchema, type ProductionPlan } from '../agents/video-generation/plan';
+import { STILL_SIZE_LANDSCAPE, STILL_SIZE_PORTRAIT, type StillSize } from '../ai-visuals/sizes';
 import type { FactualBaseline } from '../content-evidence/packet';
 
 const exec = promisify(execFile);
@@ -38,12 +40,15 @@ const MappingSceneSchema = z.object({
 }).passthrough();
 export const SceneMappingSchema = z.object({
   version: z.literal(1), fps: z.number().positive(), scenes: z.array(MappingSceneSchema).min(1).max(300),
-}).strict();
+}).passthrough();
 export type SceneMapping = z.infer<typeof SceneMappingSchema>;
 
 export const RepairReceiptSchema = z.object({
   version: z.literal(1), runId: z.string().min(1), baselineAttempt: z.number().int().positive(),
   repairAttempt: z.number().int().positive(), sceneId: z.string().min(1), chapterIndex: z.number().int().nonnegative(),
+  videoKind: z.enum(['short', 'long']).optional(),
+  sceneIds: z.array(z.string().min(1)).min(1).max(5).optional(),
+  defects: z.array(VisualDefectSchema).min(1).max(5).optional(),
   defectId: z.string().max(128).optional(),
   originalVideoSha256: hex.optional(),
   repairUsed: z.boolean().optional(),
@@ -53,9 +58,22 @@ export const RepairReceiptSchema = z.object({
     audioSha256: hex, subtitlesSha256: hex, transcriptSha256: hex, chapterSegmentsSha256: hex }).strict(),
   status: z.enum(['intent', 'replacement-ready', 'rendered']),
   replacement: z.object({ path: z.string().min(1), sha256: hex, provider: z.string(), costUsd: z.number().nonnegative() }).strict().optional(),
+  replacements: z.array(z.object({ sceneId: z.string().min(1), path: z.string().min(1), sha256: hex, provider: z.string(), costUsd: z.number().nonnegative() }).strict()).optional(),
   videoSha256: hex.optional(),
 }).strict();
 export type RepairReceipt = z.infer<typeof RepairReceiptSchema>;
+
+export function maxVisualDefectsForKind(videoKind: 'short' | 'long'): number {
+  return videoKind === 'long' ? 5 : 3;
+}
+
+export function stillSizeForKind(videoKind: 'short' | 'long'): StillSize {
+  return videoKind === 'long' ? STILL_SIZE_LANDSCAPE : STILL_SIZE_PORTRAIT;
+}
+
+export function stillDimensionsForKind(videoKind: 'short' | 'long'): { width: number; height: number } {
+  return videoKind === 'long' ? { width: 1536, height: 1024 } : { width: 1024, height: 1536 };
+}
 
 export const sha256Bytes = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const fail = (reason: string): never => { throw new NonTransientStageError(`Visual-only repair unavailable: ${reason}`); };
@@ -82,24 +100,40 @@ async function bytes(file: string): Promise<Buffer> {
   }
 }
 
+export function resolveDefects(
+  mapping: SceneMapping,
+  defects: VisualDefect[],
+  maxDefects = 5,
+): Array<{ defect: VisualDefect; scene: SceneMapping['scenes'][number] }> {
+  if (defects.length < 1 || defects.length > maxDefects) {
+    fail(maxDefects === 1 ? 'exactly one located visual defect is required' : `between 1 and ${maxDefects} located visual defects are required`);
+  }
+  const seenSceneIds = new Set<string>();
+  return defects.map((raw) => {
+    const parsed = VisualDefectSchema.parse(raw);
+    const instructions = [parsed.reason, ...parsed.requiredVisualConstraints].join(' ');
+    if (/\b(script|narration|voice|audio|caption|subtitle|wording|fact|claim|quote|year|date)\b|\b\d{3,4}\b/i.test(instructions)) {
+      fail('defect may require a factual, narration or timing correction');
+    }
+    if (!parsed.sceneId && parsed.timestampSeconds === undefined) fail('a scene ID or sampled timestamp is required');
+    const byId = parsed.sceneId ? mapping.scenes.find(s => s.sceneId === parsed.sceneId) : undefined;
+    const byTime = parsed.timestampSeconds !== undefined
+      ? mapping.scenes.find(s => s.startSec <= parsed.timestampSeconds! && parsed.timestampSeconds! < s.endSec) : undefined;
+    if (parsed.sceneId && !byId) fail(`unknown scene ID ${parsed.sceneId}`);
+    if (parsed.timestampSeconds !== undefined && !byTime) fail('sampled timestamp is outside the mapped scenes');
+    if (byId && byTime && byId.sceneId !== byTime.sceneId) fail('scene ID conflicts with sampled timestamp');
+    const scene = byId ?? byTime!;
+    if (mapping.scenes.filter(s => s.sceneId === scene.sceneId).length !== 1) fail('duplicate scene ID in baseline map');
+    if (seenSceneIds.has(scene.sceneId)) fail(`duplicate defect scene ID ${scene.sceneId}`);
+    seenSceneIds.add(scene.sceneId);
+    if (scene.substituted) fail('moderation-substituted scene is unresolved');
+    return { defect: { ...parsed, sceneId: scene.sceneId }, scene };
+  });
+}
+
 export function resolveDefect(mapping: SceneMapping, defects: VisualDefect[]): { defect: VisualDefect; scene: SceneMapping['scenes'][number] } {
   if (defects.length !== 1) fail('exactly one located visual defect is required');
-  const parsed = VisualDefectSchema.parse(defects[0]);
-  const instructions = [parsed.reason, ...parsed.requiredVisualConstraints].join(' ');
-  if (/\b(script|narration|voice|audio|caption|subtitle|wording|fact|claim|quote|year|date)\b|\b\d{3,4}\b/i.test(instructions)) {
-    fail('defect may require a factual, narration or timing correction');
-  }
-  if (!parsed.sceneId && parsed.timestampSeconds === undefined) fail('a scene ID or sampled timestamp is required');
-  const byId = parsed.sceneId ? mapping.scenes.find(s => s.sceneId === parsed.sceneId) : undefined;
-  const byTime = parsed.timestampSeconds !== undefined
-    ? mapping.scenes.find(s => s.startSec <= parsed.timestampSeconds! && parsed.timestampSeconds! < s.endSec) : undefined;
-  if (parsed.sceneId && !byId) fail(`unknown scene ID ${parsed.sceneId}`);
-  if (parsed.timestampSeconds !== undefined && !byTime) fail('sampled timestamp is outside the mapped scenes');
-  if (byId && byTime && byId.sceneId !== byTime.sceneId) fail('scene ID conflicts with sampled timestamp');
-  const scene = byId ?? byTime!;
-  if (mapping.scenes.filter(s => s.sceneId === scene.sceneId).length !== 1) fail('duplicate scene ID in baseline map');
-  if (scene.substituted) fail('moderation-substituted scene is unresolved');
-  return { defect: { ...parsed, sceneId: scene.sceneId }, scene };
+  return resolveDefects(mapping, defects, 1)[0];
 }
 
 export async function inspectImage(file: string, expected: { width: number; height: number }): Promise<string> {
@@ -133,11 +167,13 @@ export async function inspectChapterSegment(file: string, expected: { profile: R
 
 export type RepairBaselineInput = {
   runId: string; baselineAttempt: number; repairAttempt: number;
+  videoKind?: 'short' | 'long';
   previousInput: { factualBaseline?: FactualBaseline; resolvedVoice?: string };
   currentInput: { factualBaseline?: FactualBaseline; resolvedVoice?: string };
   previousOutput: { plan?: ProductionPlan; chapterTimings?: unknown; videoKind?: string;
     frameCount?: number | null; fps?: number; width?: number; height?: number; videoPath?: string };
-  defect: VisualDefect;
+  defect?: VisualDefect;
+  defects?: VisualDefect[];
   rootDir?: string;
   inspect?: typeof inspectImage;
   inspectChapter?: typeof inspectChapterSegment;
@@ -145,7 +181,50 @@ export type RepairBaselineInput = {
 };
 export type PreparedRepair = { receipt: RepairReceipt; mapping: SceneMapping; outputDir: string;
   audioPath: string; subtitlesPath: string; transcriptPath: string; receiptPath: string;
+  ffmpegArgsPath?: string;
   unchangedChapters: Array<{ path: string; sha256: string; frames: number }> };
+
+export function buildLongRepairChapterPlans(params: {
+  mapping: SceneMapping;
+  plan: ProductionPlan;
+}): ChapterSegmentPlan[] {
+  const chapterIndexes = [...new Set(params.mapping.scenes.map(s => s.chapterIndex))];
+  const chapterCount = chapterIndexes.length;
+  let prevMove: FramingMove | undefined;
+  const moveByScene = new Map<number, FramingMove>();
+  const hintByScene = new Map<number, ReturnType<typeof buildSceneFramingHint>>();
+  for (let i = 0; i < params.mapping.scenes.length; i += 1) {
+    const hint = buildSceneFramingHint({
+      sceneMeaning: params.plan.sceneMeanings?.scenes[i],
+      sceneRequirement: params.plan.sceneRequirements?.[i],
+      editorialCard: params.plan.editorialCards?.[i],
+    });
+    const move = selectFramingMove(i, hint, prevMove);
+    prevMove = move;
+    hintByScene.set(i, hint);
+    moveByScene.set(i, move);
+  }
+  return chapterIndexes.map((chapterIndex, pos) => ({
+    chapterIndex,
+    transitionIn: pos > 0 ? (params.plan.chapterTransitions?.[pos] ?? 'dip-to-black') : 'hard-cut',
+    transitionOut: pos < chapterCount - 1 ? (params.plan.chapterTransitions?.[pos + 1] ?? 'dip-to-black') : 'hard-cut',
+    scenes: params.mapping.scenes.flatMap((mapped, sceneIndex) => {
+      if (mapped.chapterIndex !== chapterIndex) return [];
+      const focalBox = params.plan.focalBoxes?.[sceneIndex] ?? undefined;
+      return [{
+        sceneIndex,
+        imagePath: mapped.imagePath,
+        imageSha256: mapped.imageSha256,
+        frames: mapped.frameEndExclusive - mapped.frameStart,
+        move: moveByScene.get(sceneIndex),
+        framingHint: hintByScene.get(sceneIndex),
+        ...(focalBox && { focalBox }),
+        visualKind: params.plan.longScenes?.[sceneIndex]?.visualKind ?? 'ai-still',
+        harmonizeEditorial: params.plan.visualSource === 'hybrid',
+      }];
+    }),
+  }));
+}
 
 export async function prepareVisualRepair(input: RepairBaselineInput): Promise<PreparedRepair> {
   if (input.repairAttempt <= input.baselineAttempt || input.repairAttempt > input.baselineAttempt + 2) fail('repair exceeds the bounded revision attempt window');
@@ -155,82 +234,123 @@ export async function prepareVisualRepair(input: RepairBaselineInput): Promise<P
   const voice = input.currentInput.resolvedVoice;
   if (!voice || input.previousInput.resolvedVoice !== voice) return fail('resolved voice changed or is missing');
   const plan = input.previousOutput.plan;
-  if (input.previousOutput.videoKind !== 'long' || !plan || plan.visualSource !== 'ai-stills' || !plan.longScenes?.length) return fail('baseline is not a long-form AI-stills render');
-  if (!ProductionPlanSchema.safeParse(plan).success || !plan.sceneMeanings) return fail('baseline lacks a valid stable scene contract');
-  const planScenes = plan.longScenes;
-  const styledPrompts = buildStyledScenePrompts(planScenes.map(s => s.prompt), input.sceneStyle ?? {});
+  const videoKind: 'short' | 'long' = input.videoKind ?? (input.previousOutput.videoKind === 'long' ? 'long' : plan?.longScenes?.length ? 'long' : 'short');
+  const isLong = videoKind === 'long';
+  if (isLong) {
+    if (input.previousOutput.videoKind !== 'long' || !plan || plan.visualSource !== 'ai-stills' || !plan.longScenes?.length) return fail('baseline is not a long-form AI-stills render');
+    if (!ProductionPlanSchema.safeParse(plan).success || !plan.sceneMeanings) return fail('baseline lacks a valid stable scene contract');
+  } else {
+    if (!plan || (plan.visualSource !== 'ai-stills' && plan.visualSource !== 'hybrid') || !(plan.stillScenePrompts?.length ?? 0)) return fail('baseline is not a short AI-stills render');
+    if (!ProductionPlanSchema.safeParse(plan).success) return fail('baseline lacks a valid stable scene contract');
+  }
+  const inputDefects = input.defects ?? (input.defect ? [input.defect] : []);
+  const maxDefects = maxVisualDefectsForKind(videoKind);
+  const planPrompts = isLong ? plan.longScenes!.map(s => s.prompt) : plan.stillScenePrompts!;
+  const styledPrompts = buildStyledScenePrompts(planPrompts, input.sceneStyle ?? {});
   const outputDir = path.resolve(input.rootDir ?? path.join(DATA_DIR, 'videos'), input.runId);
   const mappingPath = path.join(outputDir, `${input.baselineAttempt}.scene-mapping.json`);
   let mapping: SceneMapping;
   try { mapping = SceneMappingSchema.parse(JSON.parse((await bytes(mappingPath)).toString('utf8'))); }
   catch { return fail('Task 3 scene mapping is absent or invalid'); }
-  if (mapping.scenes.length !== planScenes.length) fail('scene mapping no longer matches the plan');
+  if (mapping.scenes.length !== planPrompts.length) fail('scene mapping no longer matches the plan');
   if (new Set(mapping.scenes.map(s => s.sceneId)).size !== mapping.scenes.length) fail('baseline mapping has duplicate scene IDs');
-  const { defect, scene } = resolveDefect(mapping, [input.defect]);
-  if (plan.sceneMeanings?.scenes?.[mapping.scenes.indexOf(scene)]?.sceneId !== scene.sceneId) fail('scene ID no longer matches the approved plan');
-  const profile = renderProfileFor('long');
-  if (mapping.fps !== profile.fps || input.previousOutput.fps !== profile.fps ||
-    input.previousOutput.width !== profile.width || input.previousOutput.height !== profile.height) fail('render profile changed');
+  const resolved = resolveDefects(mapping, inputDefects, maxDefects);
+  for (const { scene } of resolved) {
+    if (isLong && plan.sceneMeanings?.scenes?.[mapping.scenes.indexOf(scene)]?.sceneId !== scene.sceneId) fail('scene ID no longer matches the approved plan');
+  }
+  const primary = resolved[0];
+  const profile = renderProfileFor(videoKind);
+  if (isLong) {
+    if (mapping.fps !== profile.fps || input.previousOutput.fps !== profile.fps ||
+      input.previousOutput.width !== profile.width || input.previousOutput.height !== profile.height) fail('render profile changed');
+  } else {
+    if (mapping.fps !== profile.fps ||
+      (input.previousOutput.fps !== undefined && input.previousOutput.fps !== profile.fps) ||
+      (input.previousOutput.width !== undefined && input.previousOutput.width !== profile.width) ||
+      (input.previousOutput.height !== undefined && input.previousOutput.height !== profile.height)) fail('render profile changed');
+  }
   let lastFrame = 0;
   for (const [i, mapped] of mapping.scenes.entries()) {
     if (mapped.frameStart !== lastFrame || mapped.frameEndExclusive <= mapped.frameStart ||
-      mapped.chapterIndex !== planScenes[i].chapterIndex || mapped.anchor !== planScenes[i].words ||
-      mapped.promptSha256 !== sha256Bytes(planScenes[i].prompt) ||
+      (isLong && (mapped.chapterIndex !== plan.longScenes![i].chapterIndex || mapped.anchor !== plan.longScenes![i].words)) ||
+      mapped.promptSha256 !== sha256Bytes(planPrompts[i]) ||
       mapped.styledPromptSha256 !== sha256Bytes(styledPrompts[i])) fail('baseline scene timing, style or prompt is incompatible');
     lastFrame = mapped.frameEndExclusive;
   }
-  if (input.previousOutput.frameCount !== lastFrame) fail('baseline frame total changed');
+  if (isLong && input.previousOutput.frameCount !== lastFrame) fail('baseline frame total changed');
   const baselineVideo = input.previousOutput.videoPath;
   if (!baselineVideo || await assertActualUnder(input.rootDir ?? DATA_DIR, baselineVideo) !== path.join(outputDir, `${input.baselineAttempt}.mp4`)) {
     return fail('completed baseline video path is missing or unexpected');
   }
   const videoSha256 = sha256Bytes(await bytes(baselineVideo));
   const inspect = input.inspect ?? inspectImage;
-  for (const mapped of mapping.scenes) {
+  const imgDims = stillDimensionsForKind(videoKind);
+  for (const [i, mapped] of mapping.scenes.entries()) {
+    if (!isLong && plan.visualSource === 'hybrid' && plan.shortScenes?.[i]?.visualKind === 'stock-clip') continue;
     const p = await assertActualUnder(input.rootDir ?? DATA_DIR, mapped.imagePath);
-    const hash = await inspect(p, { width: 1536, height: 1024 });
+    const hash = await inspect(p, imgDims);
     if (hash !== mapped.imageSha256) fail(`baseline image changed: ${mapped.sceneId}`);
   }
   const unchangedChapters: PreparedRepair['unchangedChapters'] = [];
-  const chapterIndexes = [...new Set(mapping.scenes.map(s => s.chapterIndex))];
-  for (const chapterIndex of chapterIndexes) {
-    if (chapterIndex === scene.chapterIndex) continue;
-    const chapterScenes = mapping.scenes.flatMap((mapped, sceneIndex) => mapped.chapterIndex === chapterIndex
-      ? [{ sceneIndex, imagePath: mapped.imagePath, imageSha256: mapped.imageSha256,
-        frames: mapped.frameEndExclusive - mapped.frameStart }] : []);
-    const chapter: ChapterSegmentPlan = { chapterIndex, scenes: chapterScenes };
-    const segmentPath = chapterSegmentPath(chapter, path.join(outputDir, 'work', 'segments'), profile);
-    try { await fs.lstat(segmentPath); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') fail(`cached unchanged chapter is missing: ${chapterIndex}`);
-      throw error;
+  if (isLong) {
+    const repairedChapters = new Set(resolved.map(r => r.scene.chapterIndex));
+    const fullChapterPlans = buildLongRepairChapterPlans({ mapping, plan });
+    const segmentsDir = path.join(outputDir, 'work', 'segments');
+    for (const fullChapter of fullChapterPlans) {
+      const chapterIndex = fullChapter.chapterIndex;
+      if (repairedChapters.has(chapterIndex)) continue;
+      const bareChapter: ChapterSegmentPlan = {
+        chapterIndex,
+        scenes: fullChapter.scenes.map(({ sceneIndex, imagePath, imageSha256, frames }) => ({
+          sceneIndex, imagePath, imageSha256, frames,
+        })),
+      };
+      const fullPath = chapterSegmentPath(fullChapter, segmentsDir, profile);
+      const barePath = chapterSegmentPath(bareChapter, segmentsDir, profile);
+      let segmentPath = fullPath;
+      try {
+        await fs.lstat(fullPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        try {
+          await fs.lstat(barePath);
+          segmentPath = barePath;
+        } catch (bareError) {
+          if ((bareError as NodeJS.ErrnoException).code === 'ENOENT') fail(`cached unchanged chapter is missing: ${chapterIndex}`);
+          throw bareError;
+        }
+      }
+      const safePath = await assertActualUnder(input.rootDir ?? DATA_DIR, segmentPath);
+      const sha256 = sha256Bytes(await bytes(safePath));
+      const chapterFrames = fullChapter.scenes.reduce((total, item) => total + item.frames, 0);
+      await (input.inspectChapter ?? inspectChapterSegment)(safePath, {
+        profile, frames: chapterFrames });
+      unchangedChapters.push({ path: safePath, sha256, frames: chapterFrames });
     }
-    const safePath = await assertActualUnder(input.rootDir ?? DATA_DIR, segmentPath);
-    const sha256 = sha256Bytes(await bytes(safePath));
-    await (input.inspectChapter ?? inspectChapterSegment)(safePath, {
-      profile, frames: chapterScenes.reduce((total, item) => total + item.frames, 0) });
-    unchangedChapters.push({ path: safePath, sha256,
-      frames: chapterScenes.reduce((total, item) => total + item.frames, 0) });
   }
-  const audioPath = path.join(outputDir, 'work', `mixed-${input.baselineAttempt}.m4a`);
-  const subtitlesPath = path.join(outputDir, `${input.baselineAttempt}.srt`);
+  const audioPath = isLong ? path.join(outputDir, 'work', `mixed-${input.baselineAttempt}.m4a`) : baselineVideo;
+  const assPath = path.join(outputDir, `${input.baselineAttempt}.ass`);
+  const hasAss = !isLong && await fs.lstat(assPath).then(() => true).catch(() => false);
+  const subtitlesPath = isLong ? path.join(outputDir, `${input.baselineAttempt}.srt`) : (hasAss ? assPath : '');
   const transcriptPath = path.join(outputDir, `${input.baselineAttempt}.transcript.json`);
-  const audioSha256 = sha256Bytes(await bytes(audioPath));
-  const subtitlesSha256 = sha256Bytes(await bytes(subtitlesPath));
+  const ffmpegArgsPath = !isLong ? path.join(outputDir, `${input.baselineAttempt}.ffmpeg-args.json`) : undefined;
+  const audioSha256 = isLong ? sha256Bytes(await bytes(audioPath)) : videoSha256;
+  const subtitlesSha256 = subtitlesPath ? sha256Bytes(await bytes(subtitlesPath)) : sha256Bytes('');
   const transcriptSha256 = sha256Bytes(await bytes(transcriptPath));
   const defectId = sha256Bytes(JSON.stringify({
     originalVideoSha256: videoSha256,
-    sceneId: scene.sceneId,
-    kind: defect.kind,
-    timestampSeconds: defect.timestampSeconds ?? null,
+    ...(resolved.length === 1
+      ? { sceneId: primary.scene.sceneId, kind: primary.defect.kind, timestampSeconds: primary.defect.timestampSeconds ?? null }
+      : { defects: resolved.map(r => ({ sceneId: r.scene.sceneId, kind: r.defect.kind, timestampSeconds: r.defect.timestampSeconds ?? null })) }),
   }));
   const receipt: RepairReceipt = {
     version: 1, runId: input.runId, baselineAttempt: input.baselineAttempt,
-    repairAttempt: input.repairAttempt, sceneId: scene.sceneId, chapterIndex: scene.chapterIndex,
+    repairAttempt: input.repairAttempt, sceneId: primary.scene.sceneId, chapterIndex: primary.scene.chapterIndex,
+    ...(resolved.length > 1 || !isLong ? { videoKind, sceneIds: resolved.map(r => r.scene.sceneId), defects: resolved.map(r => r.defect) } : {}),
     defectId,
     originalVideoSha256: videoSha256,
     repairUsed: true,
-    defect,
+    defect: primary.defect,
     baseline: { factualFingerprint: current.fingerprint, planSha256: sha256Bytes(JSON.stringify(plan)),
       mappingSha256: sha256Bytes(await bytes(mappingPath)), voice,
       renderSha256: sha256Bytes(JSON.stringify(profile)), videoSha256,
@@ -241,6 +361,7 @@ export async function prepareVisualRepair(input: RepairBaselineInput): Promise<P
     status: 'intent',
   };
   return { receipt, mapping, outputDir, audioPath, subtitlesPath, transcriptPath, unchangedChapters,
+    ...(ffmpegArgsPath && { ffmpegArgsPath }),
     receiptPath: path.join(outputDir, 'work', `repair-${input.repairAttempt}.json`) };
 }
 
@@ -270,8 +391,8 @@ export async function recoverRepairReceipt(file: string, intent: RepairReceipt):
   })());
   if (!parsed.success) return fail('stored repair receipt is corrupt or incompatible');
   const saved = parsed.data;
-  if (!isDeepStrictEqual({ ...saved, status: 'intent', replacement: undefined, videoSha256: undefined },
-      { ...intent, status: 'intent', replacement: undefined, videoSha256: undefined })) {
+  if (!isDeepStrictEqual({ ...saved, status: 'intent', replacement: undefined, replacements: undefined, videoSha256: undefined },
+      { ...intent, status: 'intent', replacement: undefined, replacements: undefined, videoSha256: undefined })) {
     return fail('stored repair receipt does not match the current baseline');
   }
   return saved;

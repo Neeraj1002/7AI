@@ -285,7 +285,7 @@ export type OptionalSuggestion = z.infer<typeof OptionalSuggestionSchema>;
 export const MultimodalVerdictSchema = z.object({
   verdict: z.enum(["pass", "fail"]),
   notes: z.string().min(1),
-  visualDefects: z.array(VisualDefectSchema).max(2).optional(),
+  visualDefects: z.array(VisualDefectSchema).max(5).optional(),
   optionalSuggestions: z.array(OptionalSuggestionSchema).max(5).optional(),
 });
 
@@ -490,6 +490,7 @@ Sampled frame timestamps: ${JSON.stringify(sampleTimestamps)}` : ''}`,
     uncertainChecks: technical.uncertainChecks,
     limits: selection.limits,
     clueExposureResults: technical.clueExposureResults,
+    maxDefects: params.videoKind === 'long' ? 5 : 3,
   });
   return {
     ...outcome,
@@ -508,6 +509,7 @@ export function outcomeFromJson(
     uncertainChecks?: UncertainCheck[];
     limits?: string[];
     clueExposureResults?: ClueExposureResult[];
+    maxDefects?: number;
   },
 ): VideoIntelligenceOutcome {
   const llm = json.calls[json.calls.length - 1];
@@ -532,8 +534,9 @@ export function outcomeFromJson(
   }
   const optionalSuggestions = json.value.optionalSuggestions ?? [];
   const rawDefects = json.value.visualDefects ?? [];
-  const multipleDefects = rawDefects.length > 1;
-  const locatedDefects = locatedVisualDefects(rawDefects.slice(0, 1), sampleTimestamps, sampledSceneMap);
+  const maxDefects = evidenceMeta?.maxDefects ?? 5;
+  const multipleDefects = rawDefects.length > maxDefects;
+  const locatedDefects = locatedVisualDefects(rawDefects.slice(0, maxDefects), sampleTimestamps, sampledSceneMap);
   const uncertainFromModel: UncertainCheck[] = rawDefects
     .filter((d) => d.uncertain)
     .map((d) => ({

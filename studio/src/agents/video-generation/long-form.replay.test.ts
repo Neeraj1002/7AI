@@ -115,4 +115,94 @@ describe('long video: shot limit on the plan, and the repair makes no picture it
     expect(withCheck.stills).toBe(1);
     console.log(`[replay] one scene added: ${withCheck.stills} new picture call, the other ${6 - withCheck.stills} came from the run's cache`);
   }, 300_000);
+
+  it('2-defect Long-form targeted_repair dispatches image generation only for the 2 failed scenes (callsLog.fresh === 2)', async () => {
+    const { buildEvidencePacket, factualBaseline } = await import('../../content-evidence/packet');
+    const { prepareVisualRepair, inspectImage } = await import('../../run-pipeline/visual-repair');
+    const { executeVisualRepair } = await import('../../run-pipeline/visual-repair-render');
+    const { generateStills } = await import('../../ai-visuals');
+    const { stillsCacheDir } = await import('../../ai-visuals/cache');
+    const { STILL_SIZE_LANDSCAPE } = await import('../../ai-visuals/sizes');
+
+    const { chapterSceneSlots } = await import('./plan-long');
+    const runId = randomUUID();
+    runIds.push(runId);
+    const ch0Slots = chapterSceneSlots(chapters[0].text, 4);
+    const ch1Slots = chapterSceneSlots(chapters[1].text, 2);
+    const longScenes = [
+      ...ch0Slots.map((s, k) => ({ chapterIndex: 0, words: s.anchor, prompt: `brick scene ${k}` })),
+      ...ch1Slots.map((s, k) => ({ chapterIndex: 1, words: s.anchor, prompt: `stone scene ${k}` })),
+    ];
+    const p: ProductionPlan = {
+      visualSource: 'ai-stills',
+      stockFootageQuery: 'x',
+      captionStyle: 'sentence-grouped',
+      audioLayer: 'none',
+      pacingNotes: 'p',
+      rationale: 'r',
+      stillScenePrompts: longScenes.map((s) => s.prompt),
+      longScenes,
+      sceneMeanings: {
+        version: 1,
+        scenes: [
+          ...ch0Slots.map((s, k) => ({ sceneId: `0:${k}`, narrationSpan: { chapterIndex: 0, startWord: s.startWord, endWordExclusive: s.endWordExclusive }, purpose: 'illustration' as const })),
+          ...ch1Slots.map((s, k) => ({ sceneId: `1:${k}`, narrationSpan: { chapterIndex: 1, startWord: s.startWord, endWordExclusive: s.endWordExclusive }, purpose: 'illustration' as const })),
+        ],
+      },
+    };
+    const first = await render(runId, p, 1, MAX_SHOT);
+    expect(first.stills).toBe(6);
+
+    callsLog.fresh = 0;
+    const mappingJson = JSON.parse(await fs.readFile(first.result.artifacts.sceneMappingPath!, 'utf8')) as {
+      scenes: Array<{ sceneId: string; startSec: number; endSec: number }>;
+    };
+    const s1 = mappingJson.scenes.find((s) => s.sceneId === '0:1')!;
+    const s2 = mappingJson.scenes.find((s) => s.sceneId === '0:2')!;
+    const fact = factualBaseline(buildEvidencePacket({ briefText: 'Approved brick and stone.', factPolicy: 'brief-only' }), 'Approved script');
+    const prepared = await prepareVisualRepair({
+      runId,
+      baselineAttempt: 1,
+      repairAttempt: 2,
+      videoKind: 'long',
+      previousInput: { factualBaseline: fact, resolvedVoice: 'coral' },
+      currentInput: { factualBaseline: fact, resolvedVoice: 'coral' },
+      previousOutput: {
+        ...first.result.output,
+        fps: 30,
+        width: 1920,
+        height: 1080,
+      },
+      defects: [
+        { sceneId: '0:1', timestampSeconds: Number(((s1.startSec + s1.endSec) / 2).toFixed(2)), kind: 'continuity', reason: 'brick scene 1 defect', requiredVisualConstraints: ['fix brick 1'] },
+        { sceneId: '0:2', timestampSeconds: Number(((s2.startSec + s2.endSec) / 2).toFixed(2)), kind: 'artifact', reason: 'brick scene 2 defect', requiredVisualConstraints: ['fix brick 2'] },
+      ],
+    });
+
+    const repaired = await executeVisualRepair({
+      prepared,
+      baselineOutput: first.result.output,
+      sceneStyle: {},
+      replacement: async (styledPrompt) => {
+        const stills = await generateStills({
+          scenePrompts: [styledPrompt],
+          size: STILL_SIZE_LANDSCAPE,
+          cacheDir: stillsCacheDir(runId),
+          validateCachedStill: async (file) => inspectImage(file, { width: 1536, height: 1024 }).then(() => true).catch(() => false),
+        });
+        return {
+          path: stills.imagePaths[0],
+          provider: stills.provider,
+          model: stills.model,
+          costUsd: Number(stills.costUsd),
+          cached: stills.cachedCount === 1,
+        };
+      },
+    });
+
+    expect(callsLog.fresh).toBe(2);
+    expect(repaired.usage.metadata.aiVisualsStillCount).toBe(2);
+    const stat = await fs.stat(repaired.output.videoPath);
+    expect(stat.size).toBeGreaterThan(1000);
+  }, 300_000);
 });

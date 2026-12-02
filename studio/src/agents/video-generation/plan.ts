@@ -446,6 +446,7 @@ export async function planVideoProduction(params: {
   scriptText: string;
   topic: string;
   fixNotes?: string;
+  previousPlan?: ProductionPlan;
   // Sprint 2 Task 2 (E2) — an explicit per-run choice (resolved by the
   // caller from PipelineRun.creationOptions.visualSource) that the LLM is
   // instructed to honor. Enforced again, deterministically, after the LLM
@@ -473,8 +474,26 @@ export async function planVideoProduction(params: {
   if (params.sceneRequirements?.length) {
     resolveAllScenePolicies(params.sceneRequirements, channelPolicy);
   }
+  const previousPlanBlock =
+    params.fixNotes && params.previousPlan
+      ? `\n\n<previous_plan>\n${JSON.stringify({
+          visualSource: params.previousPlan.visualSource,
+          captionStyle: params.previousPlan.captionStyle,
+          audioLayer: params.previousPlan.audioLayer,
+          stockFootageQuery: params.previousPlan.stockFootageQuery,
+          ...(params.previousPlan.stockFootageQueries?.length && {
+            stockFootageQueries: params.previousPlan.stockFootageQueries,
+          }),
+          ...(params.previousPlan.stillScenePrompts?.length && {
+            stillScenePrompts: params.previousPlan.stillScenePrompts,
+          }),
+          ...(params.previousPlan.shortScenes?.length && {
+            shortScenes: params.previousPlan.shortScenes,
+          }),
+        })}\n</previous_plan>`
+      : '';
   const attemptContext = params.fixNotes
-    ? `This is a REGENERATION attempt. The previous attempt failed review for this reason:\n${params.fixNotes}\nYour plan must concretely change whatever caused that failure.`
+    ? `This is a REGENERATION attempt. The previous attempt failed review for this reason:\n${params.fixNotes}\nYour plan must concretely change whatever caused that failure.${previousPlanBlock}`
     : `This is the first attempt for this run — no prior feedback exists yet. Decide independently.`;
 
   const llm = await callLLM({

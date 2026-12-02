@@ -105,6 +105,7 @@ export type LongPlanningInputs = {
   direction?: ResolvedDirection;
   visualStyle?: string | null; visualNegativePrompt?: string | null; safetyNegatives?: boolean;
   scriptGuide?: string | null; fixNotes?: string;
+  previousPlan?: ProductionPlan;
 };
 export type LongPlanningCallMetadata = {
   contractVersion: number; chapterIndex: number; sceneOffset: number; sceneCount: number;
@@ -173,6 +174,7 @@ async function planChapter(params: {
   system: string; topic: string; chapter: ScriptChapter; index: number;
   chapterCount: number; titles: string[]; count: number; anchors: string[];
   offset: number; totalCount: number; allAnchors: string[]; fixNotes?: string;
+  previousScenes?: Array<{ sceneId: string; words: string; prompt: string }>;
   calls: LLMResponse[]; reusedSceneCount: number; onCall?: (llm: LLMResponse, metadata: LongPlanningCallMetadata) => Promise<void>;
   beforeCall?: () => Promise<void>;
   retryGuard?: RetryGuard;
@@ -205,6 +207,9 @@ async function planChapter(params: {
     "Required scene slots: " + JSON.stringify(slots),
     "Chapter narration:\n" + params.chapter.text,
     params.fixNotes ? "Previous review: " + params.fixNotes : "",
+    params.fixNotes && params.previousScenes?.length
+      ? "<previous_plan_scenes>\n" + JSON.stringify(params.previousScenes) + "\n</previous_plan_scenes>"
+      : "",
   ].filter(Boolean).join("\n\n");
   const schema = batchReplySchema(ids);
   let firstFailure: { llm: LLMResponse; parseError: string } | undefined;
@@ -300,7 +305,11 @@ export function longPlanningInputHash(params: LongPlanningInputs, version = LONG
     ...(params.visualNegativePrompt !== undefined ? { visualNegativePrompt: params.visualNegativePrompt } : {}),
     ...(params.safetyNegatives !== undefined ? { safetyNegatives: params.safetyNegatives } : {}),
     scriptGuide: params.scriptGuide ?? null,
-    fixNotes: params.fixNotes ?? null, audioLayerOverride: params.audioLayerOverride ?? null,
+    fixNotes: params.fixNotes ?? null,
+    ...(params.fixNotes && params.previousPlan?.longScenes?.length
+      ? { previousPlanScenesSha256: createHash("sha256").update(JSON.stringify(params.previousPlan.longScenes.map((s) => [s.chapterIndex, s.words, s.prompt]))).digest("hex") }
+      : {}),
+    audioLayerOverride: params.audioLayerOverride ?? null,
     model: resolvePurpose("video-production-planning"),
   })).digest("hex");
 }
@@ -342,6 +351,7 @@ export async function planLongVideoProduction(params: {
   scriptGuide?: string | null;
   sceneRequirements?: SceneRequirementInput[];
   fixNotes?: string;
+  previousPlan?: ProductionPlan;
   onCall?: (llm: LLMResponse, metadata: LongPlanningCallMetadata) => Promise<void>;
   beforeCall?: () => Promise<void>;
   retryGuard?: RetryGuard;
@@ -381,17 +391,26 @@ export async function planLongVideoProduction(params: {
   let audioLayer: AudioLayer | undefined = params.audioLayerOverride ?? checkpoint.audioLayer;
   for (let i = 0; i < params.chapters.length; i += 1) {
     const anchors = sceneAnchors(params.chapters[i].text, counts[i]);
+    const prevChapterScenes = params.previousPlan?.longScenes?.filter((s) => s.chapterIndex === i) ?? [];
     const key = (slot: number) => i + ":" + slot;
     const reusable = (slot: number) => checkpoint.scenes[key(slot)]?.words === anchors[slot];
     const planBatch = async (offset: number, count: number): Promise<void> => {
       let reply: Awaited<ReturnType<typeof planChapter>>;
+      const batchPreviousScenes = params.fixNotes && prevChapterScenes.length
+        ? Array.from({ length: count }, (_, j) => {
+            const prev = prevChapterScenes[offset + j];
+            return prev ? { sceneId: "scene_" + (offset + j), words: prev.words, prompt: prev.prompt } : null;
+          }).filter((s): s is NonNullable<typeof s> => s !== null)
+        : undefined;
       try {
         reply = await planChapter({
           system: buildSystemPrompt({ ...params, audioLayerOverride: audioLayer }),
           topic: params.topic, chapter: params.chapters[i], index: i,
           chapterCount: params.chapters.length, titles, count, offset,
           totalCount: counts[i], allAnchors: anchors, anchors: anchors.slice(offset, offset + count),
-          fixNotes: params.fixNotes, calls, reusedSceneCount, onCall: params.onCall, beforeCall: params.beforeCall, retryGuard: params.retryGuard,
+          fixNotes: params.fixNotes,
+          ...(batchPreviousScenes?.length && { previousScenes: batchPreviousScenes }),
+          calls, reusedSceneCount, onCall: params.onCall, beforeCall: params.beforeCall, retryGuard: params.retryGuard,
         });
       } catch (error) {
         if (!(error instanceof PlanningOutputExhausted || error instanceof PlanningReplyInvalid) || count === 1) throw error;

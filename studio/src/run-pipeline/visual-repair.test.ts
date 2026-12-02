@@ -172,3 +172,64 @@ it('refuses a budget or cancellation guard before requesting a replacement', asy
     .rejects.toThrow(/budget or cancellation/);
   expect(requested).toBe(0);
 });
+
+it('reserves N targeted_repair operations plus 1 repair_verification atomically for multi-defect repair', async () => {
+  const f = await fixture();
+  const defects = [
+    { sceneId: '0:0', timestampSeconds: 0.5, kind: 'continuity' as const, reason: 'red scene mismatch', requiredVisualConstraints: ['match red'] },
+    { sceneId: '1:0', timestampSeconds: 1.2, kind: 'artifact' as const, reason: 'blue scene artifact', requiredVisualConstraints: ['clean edge'] },
+  ];
+  const prepared = await prepareVisualRepair({ ...f.input, defects });
+  expect(prepared.receipt.sceneIds).toEqual(['0:0', '1:0']);
+
+  const reservedBatches: Array<Array<{ operationKind: string; sceneKey?: string | null }>> = [];
+  const dispatchedKeys: string[] = [];
+  const settledKeys: string[] = [];
+  const releasedKeys: string[] = [];
+  const fakeStore = {
+    reserveAtomic: async (items: Array<{ operationKind: string; sceneKey?: string | null }>) => {
+      reservedBatches.push(items);
+      return { ok: true as const };
+    },
+    markDispatched: async (k: string) => { dispatchedKeys.push(k); },
+    settle: async (k: string) => { settledKeys.push(k); },
+    release: async (k: string) => { releasedKeys.push(k); },
+    markUncertain: async () => undefined,
+  };
+
+  let replacementCalls = 0;
+  let guardCalls = 0;
+  await expect(executeVisualRepair({
+    prepared,
+    baselineOutput: f.input.previousOutput as never,
+    sceneStyle: {},
+    allowedAssetRoot: f.root,
+    inspect: f.input.inspect,
+    guard: async () => {
+      guardCalls += 1;
+      if (guardCalls > 1) throw new NonTransientStageError('stop before ffmpeg');
+    },
+    spendReservation: {
+      store: fakeStore as never,
+      tenantId: 't',
+      channelId: 'c',
+      limits: { runMaxCostUsd: 10, retryAllowanceUsd: 2, isRetryOrRepair: true, platform: 'youtube' },
+      repairUpperBoundUsd: 0.05,
+      verificationUpperBoundUsd: 0.02,
+    },
+    replacement: async (_prompt, sceneIndex) => {
+      replacementCalls += 1;
+      const p = path.join(f.root, 'cache', `rep-${sceneIndex}.png`);
+      await fs.writeFile(p, `replaced-${sceneIndex}`);
+      return { path: p, provider: 'mock', model: 'm', costUsd: 0.01, cached: false };
+    },
+  })).rejects.toThrow(/stop before ffmpeg/);
+
+  expect(reservedBatches).toHaveLength(1);
+  expect(reservedBatches[0].map((r) => r.operationKind)).toEqual(['targeted_repair', 'targeted_repair', 'repair_verification']);
+  expect(reservedBatches[0][2].sceneKey).toContain('batch_0:0_1:0');
+  expect(dispatchedKeys).toHaveLength(2);
+  expect(settledKeys).toHaveLength(2);
+  expect(releasedKeys).toHaveLength(1);
+  expect(replacementCalls).toBe(2);
+});
