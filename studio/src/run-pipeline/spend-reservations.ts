@@ -87,6 +87,7 @@ export type ReserveItemInput = {
   reservedUsd: number;
   provider?: string | null;
   model?: string | null;
+  initialStatus?: 'reserved' | 'dispatched';
 };
 
 export type ReserveOutcome =
@@ -296,7 +297,16 @@ export class InMemorySpendReservationStore implements SpendReservationStore {
           };
         }
         if (existing.length === items.length && existing.every((r) => r.status === 'reserved')) {
-          return { ok: true, kind: 'reused_reserved', reservations: existing.map((r) => ({ ...r })) };
+          const now = new Date();
+          const out = existing.map((r, idx) => {
+            if (items[idx]?.initialStatus === 'dispatched') {
+              r.status = 'dispatched';
+              r.dispatchedAt = now;
+              r.updatedAt = now;
+            }
+            return { ...r };
+          });
+          return { ok: true, kind: 'reused_reserved', reservations: out };
         }
       }
 
@@ -326,7 +336,7 @@ export class InMemorySpendReservationStore implements SpendReservationStore {
           operationKind: item.operationKind,
           sceneKey: item.sceneKey ?? null,
           authorizedAttempt: item.authorizedAttempt,
-          status: 'reserved',
+          status: item.initialStatus ?? 'reserved',
           reservedUsd: item.reservedUsd,
           actualUsd: null,
           provider: item.provider ?? null,
@@ -334,7 +344,7 @@ export class InMemorySpendReservationStore implements SpendReservationStore {
           providerRequestId: item.operationKey,
           usageEventId: null,
           errorMessage: null,
-          dispatchedAt: null,
+          dispatchedAt: item.initialStatus === 'dispatched' ? now : null,
           settledAt: null,
           createdAt: now,
           updatedAt: now,
@@ -593,7 +603,21 @@ export const prismaSpendReservationStore: SpendReservationStore = {
                 };
               }
               if (existing.length === items.length && existing.every((r) => r.status === 'reserved')) {
-                return { ok: true, kind: 'reused_reserved', reservations: existing };
+                const updated: SpendReservationRecord[] = [];
+                const dispatchedAt = new Date();
+                for (let idx = 0; idx < existing.length; idx += 1) {
+                  const r = existing[idx];
+                  if (items[idx]?.initialStatus === 'dispatched') {
+                    const row = await tx.spendReservation.update({
+                      where: { operationKey: r.operationKey },
+                      data: { status: 'dispatched', dispatchedAt },
+                    });
+                    updated.push(toDomainReservation(row));
+                  } else {
+                    updated.push(r);
+                  }
+                }
+                return { ok: true, kind: 'reused_reserved', reservations: updated };
               }
             }
 
@@ -646,11 +670,12 @@ export const prismaSpendReservationStore: SpendReservationStore = {
                   operationKind: item.operationKind,
                   sceneKey: boundSceneKey(item.sceneKey),
                   authorizedAttempt: item.authorizedAttempt,
-                  status: 'reserved',
+                  status: item.initialStatus ?? 'reserved',
                   reservedUsd: item.reservedUsd.toFixed(6),
                   provider: item.provider ?? null,
                   model: item.model ?? null,
                   providerRequestId: item.operationKey,
+                  ...(item.initialStatus === 'dispatched' && { dispatchedAt: now }),
                 },
               });
               created.push(toDomainReservation(row));
@@ -841,6 +866,7 @@ export function createStillDispatchHooks(params: {
           reservedUsd: ctx.stillPriceUsd,
           provider: 'openai',
           model: params.model ?? null,
+          initialStatus: 'dispatched',
         },
       ],
       { ...ctx.limits, isRetryOrRepair: params.operationKind === 'still_repair' || ctx.limits.isRetryOrRepair },
@@ -854,7 +880,6 @@ export function createStillDispatchHooks(params: {
       }
       throw new NonTransientStageError(`Spend limit reached: ${res.reason}`, undefined, { recoveryKind: 'spend_limit' });
     }
-    await ctx.store.markDispatched(key, { provider: 'openai', model: params.model, providerRequestId: key });
     dispatchedKeys.add(key);
   };
 
