@@ -109,3 +109,20 @@ test('formats note: none, 1 to 4, and 5 or more (warn)', () => {
     warn: true,
   });
 });
+
+test('storyTests.readerPersona round-trips, summarizes cleanly, and maps server errors', () => {
+  assert.equal(sectionSummary(EMPTY_FORM, 'storyTests'), 'Default (neutral)');
+  assert.equal(sectionOfField('readerPersona'), 'storyTests');
+
+  const form = profileToForm({ storyTests: { readerPersona: 'Busy commuter who skips slow intros' } });
+  assert.equal(form.readerPersona, 'Busy commuter who skips slow intros');
+  assert.equal(sectionSummary(form, 'storyTests'), 'Custom persona');
+  assert.deepEqual(buildProfileData(form).data, {
+    storyTests: { readerPersona: 'Busy commuter who skips slow intros' },
+  });
+  assert.deepEqual(buildProfileData({ ...form, readerPersona: '   ' }).data, {});
+  assert.deepEqual(parseServerProfileError('Invalid channel profile: storyTests.readerPersona: too long'), {
+    fields: { readerPersona: 'too long' },
+    general: null,
+  });
+});

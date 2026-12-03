@@ -81,13 +81,20 @@ describe('the payload', () => {
     expect(directionPayload({ preset: 'a', note: '   ' })).toEqual({ preset: 'a' });
   });
   it('differs from the loaded data only in the direction, and keeps keys the app has no field for', () => {
-    const loaded = { offeredFormatKeys: ['x'], script: { guide: 'g' }, storyTests: { readerPersona: 'p' }, direction: { preset: 'a' } };
-    const built = { offeredFormatKeys: ['x'], script: { guide: 'g' } };
-    expect(withDirection(built, loaded, { preset: 'b', note: 'n' })).toEqual({ ...built, storyTests: loaded.storyTests, direction: { preset: 'b', note: 'n' } });
+    const loaded = { offeredFormatKeys: ['x'], script: { guide: 'g' }, storyTests: { readerPersona: 'p' }, unowned: { keep: 1 }, direction: { preset: 'a' } };
+    const built = { offeredFormatKeys: ['x'], script: { guide: 'g' }, storyTests: { readerPersona: 'p' } };
+    expect(withDirection(built, loaded, { preset: 'b', note: 'n' })).toEqual({ ...built, unowned: loaded.unowned, direction: { preset: 'b', note: 'n' } });
+    // clearing storyTests drops it rather than restoring the stale loaded value
+    expect(withDirection({ offeredFormatKeys: ['x'], script: { guide: 'g' } }, loaded, null)).toEqual({
+      offeredFormatKeys: ['x'],
+      script: { guide: 'g' },
+      unowned: loaded.unowned,
+      direction: { preset: 'a' },
+    });
     // direction unchanged: the loaded one goes back as read
-    expect(withDirection(built, loaded, null)).toEqual({ ...built, storyTests: loaded.storyTests, direction: { preset: 'a' } });
+    expect(withDirection(built, loaded, null)).toEqual({ ...built, unowned: loaded.unowned, direction: { preset: 'a' } });
     // nothing saved and unchanged: no direction key appears
-    expect(withDirection(built, { offeredFormatKeys: ['x'], script: { guide: 'g' } }, null)).toEqual(built);
+    expect(withDirection({ offeredFormatKeys: ['x'], script: { guide: 'g' } }, { offeredFormatKeys: ['x'], script: { guide: 'g' } }, null)).toEqual({ offeredFormatKeys: ['x'], script: { guide: 'g' } });
   });
 });
 

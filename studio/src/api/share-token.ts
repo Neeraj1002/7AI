@@ -6,6 +6,7 @@ export type VideoSharePayload = {
   tenantId: string;
   runId: string;
   artifact: 'video';
+  clipIndex?: number;
   exp: number;
 };
 
@@ -26,6 +27,7 @@ export function mintVideoShareToken(params: {
   tenantId: string;
   runId: string;
   secret: string;
+  clipIndex?: number;
   ttlSeconds?: number;
   nowMs?: number;
 }): { token: string; expiresAt: number } {
@@ -36,6 +38,7 @@ export function mintVideoShareToken(params: {
     tenantId: params.tenantId,
     runId: params.runId,
     artifact: 'video',
+    ...(params.clipIndex !== undefined && { clipIndex: params.clipIndex }),
     exp,
   };
   const encoded = base64UrlEncode(JSON.stringify(payload));
@@ -51,6 +54,7 @@ export function verifyVideoShareToken(params: {
   secret: string;
   expectedTenantId?: string;
   expectedRunId?: string;
+  expectedClipIndex?: number;
   nowMs?: number;
 }): { ok: true; payload: VideoSharePayload } | { ok: false; reason: string } {
   const parts = params.token.split('.');
@@ -81,6 +85,9 @@ export function verifyVideoShareToken(params: {
   }
   if (params.expectedRunId && payload.runId !== params.expectedRunId) {
     return { ok: false, reason: 'Share token run mismatch' };
+  }
+  if (params.expectedClipIndex !== undefined && payload.clipIndex !== params.expectedClipIndex) {
+    return { ok: false, reason: 'Share token clip mismatch' };
   }
   return { ok: true, payload };
 }

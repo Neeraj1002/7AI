@@ -11,6 +11,7 @@ export type ProfileForm = {
   bannedOpeners: string; // one per line
   bannedEndings: string; // one per line
   factPolicy: string; // '' | 'brief-only' | 'brief-plus-common'
+  readerPersona: string; // optional Story Tests cold-reader persona
   defaultSource: string; // '' | a visual source
   stylePrompt: string;
   negativePrompt: string;
@@ -35,6 +36,7 @@ export const EMPTY_FORM: ProfileForm = {
   bannedOpeners: '',
   bannedEndings: '',
   factPolicy: '',
+  readerPersona: '',
   defaultSource: '',
   stylePrompt: '',
   negativePrompt: '',
@@ -53,6 +55,7 @@ export const EMPTY_FORM: ProfileForm = {
 type Data = {
   offeredFormatKeys?: string[];
   script?: Record<string, unknown>;
+  storyTests?: Record<string, unknown>;
   visual?: Record<string, unknown>;
   audio?: Record<string, unknown>;
   packaging?: Record<string, unknown>;
@@ -87,6 +90,9 @@ export function buildProfileData(f: ProfileForm): BuildResult {
   put(script, 'bannedEndings', lines(f.bannedEndings).length ? lines(f.bannedEndings) : undefined);
   put(script, 'factPolicy', f.factPolicy || undefined);
 
+  const storyTests: Record<string, unknown> = {};
+  put(storyTests, 'readerPersona', text(f.readerPersona));
+
   const visual: Record<string, unknown> = {};
   put(visual, 'defaultSource', f.defaultSource || undefined);
   put(visual, 'stylePrompt', text(f.stylePrompt));
@@ -110,6 +116,7 @@ export function buildProfileData(f: ProfileForm): BuildResult {
   // Absent and [] both mean "none offered"; the field is only written when something is picked.
   if (f.offeredFormatKeys.length) data.offeredFormatKeys = [...f.offeredFormatKeys];
   if (Object.keys(script).length) data.script = script;
+  if (Object.keys(storyTests).length) data.storyTests = storyTests;
   if (Object.keys(visual).length) data.visual = visual;
   if (Object.keys(audio).length) data.audio = audio;
   if (Object.keys(packaging).length) data.packaging = packaging;
@@ -125,6 +132,7 @@ export function profileToForm(raw: unknown): ProfileForm {
   const d = (raw && typeof raw === 'object' ? raw : {}) as Record<string, Record<string, unknown> | undefined>;
   const offered = (raw as { offeredFormatKeys?: unknown } | null)?.offeredFormatKeys;
   const s = d.script ?? {};
+  const st = d.storyTests ?? {};
   const v = d.visual ?? {};
   const a = d.audio ?? {};
   const p = d.packaging ?? {};
@@ -135,6 +143,7 @@ export function profileToForm(raw: unknown): ProfileForm {
     bannedOpeners: strList(s.bannedOpeners, '\n'),
     bannedEndings: strList(s.bannedEndings, '\n'),
     factPolicy: str(s.factPolicy),
+    readerPersona: str(st.readerPersona),
     defaultSource: str(v.defaultSource),
     stylePrompt: str(v.stylePrompt),
     negativePrompt: str(v.negativePrompt),
@@ -157,6 +166,7 @@ const PATH_TO_FIELD: Record<string, ProfileFieldKey> = {
   'script.bannedOpeners': 'bannedOpeners',
   'script.bannedEndings': 'bannedEndings',
   'script.factPolicy': 'factPolicy',
+  'storyTests.readerPersona': 'readerPersona',
   'visual.defaultSource': 'defaultSource',
   'visual.stylePrompt': 'stylePrompt',
   'visual.negativePrompt': 'negativePrompt',
@@ -211,10 +221,11 @@ export function profileEntrySummary(version: number, raw: unknown, createdAt: st
   return `v${version} · ${k} ${k === 1 ? 'format' : 'formats'} · saved ${saved}`;
 }
 
-export type ProfileSection = 'script' | 'visual' | 'audio' | 'packaging';
+export type ProfileSection = 'script' | 'storyTests' | 'visual' | 'audio' | 'packaging';
 
 const SECTION_FIELDS: Record<ProfileSection, ProfileFieldKey[]> = {
   script: ['guide', 'targetSeconds', 'bannedOpeners', 'bannedEndings', 'factPolicy'],
+  storyTests: ['readerPersona'],
   visual: ['defaultSource', 'stylePrompt', 'negativePrompt', 'secondsPerStill'],
   audio: ['defaultVoice', 'defaultMoodTag'],
   packaging: [
@@ -235,6 +246,9 @@ export function sectionOfField(key: ProfileFieldKey): ProfileSection | null {
 
 // Folded summary: "4 of 5 set", or "uses defaults" when nothing in the section is set.
 export function sectionSummary(f: ProfileForm, section: ProfileSection): string {
+  if (section === 'storyTests') {
+    return f.readerPersona.trim() ? 'Custom persona' : 'Default (neutral)';
+  }
   const fields = SECTION_FIELDS[section];
   const set = fields.filter((k) => (f[k] as string).trim() !== '').length;
   return set === 0 ? 'uses defaults' : `${set} of ${fields.length} set`;

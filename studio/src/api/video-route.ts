@@ -89,6 +89,39 @@ export async function registerVideoRoute(fastify: FastifyInstance): Promise<void
     },
   );
 
+  // Sprint 7 Task 11: serve/download a rendered 9:16 repurposed Short clip (short-1.mp4 .. short-3.mp4).
+  fastify.get<{ Params: { id: string; clipIndex: string }; Querystring: { share?: string } }>(
+    '/runs/:id/repurposed/:clipIndex',
+    async (request, reply) => {
+      const idx = Number(request.params.clipIndex);
+      if (!Number.isInteger(idx) || idx < 1 || idx > 3) {
+        return reply.code(400).send({ error: 'invalid clip index' });
+      }
+      if (request.query.share) {
+        const secret = env.JWT_SECRET ?? env.API_AUTH_TOKEN;
+        if (!secret) return reply.code(401).send({ error: 'share links are not configured' });
+        const verified = verifyVideoShareToken({
+          token: request.query.share,
+          secret,
+          expectedRunId: request.params.id,
+          expectedClipIndex: idx,
+        });
+        if (!verified.ok) return reply.code(401).send({ error: verified.reason });
+        const run = await findPipelineRunById(request.params.id);
+        if (!run || run.tenantId !== verified.payload.tenantId) {
+          return reply.code(403).send({ error: 'forbidden' });
+        }
+      } else if (!(await ownsRun(request, request.params.id))) {
+        return reply.code(404).send({ error: 'repurposed clip not found' });
+      }
+      const clipDir = path.resolve(DATA_DIR, 'videos', request.params.id, 'repurposed');
+      const clipFile = `short-${idx}.mp4`;
+      reply.header('Content-Disposition', `attachment; filename="${request.params.id}-short-${idx}.mp4"`);
+      reply.type('video/mp4');
+      return reply.sendFile(clipFile, clipDir);
+    },
+  );
+
   // Sprint 4 Task 10 (R3): the long-form Gate 2 preview copy and the subtitle file, served from the
   // local files when R2 is not configured (runs.get then returns these paths as previewUrl/subtitlesUrl).
   const sendReviewFile = (field: 'previewPath' | 'srtPath', contentType: string, filename?: string) =>

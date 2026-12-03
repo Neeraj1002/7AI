@@ -66,6 +66,7 @@ vi.mock('../../models/repositories/pipeline-stage.repository', async (orig) => (
 }));
 
 import { runsRouter } from './runs';
+import { mintVideoShareToken, verifyVideoShareToken } from '../share-token';
 
 describe('Sprint 7 Task 5: runs.repurposeToShorts disk artifact loading', () => {
   afterAll(async () => {
@@ -85,5 +86,30 @@ describe('Sprint 7 Task 5: runs.repurposeToShorts disk artifact loading', () => 
     expect(res.candidates[0].transcriptText).toBe('Clockwork arrived.');
     expect(res.candidates[0].cropXExpression).toContain('0.7000');
     expect(res.candidates[0].cropXExpression).not.toContain('NaN');
+  });
+
+  it('scopes repurposed clip share tokens strictly to expectedClipIndex', () => {
+    const { token } = mintVideoShareToken({
+      tenantId: MVP_TENANT_ID,
+      runId: '11111111-1111-4111-8111-111111111111',
+      clipIndex: 2,
+      secret: 'test-secret',
+    });
+    expect(
+      verifyVideoShareToken({
+        token,
+        secret: 'test-secret',
+        expectedRunId: '11111111-1111-4111-8111-111111111111',
+        expectedClipIndex: 2,
+      }).ok,
+    ).toBe(true);
+    expect(
+      verifyVideoShareToken({
+        token,
+        secret: 'test-secret',
+        expectedRunId: '11111111-1111-4111-8111-111111111111',
+        expectedClipIndex: 1,
+      }),
+    ).toEqual({ ok: false, reason: 'Share token clip mismatch' });
   });
 });

@@ -82,7 +82,7 @@ export function directionPayload(draft: Direction): { preset: string; note?: str
  * the server holds (and the app has no field for) is carried over from what was read, so a save never drops it.
  */
 export function withDirection(built: Record<string, unknown>, loaded: unknown, draft: Direction | null): Record<string, unknown> {
-  const owned = new Set(['offeredFormatKeys', 'script', 'visual', 'audio', 'packaging', 'direction']);
+  const owned = new Set(['offeredFormatKeys', 'script', 'storyTests', 'visual', 'audio', 'packaging', 'direction']);
   const out: Record<string, unknown> = {};
   if (loaded && typeof loaded === 'object') {
     for (const [k, v] of Object.entries(loaded as Record<string, unknown>)) if (!owned.has(k)) out[k] = v;
