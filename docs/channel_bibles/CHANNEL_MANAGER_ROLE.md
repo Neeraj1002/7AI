@@ -106,6 +106,7 @@ Log a gap only when it blocks or distorts the channel work. Give: what happened,
 | Channel | Manager name | Handle | Guide | Voice / Preset / Style | Long day | Status |
 |---|---|---|---|---|---|---|
 | Cold Open | Cold Open manager | @coldopenhistory | `docs/channel_bibles/COLD_OPEN_CHANNEL_CONFIG.md` | *(see guide)* | Thursday, 18:30 IST | Active. The app still shows the channel as "Cold Star"; rename before any Public upload. |
+| Margin & Motive | Margin & Motive manager | @marginandmotive-h9c | `docs/channel_bibles/MARGIN_AND_MOTIVE_CHANNEL_CONFIG.md` | `sage` / `explainer` / slate-brass editorial | Monday, 18:30 IST | Calibration 0/3 (Private) |
 | (next channel) | (choose) | | `docs/channel_bibles/<CHANNEL>_CHANNEL_CONFIG.md` | | | |
 
 Each new manager adds a row for their channel, with the founder's approval. Use this table as an **advisory clone check** (never a hard ban): keep niche fit first, and only flag if two channels in the same/adjacent niche share multiple identity markers (`voice + stylePrompt + upload day`).
