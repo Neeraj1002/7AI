@@ -111,6 +111,15 @@ export async function ensurePackagingForGate2(params: {
     await patchStageOutput(gateRow.id, { [PACKAGING_KEY]: { version: PACKAGING_OUTPUT_VERSION, scriptHash: hash, status: 'building', ...current, ...partial } });
   };
 
+  if (!config.packagingGenerateThumbnails) {
+    return await finish(
+      save,
+      'skipped',
+      'AI thumbnail & title concepts are turned off in Content profile.',
+      hash,
+    );
+  }
+
   try {
     const budget = await checkBudget(run.tenantId, channel.id, channel.platform);
     if (!budget.ok) return await finish(save, 'skipped', 'The channel\'s spending limit is reached, so no thumbnail pictures were made.', hash);

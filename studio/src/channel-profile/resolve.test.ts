@@ -31,6 +31,7 @@ describe('resolveChannelConfig', () => {
       audioDefaultVoice: DEFAULT_TTS_VOICE,
       audioDefaultMoodTag: null,
       titleGuidance: null,
+      packagingGenerateThumbnails: false,
       readerPersona: null,
       descriptionTemplate: null,
       hashtagsBase: [],
@@ -43,6 +44,18 @@ describe('resolveChannelConfig', () => {
 
   it('an empty {} profile behaves exactly like no profile', () => {
     expect(resolveChannelConfig({ ...none, profile: {} })).toEqual(resolveChannelConfig(none));
+  });
+
+  it('packagingGenerateThumbnails defaults to false when undefined and respects explicit true/false', () => {
+    expect(resolveChannelConfig({ ...none, profile: { packaging: {} } }).packagingGenerateThumbnails).toBe(false);
+    expect(
+      resolveChannelConfig({ ...none, profile: { packaging: { generateThumbnails: false } } })
+        .packagingGenerateThumbnails,
+    ).toBe(false);
+    expect(
+      resolveChannelConfig({ ...none, profile: { packaging: { generateThumbnails: true } } })
+        .packagingGenerateThumbnails,
+    ).toBe(true);
   });
 
   it('(b) a channel with no profile resolves to no script guide and the platform default voice', () => {

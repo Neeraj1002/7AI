@@ -32,7 +32,7 @@ const params = (gateRow: { id: string; output: unknown }) => ({ run, channel, ga
 beforeEach(() => {
   vi.clearAllMocks();
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  mocks.config.mockResolvedValue({ videoKind: 'long', visualStylePrompt: 'documentary', titleGuidance: null });
+  mocks.config.mockResolvedValue({ videoKind: 'long', visualStylePrompt: 'documentary', titleGuidance: null, packagingGenerateThumbnails: true });
   mocks.list.mockResolvedValue([]);
   mocks.patch.mockResolvedValue({});
   mocks.spent.mockResolvedValue(0.4);
@@ -54,6 +54,19 @@ describe('ensurePackagingForGate2', () => {
   it('does nothing for a Short (PR A is the long video)', async () => {
     mocks.config.mockResolvedValue({ videoKind: 'short', visualStylePrompt: null, titleGuidance: null });
     expect(await ensurePackagingForGate2(params({ id: 'g2', output: null }))).toBeNull();
+    expect(mocks.build).not.toHaveBeenCalled();
+  });
+
+  it('skips packaging cleanly when packagingGenerateThumbnails is false or omitted', async () => {
+    mocks.config.mockResolvedValue({ videoKind: 'long', visualStylePrompt: 'documentary', titleGuidance: null, packagingGenerateThumbnails: false });
+    const result = await ensurePackagingForGate2(params({ id: 'g2', output: null }));
+    expect(result?.status).toBe('skipped');
+    expect(result?.reason).toMatch(/turned off/i);
+    expect(mocks.build).not.toHaveBeenCalled();
+
+    mocks.config.mockResolvedValue({ videoKind: 'long', visualStylePrompt: 'documentary', titleGuidance: null });
+    const unsetResult = await ensurePackagingForGate2(params({ id: 'g2', output: null }));
+    expect(unsetResult?.status).toBe('skipped');
     expect(mocks.build).not.toHaveBeenCalled();
   });
 

@@ -88,7 +88,7 @@ test('a server error on offeredFormatKeys lands on the formats field', () => {
 test('section summaries: "{set} of {total} set" or "uses defaults"', () => {
   assert.equal(sectionSummary(EMPTY_FORM, 'script'), 'uses defaults');
   assert.equal(sectionSummary({ ...EMPTY_FORM, guide: 'x', targetSeconds: '40', editorCredit: 'no' }, 'script'), '2 of 5 set');
-  assert.equal(sectionSummary({ ...EMPTY_FORM, editorCredit: 'no', categoryId: '27' }, 'packaging'), '2 of 7 set');
+  assert.equal(sectionSummary({ ...EMPTY_FORM, editorCredit: 'no', categoryId: '27' }, 'packaging'), '2 of 8 set');
   assert.equal(sectionSummary({ ...EMPTY_FORM, defaultVoice: 'a', defaultMoodTag: 'b' }, 'audio'), '2 of 2 set');
 });
 
@@ -107,6 +107,17 @@ test('formats note: none, 1 to 4, and 5 or more (warn)', () => {
   assert.deepEqual(formatsNote(5), {
     text: '5 selected. More than 4 makes the New brief picker crowded; allowed, but consider fewer.',
     warn: true,
+  });
+});
+
+test('packaging.generateThumbnails defaults off when unset and round-trips when toggled', () => {
+  assert.equal(profileToForm({}).generateThumbnails, '');
+  assert.deepEqual(buildProfileData(EMPTY_FORM).data, {});
+  const onForm = profileToForm({ packaging: { generateThumbnails: true } });
+  assert.equal(onForm.generateThumbnails, 'yes');
+  assert.deepEqual(buildProfileData(onForm).data, { packaging: { generateThumbnails: true } });
+  assert.deepEqual(buildProfileData({ ...onForm, generateThumbnails: 'no' }).data, {
+    packaging: { generateThumbnails: false },
   });
 });
 
