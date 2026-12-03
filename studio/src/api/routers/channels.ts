@@ -13,6 +13,8 @@ import { listRuns, updatePipelineRun } from '../../models/repositories/pipeline-
 import { hasPendingApproval, resolvePendingApproval } from '../../notifications';
 import type { Context } from '../trpc';
 import { PrivacyStatusSchema } from '../../agents/publishing';
+import { listPlaylistsViaProvider } from '../../agents/publishing/youtube-client';
+import { env } from '../../config/env';
 import { deleteForChannel, findByChannel } from '../../models/repositories/agent-credential.repository';
 import { buildYoutubeConnectUrl } from '../../manage-channels/youtube-oauth-connect';
 import { canResolveGate } from '../../run-pipeline/gate-ownership';
@@ -398,5 +400,29 @@ export const channelsRouter = router({
         cancelled += 1;
       }
       return { archived: true, alreadyArchived, cancelledRuns: cancelled };
+    }),
+  listPlaylists: publicProcedure
+    .input(z.object({ channelId: z.string().uuid() }))
+    .query(async ({ input, ctx }) => {
+      const channel = await loadReadableChannel(input.channelId, ctx);
+      if (env.YOUTUBE_STUB === '1') {
+        return { playlists: [] as Array<{ id: string; title: string }>, scopeMissing: false };
+      }
+      try {
+        const playlists = await listPlaylistsViaProvider({ channelId: channel.id });
+        return { playlists, scopeMissing: false };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const status = (err as { status?: number; response?: { status?: number } })?.status ??
+          (err as { response?: { status?: number } })?.response?.status;
+        if (
+          status === 401 ||
+          status === 403 ||
+          /insufficientPermissions|insufficient authentication scopes|not connected|oauth|invalid_grant|403/i.test(msg)
+        ) {
+          return { playlists: [] as Array<{ id: string; title: string }>, scopeMissing: true };
+        }
+        throw err;
+      }
     }),
 });

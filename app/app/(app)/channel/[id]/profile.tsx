@@ -100,6 +100,7 @@ export default function ContentProfileScreen() {
     formats: true,
     direction: false,
     script: false,
+    storyTests: false,
     visual: false,
     audio: false,
     packaging: false,
@@ -356,6 +357,25 @@ export default function ContentProfileScreen() {
             <SelectField fieldKey="factPolicy" register={register} label="Fact policy" value={labelOf(FACT_POLICIES, form.factPolicy, '')} error={fieldErrors.factPolicy}
               onPress={() => setSheet('fact')} />
             </View> : null}
+          </Card>
+
+          <Card>
+            <SectionHeader title="Story Tests" summary={sectionSummary(form, 'storyTests')} open={open.storyTests} onPress={() => toggleSection('storyTests')} />
+            {open.storyTests ? (
+              <View style={styles.sectionBody}>
+                <TextField
+                  fieldKey="readerPersona"
+                  register={register}
+                  label="Reader persona"
+                  note="Optional persona used for pre-script Story Tests cold reads. Leave blank for the default neutral reader."
+                  placeholder="e.g. Curious commuter who skips slow intros and checks evidence"
+                  value={form.readerPersona}
+                  error={fieldErrors.readerPersona}
+                  multiline
+                  onChange={(v) => set('readerPersona', v)}
+                />
+              </View>
+            ) : null}
           </Card>
 
           <Card>

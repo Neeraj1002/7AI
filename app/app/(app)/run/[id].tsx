@@ -38,6 +38,8 @@ import { SubtitlesCard } from '../../../components/SubtitlesCard';
 import { Gate2Packages } from '../../../components/Gate2Packages';
 import { EditTitleScreen } from '../../../components/EditTitleScreen';
 import { Gate2Thumbnail } from '../../../components/Gate2Thumbnail';
+import { PostPublishExtrasCard, type PublishExtrasDraft, type PublishExtrasResult } from '../../../components/PublishExtrasCard';
+import { RepurposeShortsCard } from '../../../components/RepurposeShortsCard';
 import {
   approveNeedsAsk,
   canChoose,
@@ -259,9 +261,16 @@ export default function RunDetailScreen() {
     ),
   );
   const gate2Response = packagingQuery.data;
+  const playlistsQuery = useQuery(
+    trpc.channels.listPlaylists.queryOptions(
+      { channelId: data?.run.channelId ?? '' },
+      { enabled: Boolean(data && data.run.status === 'paused_gate2' && data.run.channelId) },
+    ),
+  );
   const trpcClient = useTRPCClient();
   const [editingPackage, setEditingPackage] = useState<Gate2Package | null>(null);
-  const [askYoutube, setAskYoutube] = useState<{ privacy?: Privacy } | null>(null);
+  const [askYoutube, setAskYoutube] = useState<{ privacy?: Privacy; publishExtras?: PublishExtrasDraft } | null>(null);
+  const [publishExtrasDraft, setPublishExtrasDraft] = useState<PublishExtrasDraft>({});
   const [seekTo, setSeekTo] = useState<{ sec: number; seq: number } | null>(null);
   const checkTitle = useCallback(
     (title: string) => trpcClient.runs.checkPackageTitle.query({ runId: id!, packageId: editingPackage?.id ?? '', title }),
@@ -392,6 +401,7 @@ export default function RunDetailScreen() {
         metadata?: { title?: string };
         coverFrameSet?: boolean;
         coverFrameMessage?: string;
+        publishExtras?: PublishExtrasResult;
       }
     | undefined;
 
@@ -562,14 +572,26 @@ export default function RunDetailScreen() {
             gate1Mutation.reset();
           }}
           defaultPrivacy={defaultPrivacy}
-          onApprove={(privacy) => {
+          playlists={playlistsQuery.data?.playlists}
+          playlistsScopeMissing={playlistsQuery.data?.scopeMissing}
+          publishExtras={publishExtrasDraft}
+          onChangePublishExtras={setPublishExtrasDraft}
+          onApprove={(privacy, extras) => {
+            const cleanedExtras =
+              extras && (extras.playlistId || extras.firstCommentText)
+                ? {
+                    ...(extras.playlistId ? { playlistId: extras.playlistId } : {}),
+                    ...(extras.firstCommentText ? { firstCommentText: extras.firstCommentText } : {}),
+                  }
+                : undefined;
             if (isGate1) gate1Mutation.mutate({ runId: run.id, action: 'approve' });
-            else if (approveNeedsAsk(gate2Response)) setAskYoutube({ privacy });
+            else if (approveNeedsAsk(gate2Response)) setAskYoutube({ privacy, publishExtras: cleanedExtras });
             else {
               const payload: Gate2Input = {
                 runId: run.id,
                 action: 'approve',
                 ...(flags.gate2Visibility && privacy ? { privacyStatus: privacy } : {}),
+                ...(cleanedExtras ? { publishExtras: cleanedExtras } : {}),
               };
               gate2Mutation.mutate(payload);
             }
@@ -768,8 +790,21 @@ export default function RunDetailScreen() {
         isConfirming={gate2Mutation.isPending}
         onConfirm={() => {
           const privacy = askYoutube?.privacy;
+          const extras = askYoutube?.publishExtras;
           setAskYoutube(null);
-          gate2Mutation.mutate({ runId: run.id, action: 'approve', ...(flags.gate2Visibility && privacy ? { privacyStatus: privacy } : {}) } as Gate2Input);
+          gate2Mutation.mutate({
+            runId: run.id,
+            action: 'approve',
+            ...(flags.gate2Visibility && privacy ? { privacyStatus: privacy } : {}),
+            ...(extras && (extras.playlistId || extras.firstCommentText)
+              ? {
+                  publishExtras: {
+                    ...(extras.playlistId ? { playlistId: extras.playlistId } : {}),
+                    ...(extras.firstCommentText ? { firstCommentText: extras.firstCommentText } : {}),
+                  },
+                }
+              : {}),
+          } as Gate2Input);
         }}
       />
       <ConfirmSheet
@@ -890,6 +925,12 @@ export default function RunDetailScreen() {
 
       {isPublished ? (
         <Gate2Thumbnail thumbnail={thumbnailResult} apiUrl={apiUrl} token={token ?? ''} pictureUrl={thumbnailPictureUrl} />
+      ) : null}
+      {isPublished && publishOutput?.publishExtras ? (
+        <PostPublishExtrasCard extras={publishOutput.publishExtras} />
+      ) : null}
+      {isLong && (isGate2 || isPublished) ? (
+        <RepurposeShortsCard runId={run.id} apiUrl={apiUrl ?? ''} />
       ) : null}
       {isPublished && data.videoUrl ? (
         <Card>

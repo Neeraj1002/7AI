@@ -9,11 +9,13 @@ import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { router, publicProcedure } from '../trpc';
 import type { Context } from '../trpc';
-import { findPipelineRunById, listRuns, listRunsPage, updatePipelineRun, claimPlannerContractRecovery, CANCELLED_BY_USER } from '../../models/repositories/pipeline-run.repository';
+import { findPipelineRunById, createPipelineRun, listRuns, listRunsPage, updatePipelineRun, claimPlannerContractRecovery, CANCELLED_BY_USER } from '../../models/repositories/pipeline-run.repository';
 import { createRun } from '../../run-pipeline/state-machine';
 import {
   listStagesForRun,
   patchStageOutput,
+  createStageAttempt,
+  completeStage,
   findLatestAttempt,
   findLatestCompletedAttempt,
 } from '../../models/repositories/pipeline-stage.repository';
@@ -2238,7 +2240,8 @@ export const runsRouter = router({
         words = [];
       }
       const pubStage = await findLatestCompletedAttempt(input.runId, 'publishing');
-      const parentYoutubeVideoId = (pubStage?.output as { youtubeVideoId?: string } | null)?.youtubeVideoId ?? null;
+      const pubOut = pubStage?.output as { youtubeVideoId?: string; metadata?: { title?: string } } | null;
+      const parentYoutubeVideoId = pubOut?.youtubeVideoId ?? null;
       const candidates = selectShortClipsFromLong({
         scenes,
         words,
@@ -2259,6 +2262,161 @@ export const runsRouter = router({
         parentYoutubeVideoId,
         candidates,
         renderedClipPaths,
+      };
+    }),
+
+  mintRepurposedShareLink: publicProcedure
+    .input(
+      z.object({
+        runId: z.string().uuid(),
+        clipIndex: z.number().int().min(1).max(3),
+        ttlSeconds: z.number().int().min(60).max(900).optional(),
+      }),
+    )
+    .mutation(async ({ input, ctx }) => {
+      const run = await findPipelineRunById(input.runId);
+      if (!run) throw new TRPCError({ code: 'NOT_FOUND', message: `PipelineRun ${input.runId} not found` });
+      if (run.tenantId !== ctx.tenantId) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: `You are not allowed to share clips for run ${input.runId}` });
+      }
+      const clipPath = path.resolve(DATA_DIR, 'videos', run.id, 'repurposed', `short-${input.clipIndex}.mp4`);
+      try {
+        await fs.promises.access(clipPath);
+      } catch {
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: `Clip ${input.clipIndex} has not been rendered yet` });
+      }
+      const secret = env.JWT_SECRET ?? env.API_AUTH_TOKEN;
+      if (!secret) {
+        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Share token signing secret is not configured' });
+      }
+      const { token, expiresAt } = mintVideoShareToken({
+        tenantId: ctx.tenantId,
+        runId: run.id,
+        clipIndex: input.clipIndex,
+        secret,
+        ttlSeconds: input.ttlSeconds,
+      });
+      return {
+        token,
+        expiresAt,
+        sharePath: `/runs/${run.id}/repurposed/${input.clipIndex}?share=${encodeURIComponent(token)}`,
+      };
+    }),
+
+  createFromRepurposedShort: publicProcedure
+    .input(
+      z.object({
+        runId: z.string().uuid(),
+        candidateIndex: z.number().int().min(0).max(2),
+      }),
+    )
+    .mutation(async ({ input, ctx }) => {
+      const run = await findPipelineRunById(input.runId);
+      if (!run) throw new TRPCError({ code: 'NOT_FOUND', message: `PipelineRun ${input.runId} not found` });
+      if (run.tenantId !== ctx.tenantId) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: `You are not allowed to repurpose run ${input.runId}` });
+      }
+      const videoStage = await findLatestCompletedAttempt(input.runId, 'video_generation');
+      const videoOut = videoStage?.output as { videoPath?: string } | null;
+      if (!videoOut?.videoPath) {
+        throw new TRPCError({ code: 'PRECONDITION_FAILED', message: `Run ${input.runId} has no completed video yet` });
+      }
+      const attempt = videoStage?.attemptNumber ?? 1;
+      const videoDir = path.dirname(videoOut.videoPath);
+      let scenes: Array<{
+        sceneId: string;
+        startSec: number;
+        endSec: number;
+        focalBox?: { x0: number; y0: number; x1: number; y1: number };
+      }> = [];
+      try {
+        const rawMapping = JSON.parse(await fs.promises.readFile(path.join(videoDir, `${attempt}.scene-mapping.json`), 'utf-8')) as {
+          scenes?: typeof scenes;
+        };
+        scenes = rawMapping.scenes ?? [];
+      } catch {
+        scenes = [];
+      }
+      let words: Array<{ text: string; startMs: number; endMs: number }> = [];
+      try {
+        const rawTranscript = JSON.parse(await fs.promises.readFile(path.join(videoDir, `${attempt}.transcript.json`), 'utf-8')) as {
+          words?: typeof words;
+          segments?: typeof words;
+        };
+        words = rawTranscript.words ?? rawTranscript.segments ?? [];
+      } catch {
+        words = [];
+      }
+      const candidates = selectShortClipsFromLong({ scenes, words, maxCandidates: 3 });
+      const candidate = candidates.find((c) => c.candidateIndex === input.candidateIndex) ?? candidates[input.candidateIndex];
+      if (!candidate) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: `Repurposed Short candidate ${input.candidateIndex + 1} not found` });
+      }
+      const clipDir = path.resolve(DATA_DIR, 'videos', run.id, 'repurposed');
+      const clipPath = path.join(clipDir, `short-${candidate.candidateIndex + 1}.mp4`);
+      try {
+        await fs.promises.access(clipPath);
+      } catch {
+        await fs.promises.mkdir(clipDir, { recursive: true });
+        await renderRepurposedShortClip({ sourceVideoPath: videoOut.videoPath, candidate, outputPath: clipPath });
+      }
+
+      const pubStage = await findLatestCompletedAttempt(input.runId, 'publishing');
+      const pubOut = pubStage?.output as { youtubeVideoId?: string; metadata?: { title?: string } } | null;
+      const parentYoutubeVideoId = pubOut?.youtubeVideoId;
+      const parentTitle = pubOut?.metadata?.title;
+      const scriptText = candidate.transcriptText || run.briefText.slice(0, 400);
+
+      const childRun = await createPipelineRun(
+        {
+          tenantId: ctx.tenantId,
+          channelId: run.channelId,
+          briefText: scriptText,
+          creationOptions: {
+            videoKind: 'short',
+            targetDurationSec: Math.round(candidate.durationSec),
+            ...(parentYoutubeVideoId
+              ? {
+                  publishExtras: {
+                    relatedLongVideoId: parentYoutubeVideoId,
+                    ...(parentTitle ? { relatedLongTitle: parentTitle } : {}),
+                  },
+                }
+              : {}),
+          } as never,
+        },
+        run.profileVersionId ?? null,
+      );
+
+      const intakeStage = await createStageAttempt({ pipelineRunId: childRun.id, stageName: 'intake', attemptNumber: 1, input: {} });
+      await completeStage(intakeStage.id, {
+        topic: parentTitle ? `${parentTitle} (Short clip ${candidate.candidateIndex + 1})` : `Companion Short ${candidate.candidateIndex + 1}`,
+        constraints: [],
+        relatedLongRunId: run.id,
+      });
+      const scriptStage = await createStageAttempt({ pipelineRunId: childRun.id, stageName: 'script_generation', attemptNumber: 1, input: {} });
+      await completeStage(scriptStage.id, { scriptText });
+      const childVideoStage = await createStageAttempt({ pipelineRunId: childRun.id, stageName: 'video_generation', attemptNumber: 1, input: {} });
+      await completeStage(childVideoStage.id, {
+        videoPath: clipPath,
+        durationSeconds: candidate.durationSec,
+        aspectRatio: '9:16',
+        videoKind: 'short',
+        width: 1080,
+        height: 1920,
+        fps: 30,
+        repurposedFromRunId: run.id,
+      });
+      const reviewStage = await createStageAttempt({ pipelineRunId: childRun.id, stageName: 'video_review', attemptNumber: 1, input: {} });
+      await completeStage(reviewStage.id, { passed: true, notes: 'Derived from approved Long-form run.' });
+
+      await updatePipelineRun(childRun.id, { status: 'paused_gate2', currentStage: 'gate2' });
+      continuePipelineInBackground(childRun.id);
+
+      return {
+        childRunId: childRun.id,
+        parentLongRunId: run.id,
+        parentYoutubeVideoId: parentYoutubeVideoId ?? null,
       };
     }),
 

@@ -197,7 +197,26 @@ export async function uploadCaptionsViaProvider(params: CaptionsUploadParams): P
 }
 
 const YOUTUBE_PLAYLIST_ITEMS_URL = 'https://www.googleapis.com/youtube/v3/playlistItems?part=snippet';
+const YOUTUBE_PLAYLISTS_MINE_URL = 'https://www.googleapis.com/youtube/v3/playlists?part=snippet&mine=true&maxResults=50';
 const YOUTUBE_COMMENT_THREADS_URL = 'https://www.googleapis.com/youtube/v3/commentThreads?part=snippet';
+
+export async function listPlaylistsViaProvider(params: {
+  channelId: string;
+}): Promise<Array<{ id: string; title: string }>> {
+  const client = await getOAuthClient(params.channelId);
+  const response = await client.request<{
+    items?: Array<{ id?: string; snippet?: { title?: string } }>;
+  }>({
+    url: YOUTUBE_PLAYLISTS_MINE_URL,
+    method: 'GET',
+  });
+  return (response.data.items ?? [])
+    .filter((item): item is { id: string; snippet?: { title?: string } } => typeof item.id === 'string' && item.id.length > 0)
+    .map((item) => ({
+      id: item.id,
+      title: item.snippet?.title?.trim() || item.id,
+    }));
+}
 
 export async function addVideoToPlaylistViaProvider(params: {
   channelId: string;

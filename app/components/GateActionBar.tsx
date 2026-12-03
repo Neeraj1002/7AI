@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { View, Text, TextInput, Pressable, StyleSheet, ActivityIndicator } from 'react-native';
+import { Feather } from '@expo/vector-icons';
 import { BottomSheet } from './BottomSheet';
 import { ConfirmSheet } from './ConfirmSheet';
+import { PublishExtrasSheet, type PublishExtrasDraft } from './PublishExtrasCard';
 import { ScriptEditorModal, type ScriptEditorReviewNote } from './ScriptEditorModal';
 import type { ChapterBounds } from '../lib/chapter-bounds';
 import { PrimaryButton, SecondaryButton } from './Buttons';
@@ -31,7 +33,11 @@ export function GateActionBar(props: {
   disabled?: boolean;
   initialEditText?: string;
   defaultPrivacy?: Privacy;
-  onApprove: (privacy?: Privacy) => void;
+  playlists?: { id: string; title: string }[];
+  playlistsScopeMissing?: boolean;
+  publishExtras?: PublishExtrasDraft;
+  onChangePublishExtras?: (next: PublishExtrasDraft) => void;
+  onApprove: (privacy?: Privacy, publishExtras?: PublishExtrasDraft) => void;
   onReject: (reason: string) => void;
   onEditOrRevise: (text: string) => void;
   // Bugs Task 12 (R2): at the manual Revise cap the button stays visible but disabled, with this sentence under it.
@@ -54,8 +60,16 @@ export function GateActionBar(props: {
   const [mode, setMode] = useState<Mode>(null);
   const [privacy, setPrivacy] = useState<Privacy>(props.defaultPrivacy ?? 'private');
   const [confirmPublic, setConfirmPublic] = useState(false);
+  const [extrasOpen, setExtrasOpen] = useState(false);
   const showVisibility = props.gate === 2 && flags.gate2Visibility;
   const effective: Privacy = showVisibility ? privacy : 'private';
+  const extras = props.publishExtras ?? {};
+  const extrasSummary = [
+    extras.playlistId ? `Playlist: ${extras.playlistTitle || extras.playlistId}` : null,
+    extras.firstCommentText ? 'First comment' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   if (props.isSubmitting && !(props.keepEditOpen && (mode === 'edit' || Boolean(props.patchedEditor)))) {
     return (
@@ -75,7 +89,7 @@ export function GateActionBar(props: {
 
   const handleApprove = () => {
     if (props.gate === 2 && effective === 'public') setConfirmPublic(true);
-    else props.onApprove(showVisibility ? effective : undefined);
+    else props.onApprove(showVisibility ? effective : undefined, props.gate === 2 ? extras : undefined);
   };
 
   return (
@@ -98,6 +112,22 @@ export function GateActionBar(props: {
           </View>
           <Text style={[styles.hint, privacy === 'public' && styles.hintWarn]}>{PRIVACY_HINT[privacy]}</Text>
         </View>
+      ) : null}
+
+      {props.gate === 2 && props.onChangePublishExtras ? (
+        <Pressable
+          onPress={() => setExtrasOpen(true)}
+          accessibilityRole="button"
+          style={styles.extrasRow}
+        >
+          <View style={styles.flex}>
+            <Text style={styles.extrasTitle}>Distribution extras (optional)</Text>
+            <Text style={styles.hint} numberOfLines={1}>
+              {extrasSummary || 'None selected'}
+            </Text>
+          </View>
+          <Feather name="chevron-right" size={16} color={color.muted} />
+        </Pressable>
       ) : null}
 
       {/* Standard action bar (NEXT 1 Gate 1 board): Reject and Edit/Revise side by side, Approve full width below. */}
@@ -170,9 +200,20 @@ export function GateActionBar(props: {
         confirmLabel="Publish"
         onConfirm={() => {
           setConfirmPublic(false);
-          props.onApprove('public');
+          props.onApprove('public', extras);
         }}
       />
+
+      {props.gate === 2 && props.onChangePublishExtras ? (
+        <PublishExtrasSheet
+          visible={extrasOpen}
+          onClose={() => setExtrasOpen(false)}
+          draft={extras}
+          playlists={props.playlists ?? []}
+          scopeMissing={props.playlistsScopeMissing}
+          onSave={props.onChangePublishExtras}
+        />
+      ) : null}
     </View>
   );
 }
@@ -236,6 +277,17 @@ const styles = StyleSheet.create({
   submitting: { flexDirection: 'row', alignItems: 'center', gap: space.sm, justifyContent: 'center', padding: space.md },
   submittingText: { ...type.meta },
   visibility: { gap: 6 },
+  extrasRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: color.border,
+    borderRadius: radius.md,
+    backgroundColor: color.surface2,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+  },
+  extrasTitle: { fontFamily: font.semibold, fontSize: 13, color: color.ink },
   visibilityLabel: { fontFamily: font.bold, fontSize: 12, color: color.muted, textTransform: 'uppercase' },
   segment: { flexDirection: 'row', backgroundColor: color.surface2, borderRadius: radius.md, padding: 3 },
   segmentItem: { flex: 1, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: radius.sm },
