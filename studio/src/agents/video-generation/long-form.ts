@@ -213,13 +213,15 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
     scenes: cueTimeline.map((t, i) => ({
       startSec: t.startSec,
       endSec: t.endSec,
-      visualKind: resolveSceneVisualKind({
-        visualSource: plan.visualSource,
-        plannedKind: plan.longScenes?.[i]?.visualKind,
-        isCritical: isCriticalSceneRequirement(plan.sceneRequirements?.[i]) || Boolean(plan.editorialCards?.[i]),
-        hasEditorialCard: isStandaloneEditorialCard(plan.editorialCards?.[i]),
-        purpose: plan.sceneMeanings?.scenes[i]?.purpose,
-      }),
+      visualKind: plan.editorialCards?.[i]
+        ? 'editorial-card'
+        : resolveSceneVisualKind({
+            visualSource: plan.visualSource,
+            plannedKind: plan.longScenes?.[i]?.visualKind,
+            isCritical: isCriticalSceneRequirement(plan.sceneRequirements?.[i]),
+            hasEditorialCard: false,
+            purpose: plan.sceneMeanings?.scenes[i]?.purpose,
+          }),
       purpose: plan.sceneMeanings?.scenes[i]?.purpose,
       pacingIntent: plan.longScenes?.[i]?.pacingIntent,
     })),

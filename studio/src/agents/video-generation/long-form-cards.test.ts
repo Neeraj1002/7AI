@@ -2,14 +2,16 @@ import { describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createCanvas } from '@napi-rs/canvas';
 
 const generateStillsMock = vi.hoisted(() =>
   vi.fn(async (params: { scenePrompts: string[] }) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lf-cards-stills-'));
+    const validPngBytes = createCanvas(64, 36).toBuffer('image/png');
     const imagePaths = await Promise.all(
       params.scenePrompts.map(async (_, i) => {
         const p = path.join(dir, `still-${i}.png`);
-        await fs.writeFile(p, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+        await fs.writeFile(p, validPngBytes);
         return p;
       }),
     );
@@ -57,6 +59,8 @@ vi.mock('./long-render', async (orig) => {
 
 import { DATA_DIR } from '../../config/paths';
 import { generateLongVideo } from './long-form';
+import { narrateChapters } from './long-narration';
+import { mixLongAudio } from './long-render';
 
 describe('generateLongVideo editorial cards accounting (Sprint 6 Task 10)', () => {
   it('snapshots aiVisualsStillCount before merging $0 standalone editorial cards', async () => {
@@ -90,4 +94,68 @@ describe('generateLongVideo editorial cards accounting (Sprint 6 Task 10)', () =
       await fs.rm(path.join(DATA_DIR, 'videos', runId), { recursive: true, force: true });
     }
   });
+
+  it('triggers card-tick for non-standalone editorial cards on ai-stills runs and preserves chapter-slate across silenceWindows', async () => {
+    const runId = `test-lf-sfx-cues-${Date.now()}`;
+    vi.mocked(narrateChapters).mockResolvedValueOnce({
+      audioPath: '/tmp/voice.wav',
+      durationSeconds: 20,
+      ttsCharacters: 120,
+      ttsCostUsd: 0.002,
+      transcriptionSeconds: 20,
+      transcriptionCostUsd: 0.002,
+      chunks: [],
+      cachedChunks: 0,
+      words: [
+        { text: 'Chapter', startMs: 0, endMs: 500 },
+        { text: 'one', startMs: 500, endMs: 1000 },
+        { text: 'opening', startMs: 1000, endMs: 2000 },
+        { text: 'Second', startMs: 10000, endMs: 10500 },
+        { text: 'chapter', startMs: 10500, endMs: 11200 },
+        { text: 'reveal', startMs: 11200, endMs: 12000 },
+      ],
+      chapterTimings: [
+        { title: 'One', startSec: 0, endSec: 8.9 },
+        { title: 'Two', startSec: 10, endSec: 20 },
+      ],
+    });
+    vi.mocked(mixLongAudio).mockClear();
+    generateStillsMock.mockClear();
+
+    try {
+      const res = await generateLongVideo({
+        pipelineRunId: runId,
+        attemptNumber: 1,
+        chapters: [
+          { title: 'One', text: 'Chapter one opening' },
+          { title: 'Two', text: 'Second chapter reveal' },
+        ],
+        plan: {
+          visualSource: 'ai-stills',
+          stockFootageQuery: 'archive',
+          stillScenePrompts: ['Baked brick courtyard at dawn', 'Gallery exhibit pedestal'],
+          longScenes: [
+            { chapterIndex: 0, words: 'Chapter one opening', prompt: 'Baked brick courtyard at dawn' },
+            { chapterIndex: 1, words: 'Second chapter reveal', prompt: 'Gallery exhibit pedestal' },
+          ],
+          editorialCards: [
+            { kind: 'place-date-lower-third', place: 'Ur', date: '1750 BCE' },
+            null,
+          ],
+          captionStyle: 'sentence-grouped',
+          audioLayer: 'calm',
+          pacingNotes: 'test',
+          rationale: 'test',
+        },
+      });
+
+      expect(res.usage.metadata.aiVisualsStillCount).toBe(2);
+      const mixArgs = vi.mocked(mixLongAudio).mock.calls[0]?.[0];
+      expect(mixArgs?.silenceWindows).toEqual([{ startSec: 8.6, endSec: 10, fadeSec: 0.35 }]);
+      expect(mixArgs?.sfxCues?.some((c) => c.filePath.includes('sfx-card-tick-') && c.delayMs === 0)).toBe(true);
+      expect(mixArgs?.sfxCues?.some((c) => c.filePath.includes('sfx-chapter-slate-') && c.delayMs === 10000)).toBe(true);
+    } finally {
+      await fs.rm(path.join(DATA_DIR, 'videos', runId), { recursive: true, force: true });
+    }
+  }, 30_000);
 });

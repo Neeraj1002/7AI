@@ -26,11 +26,12 @@ import {
   SCENE_PURPOSES,
   type ScenePurpose,
   type SceneMeaning,
+  VISUAL_KINDS,
   type VisualKind,
   type VisualSource,
   validateEditorialPlanCards,
 } from "./plan";
-import type { PacingIntent } from "./pacing";
+import { PACING_INTENTS, type PacingIntent } from "./pacing";
 import {
   extractChannelTextRestrictions,
   resolveAllScenePolicies,
@@ -123,6 +124,8 @@ export function batchReplySchema(ids: string[]) {
         editorialCard: EditorialCardSpecSchema.nullable().optional(),
         continuityGroup: z.string().trim().min(1).max(60).nullable().optional(),
         focalBox: FocalBoxSchema.nullable().optional(),
+        pacingIntent: z.enum(PACING_INTENTS).nullable().optional(),
+        visualKind: z.enum(VISUAL_KINDS).nullable().optional(),
       }).strict(),
     ]))).strict(),
     audioLayer: z.enum(AUDIO_LAYERS).optional(),
@@ -150,6 +153,8 @@ export const LongPlanningCheckpointSchema = z.object({
     editorialCard: EditorialCardSpecSchema.nullable().optional(),
     continuityGroup: z.string().trim().min(1).max(60).nullable().optional(),
     focalBox: FocalBoxSchema.nullable().optional(),
+    pacingIntent: z.enum(PACING_INTENTS).nullable().optional(),
+    visualKind: z.enum(VISUAL_KINDS).nullable().optional(),
   })),
   audioLayer: z.enum(AUDIO_LAYERS).optional(),
 });
@@ -186,6 +191,8 @@ async function planChapter(params: {
     editorialCard?: EditorialCardSpec | null;
     continuityGroup?: string | null;
     focalBox?: FocalBoxPlan | null;
+    pacingIntent?: PacingIntent | null;
+    visualKind?: VisualKind | null;
   }[];
   audioLayer?: AudioLayer;
 }> {
@@ -287,6 +294,8 @@ async function planChapter(params: {
         ...(reply!.scenes[id].editorialCard !== undefined && { editorialCard: reply!.scenes[id].editorialCard }),
         ...(reply!.scenes[id].continuityGroup !== undefined && { continuityGroup: reply!.scenes[id].continuityGroup }),
         ...(reply!.scenes[id].focalBox !== undefined && { focalBox: reply!.scenes[id].focalBox }),
+        ...(reply!.scenes[id].pacingIntent !== undefined && { pacingIntent: reply!.scenes[id].pacingIntent }),
+        ...(reply!.scenes[id].visualKind !== undefined && { visualKind: reply!.scenes[id].visualKind }),
       })),
       audioLayer: reply.audioLayer,
     };
@@ -435,6 +444,8 @@ export async function planLongVideoProduction(params: {
           ...(scene.editorialCard !== undefined && { editorialCard: scene.editorialCard }),
           ...(scene.continuityGroup !== undefined && { continuityGroup: scene.continuityGroup }),
           ...(scene.focalBox !== undefined && { focalBox: scene.focalBox }),
+          ...(scene.pacingIntent !== undefined && { pacingIntent: scene.pacingIntent }),
+          ...(scene.visualKind !== undefined && { visualKind: scene.visualKind }),
         };
       });
       audioLayer ??= reply.audioLayer;
@@ -453,20 +464,29 @@ export async function planLongVideoProduction(params: {
       const savedScene = checkpoint.scenes[key(slot)];
       const purpose = savedScene.purpose ?? 'unspecified';
       const hasCard = Boolean(savedScene.editorialCard);
-      const pacingIntent = hasCard ? 'explanatory-hold' : defaultPacingIntentForScene(i, slot, purpose);
+      const pacingIntent = hasCard && savedScene.pacingIntent !== 'reveal-hold'
+        ? 'explanatory-hold'
+        : (savedScene.pacingIntent ?? defaultPacingIntentForScene(i, slot, purpose));
       const isCritical = hasCard || resolvedRequirements?.some((r) => r.sceneId === key(slot) && (r.editorialRole === 'clue' || r.editorialRole === 'reveal' || r.textMode === 'overlay' || Boolean(r.exactText?.length)));
       const visualKind = resolveSceneVisualKind({
         visualSource: requestedVisualSource,
-        plannedKind: hasCard ? 'editorial-card' : requestedVisualSource === 'hybrid' && !isCritical && (purpose === 'context' || purpose === 'transition') ? 'stock-clip' : 'ai-still',
+        plannedKind: hasCard
+          ? 'editorial-card'
+          : (savedScene.visualKind ?? (requestedVisualSource === 'hybrid' && !isCritical && (purpose === 'context' || purpose === 'transition') ? 'stock-clip' : 'ai-still')),
         isCritical,
         hasEditorialCard: hasCard,
+        purpose,
       });
       scenes.push({
         chapterIndex: i,
         words: savedScene.words,
         prompt: savedScene.prompt,
         pacingIntent,
-        ...(requestedVisualSource === 'hybrid' ? { visualKind, ...(visualKind === 'stock-clip' ? { stockQuery: savedScene.words } : {}) } : {}),
+        ...(requestedVisualSource === 'hybrid'
+          ? { visualKind, ...(visualKind === 'stock-clip' ? { stockQuery: savedScene.words } : {}) }
+          : savedScene.visualKind
+            ? { visualKind }
+            : {}),
       });
       meanings.push({ sceneId: key(slot), narrationSpan: { chapterIndex: i, startWord: chapterSlots[slot].startWord, endWordExclusive: chapterSlots[slot].endWordExclusive }, purpose });
       editorialCards.push(savedScene.editorialCard ?? null);
