@@ -2396,6 +2396,7 @@ export async function runPublishingStage(runId: string): Promise<PipelineRun> {
       const generate = async (fixNotes?: string, keepChosenTitle = true) => {
         const result = await generatePublishingMetadata({
           scriptText: sanctionedScriptText,
+          briefText: run.briefText,
           hashtags,
           titleGuidance: config.titleGuidance,
           descriptionTemplate: config.descriptionTemplate,
