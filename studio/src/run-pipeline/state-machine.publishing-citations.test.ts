@@ -113,4 +113,21 @@ describe.each(['short', 'long'])('publishing citation checks (%s)', videoKind =>
     expect(mocks.upload.mock.calls[0][0].metadata.tags).toEqual(['maritime', 'history']);
     expect(out.lastError).toBe('FIXTURE_UPLOAD_BOUNDARY');
   });
+
+  it('passes briefText and fixNotes on SR-8 title retry and proceeds when the rewritten title includes the hedge', async () => {
+    const hedgedBrief = 'About 2 passengers used lifetime passes.';
+    mocks.run.mockResolvedValue({ id: RUN_ID, tenantId: 't1', channelId: 'c1', status: 'running', briefText: hedgedBrief });
+    const base = await mocks.metadata();
+    mocks.metadata.mockReset();
+    mocks.metadata
+      .mockResolvedValueOnce({ ...base, metadata: { ...base.metadata, title: 'How 2 Passengers Used Lifetime Passes', description: hedgedBrief } })
+      .mockResolvedValueOnce({ ...base, metadata: { ...base.metadata, title: 'How About 2 Passengers Used Lifetime Passes', description: hedgedBrief } });
+
+    const out = await runPublishingStage(RUN_ID);
+    expect(mocks.metadata).toHaveBeenCalledTimes(2);
+    expect(mocks.metadata.mock.calls[1][0].briefText).toBe(hedgedBrief);
+    expect(mocks.metadata.mock.calls[1][0].fixNotes).toContain('SR-8');
+    expect(mocks.upload).toHaveBeenCalledTimes(1);
+    expect(out.lastError).toBe('FIXTURE_UPLOAD_BOUNDARY');
+  });
 });

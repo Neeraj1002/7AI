@@ -33,14 +33,18 @@ export { subtitlesFailureMessage, thumbnailFailureMessage, CAPTIONS_INSERT_QUOTA
 // Sprint 4 Task 10 (R4): the 16:9 video is not a Short. Same JSON shape; a longer description, and
 // never a #shorts tag. The chapter list and credit lines are appended afterwards, in code.
 export async function generatePublishingMetadata(
-  params: { scriptText: string; hashtags: string[]; videoKind?: 'short' | 'long'; fixNotes?: string; retryGuard?: RetryGuard } & PackagingParams,
+  params: { scriptText: string; briefText?: string | null; hashtags: string[]; videoKind?: 'short' | 'long'; fixNotes?: string; retryGuard?: RetryGuard } & PackagingParams,
 ): Promise<{ metadata: PublishingMetadata; llm: LLMResponse }> {
+  const retryGuidance = params.fixNotes
+    ? `\n\nThe previous title, description or tags were rejected: ${params.fixNotes}\nFor any SR-8 hedge issue, either put the exact approximation/limit hedge word right before that number (e.g. "about", "around", "nearly", "over", "at least", "up to") OR omit that number from the title/description completely. For any SR-1 unmatched number, remove it or replace it with a figure present in the script or brief.` +
+      (params.briefText?.trim() ? `\n\nSource brief (for exact figures and hedge words):\n${params.briefText.trim()}` : '')
+    : '';
   const llm = await callLLM({
     purpose: 'metadata-generation',
     system: params.videoKind === 'long' ? LONG_FORM_SYSTEM_PROMPT : SYSTEM_PROMPT,
     // Sprint 4 Task 5 (R17): packaging guidance is appended only when the channel
     // set it; with none, this is exactly the old message.
-    messages: [{ role: 'user', content: buildMetadataUserMessage(params) + (params.fixNotes ? `\n\nThe previous title, description or tags were rejected: ${params.fixNotes} Rewrite them so every figure matches the script exactly, including its hedge words.` : '') }],
+    messages: [{ role: 'user', content: buildMetadataUserMessage(params) + retryGuidance }],
     retryGuard: params.retryGuard,
   });
 
