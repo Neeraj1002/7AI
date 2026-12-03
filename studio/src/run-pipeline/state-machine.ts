@@ -47,7 +47,8 @@ import { evidenceRef, factualBaseline } from '../content-evidence/packet';
 import { fetchSourceExcerpt, type FetchedSourceResult } from '../content-evidence/fetcher';
 import { generationEvidenceSnapshot, reviewEvidenceSnapshot } from '../content-evidence/stage-snapshot';
 import { extractUrlsFromText } from './brief-preflight';
-import { joinChapterTexts, parseChapterSheet } from '../agents/script-generation/long-form';
+import { joinChapterTexts, parseChapterSheet, countWords } from '../agents/script-generation/long-form';
+import { patchScriptFromFindings } from '../agents/script-generation/patch';
 export { runScriptReviewStage } from './script-review-stage';
 import { ScriptContextSchema } from '../content-evidence/script-context';
 import { requestGate1Decision } from '../agents/gate1';
@@ -75,7 +76,7 @@ import { resolveVoicePace } from './length-forecast';
 import type { ScriptChapter } from '../agents/script-generation/long-form';
 import { createStillsProgressReporter } from './stills-progress';
 import { logFfmpegVersion } from '../media/ffmpeg-version';
-import { generateVideo, type VideoArtifacts, type VideoGenerationOutput, type VideoGenerationUsage } from '../agents/video-generation';
+import { generateVideo, ShortDurationExceededError, type VideoArtifacts, type VideoGenerationOutput, type VideoGenerationUsage } from '../agents/video-generation';
 import { extractBriefVisualCues, planVideoProduction, computeDesiredStillCount, AUDIO_LAYERS, type AudioLayer, type ProductionPlan, type VisualSource } from '../agents/video-generation/plan';
 import { reviewVideo, MAX_VIDEO_REGEN_ATTEMPTS } from '../agents/video-intelligence';
 import { TIMING_FAILURE_CODES } from '../agents/video-intelligence/quality-metrics';
@@ -591,6 +592,16 @@ export async function runGate1Stage(runId: string): Promise<PipelineRun> {
   }
 
   const previousAttempt = await findLatestAttempt(runId, 'gate1');
+  const previousSanctionedText =
+    previousAttempt?.status === 'completed'
+      ? (previousAttempt.output as { sanctionedScriptText?: string } | null)?.sanctionedScriptText
+      : undefined;
+  const previousSanctionedChapters =
+    previousAttempt?.status === 'completed'
+      ? (previousAttempt.output as { chapters?: ScriptChapter[] } | null)?.chapters
+      : undefined;
+  const gateScriptText = previousSanctionedText || scriptOutput.scriptText;
+  const gateChapters = previousSanctionedChapters ?? scriptOutput.chapters;
 
   // Restart-safety (Week 5 Task 3, KNOWN_ISSUES_AND_BLOCKERS.md): a
   // 'running' gate1 attempt already exists when this run was paused_gate1
@@ -607,7 +618,7 @@ export async function runGate1Stage(runId: string): Promise<PipelineRun> {
           pipelineRunId: runId,
           stageName: 'gate1',
           attemptNumber: previousAttempt ? previousAttempt.attemptNumber + 1 : 1,
-          input: { scriptText: scriptOutput.scriptText, reviewOutcome: latestReview.verdict },
+          input: { scriptText: gateScriptText, reviewOutcome: latestReview.verdict },
         });
 
   if (isRestartReopen) {
@@ -635,7 +646,7 @@ export async function runGate1Stage(runId: string): Promise<PipelineRun> {
     channel,
     channelName: channel.name,
     briefText: run.briefText,
-    scriptText: scriptOutput.scriptText,
+    scriptText: gateScriptText,
     review: reviewStage?.output ?? { notes: latestReview.rationale },
     restarted: isRestartReopen,
     factualConcerns: reviewOut.factualConcerns,
@@ -680,8 +691,8 @@ export async function runGate1Stage(runId: string): Promise<PipelineRun> {
     // Sprint 4 Task 9 (R2.5): on a long run the edit sheet is "## Title" + text per chapter; it is parsed
     // back into chapters (runs.gate1 already refused an invalid chapter list), and the sanctioned text is their
     // concatenation, as for a script that was never edited.
-    let sanctionedChapters = scriptOutput.chapters;
-    let sanctionedScriptText = outcome.type === 'edit' ? outcome.editedScriptText : scriptOutput.scriptText;
+    let sanctionedChapters = gateChapters;
+    let sanctionedScriptText = outcome.type === 'edit' ? outcome.editedScriptText : gateScriptText;
     if (outcome.type === 'edit' && config.videoKind === 'long') {
       const parsed = parseChapterSheet(outcome.editedScriptText, config.targetSeconds);
       if (!parsed.ok) throw new NonTransientStageError(parsed.message);
@@ -716,6 +727,7 @@ export async function runGate1Stage(runId: string): Promise<PipelineRun> {
         {
           status: 'running',
           currentStage: nextStageAfter('gate1'),
+          lastError: null,
         },
         tx,
       );
@@ -1123,6 +1135,7 @@ export async function runVideoGenerationStage(
     }
     return openingMade;
   };
+  let activeSanctionedScriptText = sanctionedScriptText;
   let lastArtifacts: VideoArtifacts | undefined;
   let lastUsage: VideoGenerationUsage | undefined;
   const attemptVideoOnce = async (plan: ProductionPlan): Promise<VideoGenerationOutput> => {
@@ -1289,7 +1302,7 @@ export async function runVideoGenerationStage(
             opening: await openingOnce(),
             pipelineRunId: runId,
             attemptNumber,
-            scriptText: sanctionedScriptText,
+            scriptText: activeSanctionedScriptText,
             brandAssets: channel.brandAssets,
             plan,
             voice: resolvedVoice,
@@ -1300,6 +1313,59 @@ export async function runVideoGenerationStage(
             spendReservation: spendReservationCtx,
             onStillsProgress: stillsProgress.report,
             signal: getRunAbortSignal(runId),
+            ...(!run.creationOptions?.shortDurationAutoTrimmed && {
+              onShortDurationExceeded: async ({ measuredSeconds, scriptText }) => {
+                await updatePipelineRun(runId, { creationOptionsMerge: { shortDurationAutoTrimmed: true } });
+                const targetSeconds = 54;
+                const cutPercent = Math.min(
+                  50,
+                  Math.max(10, Math.ceil(((measuredSeconds - targetSeconds) / measuredSeconds) * 100)),
+                );
+                const currentWords = countWords(scriptText);
+                const targetWords = Math.max(20, Math.floor(currentWords * (targetSeconds / measuredSeconds)));
+                try {
+                  const patched = await patchScriptFromFindings({
+                    script: scriptText,
+                    isLong: false,
+                    retryGuard: makeLlmRetryGuard(run),
+                    findings: [
+                      {
+                        title: 'Short narration exceeds 60s limit',
+                        explanation: `Measured TTS voiceover + end tail is ${measuredSeconds.toFixed(1)}s (limit is 60s). Tighten the script by ~${cutPercent}% (to ~${targetWords} words, targeting ~${targetSeconds}s) without dropping the opening hook, key facts, or closing beat. Return only the trimmed spoken script.`,
+                      },
+                    ],
+                  });
+                  if (patched.llm) {
+                    for (const row of llmUsageRows(patched.llm)) {
+                      await insertUsageEvent({
+                        tenantId: run.tenantId,
+                        channelId: run.channelId,
+                        pipelineRunId: runId,
+                        stageId: stage.id,
+                        agent: 'script-patch',
+                        ...row,
+                        metadata: { part: 'short-duration-auto-trim', measuredSeconds, ...(row.metadata ?? {}) },
+                      });
+                    }
+                  }
+                  const trimmedText = patched.patchedScript.trim();
+                  if (!trimmedText || trimmedText === scriptText.trim()) return null;
+                  activeSanctionedScriptText = trimmedText;
+                  await patchStageOutput(gate1Stage.id, {
+                    sanctionedScriptText: trimmedText,
+                    autoTrimmedFromLengthSeconds: Number(measuredSeconds.toFixed(1)),
+                  });
+                  return { trimmedScriptText: trimmedText };
+                } catch (err) {
+                  console.warn(
+                    `[video_generation] run ${runId}: short-duration auto-trim failed, bouncing to Gate 1: ${
+                      err instanceof Error ? err.message : String(err)
+                    }`,
+                  );
+                  return null;
+                }
+              },
+            }),
           });
       // R7: keep the first frame of a Short that has an opening, so Gate 2 can show it.
       if (!isLong && openingMade) {
@@ -1423,7 +1489,7 @@ export async function runVideoGenerationStage(
             prefix,
             // A long video has ~120 stills; the bundle keeps the first few as a sample.
             artifacts: isLong ? { ...lastArtifacts, stillImagePaths: lastArtifacts.stillImagePaths?.slice(0, 6) } : lastArtifacts,
-            scriptText: sanctionedScriptText,
+            scriptText: activeSanctionedScriptText,
             scratchDir: path.dirname(output.videoPath),
             longForm: config.videoKind === 'long',
             context: {
@@ -1457,6 +1523,23 @@ export async function runVideoGenerationStage(
 
     return completedRun;
   } catch (error) {
+    if (error instanceof ShortDurationExceededError) {
+      const message = error.message;
+      console.warn(`[pipeline] run ${runId}: stage ${stage.id} bouncing to Gate 1 — ${message}`);
+      return await prisma.$transaction(async (tx) => {
+        await failStage(stage.id, message, tx, {
+          shortDurationExceeded: {
+            measuredSeconds: Number(error.measuredSeconds.toFixed(1)),
+            limitSeconds: error.limitSeconds,
+          },
+        });
+        return await updatePipelineRun(
+          runId,
+          { status: 'paused_gate1', currentStage: 'gate1', lastError: message },
+          tx,
+        );
+      });
+    }
     return await failStageAndEscalate(stage.id, runId, error,
       isLong && planningCheckpoint ? { longPlanningCheckpoint: planningCheckpoint } : undefined);
   }
@@ -1730,6 +1813,9 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
       outcome.classification === 'material_defect' &&
       (outcome.multipleDefects || reviewDefectCount < 1 || reviewDefectCount > maxReviewDefects);
 
+    const shortDurationBounce =
+      !isLongForm && outcome.verdict === 'fail' && outcome.reasonCode === 'duration';
+
     const runPatch: Parameters<typeof updatePipelineRun>[1] = overAllowance
       ? {
           status: 'needs_attention',
@@ -1749,6 +1835,8 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
         ? gate2AutoApproveStage
           ? { status: 'running', currentStage: nextStageAfter('gate2') }
           : { status: 'paused_gate2', currentStage: nextStageAfter('video_review') }
+        : shortDurationBounce
+          ? { status: 'paused_gate1', currentStage: 'gate1', lastError: outcome.rationale }
         : videoGenStage.attemptNumber <= MAX_VIDEO_REGEN_ATTEMPTS
           ? { status: 'running', currentStage: 'video_generation' }
           : sourceSwitchEligible

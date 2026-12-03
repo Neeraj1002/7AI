@@ -38,7 +38,7 @@ import {
 } from '../../editorial-cards';
 import { DATA_DIR } from '../../config/paths';
 import { QUALITY_SPEC, END_TAIL_SECONDS } from './quality-spec';
-import { probeMediaSeconds, voiceLengthMismatch, finalLengthMismatch } from './duration-guards';
+import { probeMediaSeconds, voiceLengthMismatch, finalLengthMismatch, shortDurationExceededReason, SHORTS_MAX_DURATION_SECONDS } from './duration-guards';
 import { audioTimelineProblem, probeAudioTimeline } from './audio-guards';
 import { alignScriptToWhisper, assertCaptionFontPresent, buildAss, groupCaptionCues, FONTS_DIR, type TimedWord } from './captions-ass';
 import { HOOK_SECONDS } from '../../packaging/constants';
@@ -556,6 +556,17 @@ async function renderShortStillOrCardSegment(params: {
   }
 }
 
+export class ShortDurationExceededError extends NonTransientStageError {
+  readonly measuredSeconds: number;
+  readonly limitSeconds = SHORTS_MAX_DURATION_SECONDS;
+
+  constructor(measuredSeconds: number) {
+    super(shortDurationExceededReason(measuredSeconds, 0) ?? `Voiceover (${measuredSeconds.toFixed(1)}s) exceeds the ${SHORTS_MAX_DURATION_SECONDS}s Shorts limit.`);
+    this.name = 'ShortDurationExceededError';
+    this.measuredSeconds = measuredSeconds;
+  }
+}
+
 export async function generateVideo(params: {
   pipelineRunId: string;
   attemptNumber: number;
@@ -584,6 +595,13 @@ export async function generateVideo(params: {
   spendReservation?: StillReservationContext;
   // Sprint 7 Task 6: AbortSignal propagated from pipeline-runner for mid-stage cancellation.
   signal?: AbortSignal;
+  // Option B: 1-shot auto-trim callback when a Short's narration exceeds 60s before generating visuals.
+  onShortDurationExceeded?: (info: {
+    measuredSeconds: number;
+    voiceSeconds: number;
+    tailSeconds: number;
+    scriptText: string;
+  }) => Promise<{ trimmedScriptText: string } | null>;
 }): Promise<VideoGenerationResult> {
   // The production plan (plan.ts, called by state-machine.ts before this
   // function) is what makes a regen attempt actually different now — the
@@ -597,44 +615,66 @@ export async function generateVideo(params: {
     voice: params.voice,
     presetKey: params.presetKey,
   });
-  const narrationKey = crypto
-    .createHash('sha256')
-    .update([params.voice ?? '', effectiveDirection ?? '', params.scriptText].join('\u0000'))
-    .digest('hex')
-    .slice(0, 16);
-  const tts = await synthesizeSegmentedNarration({
-    text: params.scriptText,
-    voice: params.voice,
-    multiVoice: true,
-    direction: effectiveDirection,
-    workDir: path.join(outputDir, 'narration'),
-    outputPath: path.join(outputDir, `${params.attemptNumber}-narration-${narrationKey}.mp3`),
-    signal: params.signal,
-  });
-  if (tts.usedQuoteVoice) {
-    console.log(
-      `[video_generation] run ${params.pipelineRunId} attempt ${params.attemptNumber}: Short narration multi-voice (${tts.segments.length} segments, voice=${tts.primaryVoice ?? 'default'}, quoteVoice=${tts.quoteVoice})`,
-    );
-  }
-  if (params.spend) {
-    const entry = resolveMediaPurpose('tts', params.voice);
-    params.spend.ttsProvider = entry.provider;
-    params.spend.ttsModel = entry.model;
-    params.spend.ttsCharacters = tts.characterCount;
-    params.spend.ttsCostUsd = Number(tts.costUsd);
-  }
-  const asr = await transcribe(tts.audioPath);
-  if (params.spend) {
-    params.spend.transcriptionModel = resolveMediaPurpose('transcription').model;
-    params.spend.transcriptionSeconds = asr.audioDurationSeconds;
-    params.spend.transcriptionCostUsd = Number(asr.costUsd);
-  }
-  // The picture is built to the transcription's length, so the voice file's own length must agree with it before anything is rendered.
-  const voiceSeconds = await probeMediaSeconds(tts.audioPath);
-  const voiceMismatch = voiceLengthMismatch(voiceSeconds, asr.audioDurationSeconds);
-  if (voiceMismatch) throw new NonTransientStageError(voiceMismatch);
+  const narrateAndMeasure = async (scriptText: string) => {
+    const narrationKey = crypto
+      .createHash('sha256')
+      .update([params.voice ?? '', effectiveDirection ?? '', scriptText].join('\u0000'))
+      .digest('hex')
+      .slice(0, 16);
+    const tts = await synthesizeSegmentedNarration({
+      text: scriptText,
+      voice: params.voice,
+      multiVoice: true,
+      direction: effectiveDirection,
+      workDir: path.join(outputDir, 'narration'),
+      outputPath: path.join(outputDir, `${params.attemptNumber}-narration-${narrationKey}.mp3`),
+      signal: params.signal,
+    });
+    if (tts.usedQuoteVoice) {
+      console.log(
+        `[video_generation] run ${params.pipelineRunId} attempt ${params.attemptNumber}: Short narration multi-voice (${tts.segments.length} segments, voice=${tts.primaryVoice ?? 'default'}, quoteVoice=${tts.quoteVoice})`,
+      );
+    }
+    if (params.spend) {
+      const entry = resolveMediaPurpose('tts', params.voice);
+      params.spend.ttsProvider = entry.provider;
+      params.spend.ttsModel = entry.model;
+      params.spend.ttsCharacters = (params.spend.ttsCharacters ?? 0) + tts.characterCount;
+      params.spend.ttsCostUsd = (params.spend.ttsCostUsd ?? 0) + Number(tts.costUsd);
+    }
+    const asr = await transcribe(tts.audioPath);
+    if (params.spend) {
+      params.spend.transcriptionModel = resolveMediaPurpose('transcription').model;
+      params.spend.transcriptionSeconds = (params.spend.transcriptionSeconds ?? 0) + asr.audioDurationSeconds;
+      params.spend.transcriptionCostUsd = (params.spend.transcriptionCostUsd ?? 0) + Number(asr.costUsd);
+    }
+    // The picture is built to the transcription's length, so the voice file's own length must agree with it before anything is rendered.
+    const voiceSeconds = await probeMediaSeconds(tts.audioPath);
+    const voiceMismatch = voiceLengthMismatch(voiceSeconds, asr.audioDurationSeconds);
+    if (voiceMismatch) throw new NonTransientStageError(voiceMismatch);
+    return { tts, asr, voiceSeconds };
+  };
+
+  let activeScriptText = params.scriptText;
+  let { tts, asr, voiceSeconds } = await narrateAndMeasure(activeScriptText);
   // Bugs Closure 2 (P8): the short hold after the last spoken word.
   const tailSeconds = END_TAIL_SECONDS;
+  if (shortDurationExceededReason(voiceSeconds, tailSeconds) && params.onShortDurationExceeded) {
+    const trimmed = await params.onShortDurationExceeded({
+      measuredSeconds: voiceSeconds + tailSeconds,
+      voiceSeconds,
+      tailSeconds,
+      scriptText: activeScriptText,
+    });
+    const nextText = trimmed?.trimmedScriptText?.trim();
+    if (nextText && nextText !== activeScriptText.trim()) {
+      activeScriptText = nextText;
+      ({ tts, asr, voiceSeconds } = await narrateAndMeasure(activeScriptText));
+    }
+  }
+  if (shortDurationExceededReason(voiceSeconds, tailSeconds)) {
+    throw new ShortDurationExceededError(voiceSeconds + tailSeconds);
+  }
 
   const assFilename = `${params.attemptNumber}.ass`;
   const videoFilename = `${params.attemptNumber}.mp4`;
@@ -653,7 +693,7 @@ export async function generateVideo(params: {
   // Computed unconditionally in shape — 'ai-stills' needs these cue
   // boundaries to sync still transitions to, regardless of whether captions
   // end up burned in.
-  const timedWords: TimedWord[] = captionsEnabled ? alignScriptToWhisper(params.scriptText, asr.segments) : asr.segments;
+  const timedWords: TimedWord[] = captionsEnabled ? alignScriptToWhisper(activeScriptText, asr.segments) : asr.segments;
   const captionSegments = buildCaptionSegments(timedWords, params.plan.captionStyle);
   const hookLine = params.opening?.hookLine?.trim() || null;
   // One .ass file carries the captions and, when there is one, the hook line; a hook with captions off still gets its own file.

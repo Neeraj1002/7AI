@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { voiceLengthMismatch, finalLengthMismatch, pictureLengthMismatch } from './duration-guards';
+import {
+  voiceLengthMismatch,
+  finalLengthMismatch,
+  pictureLengthMismatch,
+  shortDurationExceededReason,
+  SHORTS_MAX_DURATION_SECONDS,
+} from './duration-guards';
 import { END_TAIL_SECONDS } from './quality-spec';
 
 describe('voiceLengthMismatch', () => {
@@ -40,5 +46,18 @@ describe('pictureLengthMismatch', () => {
 
   it('fails a stock picture shorter than the voiceover', () => {
     expect(pictureLengthMismatch(12.1, 35.4)).toMatch(/stock picture is 12\.1s but the voiceover is 35\.4s/);
+  });
+});
+
+describe('shortDurationExceededReason', () => {
+  it('allows narration + end tail up to 60s', () => {
+    expect(shortDurationExceededReason(59.3, END_TAIL_SECONDS)).toBeNull();
+    expect(shortDurationExceededReason(45, END_TAIL_SECONDS)).toBeNull();
+  });
+
+  it('rejects narration + end tail over 60s before generating visuals', () => {
+    const reason = shortDurationExceededReason(66.2, END_TAIL_SECONDS);
+    expect(reason).toContain(`${SHORTS_MAX_DURATION_SECONDS}s Shorts limit`);
+    expect(reason).toContain('66.9s');
   });
 });
