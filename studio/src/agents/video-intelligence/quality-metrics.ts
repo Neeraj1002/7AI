@@ -440,6 +440,27 @@ export type HardFailureCode = (typeof HARD_FAILURE_CODES)[number];
 // is too short or too long is a narration-length problem (R7), which re-timing cannot fix.
 export const TIMING_FAILURE_CODES: readonly HardFailureCode[] = ['shot_length', 'narration_gap'];
 
+// Technical/platform defects that prevent safe upload (broken render or >60s Short).
+// Subjective or quality-cap failures are NOT in this list: the creator can still preview
+// the draft and choose to publish with an explicit warning.
+export const HARD_BLOCKED_REVIEW_CODES: readonly HardFailureCode[] = [
+  'no_audio',
+  'silent_audio',
+  'aspect_ratio',
+  'resolution',
+  'frame_rate',
+];
+
+export function isHardBlockedReviewFailure(
+  reasonCode: HardFailureCode | string | null | undefined,
+  isLongForm: boolean,
+): boolean {
+  if (!reasonCode) return false;
+  if ((HARD_BLOCKED_REVIEW_CODES as readonly string[]).includes(reasonCode)) return true;
+  if (!isLongForm && reasonCode === 'duration') return true;
+  return false;
+}
+
 export function classifyHardFailure(reason: string): HardFailureCode {
   if (reason.startsWith('Video has no audio')) return 'no_audio';
   if (reason.startsWith('Wrong resolution')) return 'resolution';

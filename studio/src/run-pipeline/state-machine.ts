@@ -2232,7 +2232,8 @@ export async function runPublishingStage(runId: string): Promise<PipelineRun> {
   if (!videoPath) {
     throw new Error(`PipelineRun ${runId}'s video_generation output has no videoPath`);
   }
-  if ((videoGenOutput as { visualRepairReceipt?: unknown }).visualRepairReceipt) {
+  const gate2Override = (gate2Stage.output as { overrideFailedReview?: boolean } | null)?.overrideFailedReview === true;
+  if ((videoGenOutput as { visualRepairReceipt?: unknown }).visualRepairReceipt && !gate2Override) {
     const reviewed = await findLatestAttempt(runId, 'video_review');
     if ((gate2Stage.input as { videoPath?: string } | null)?.videoPath !== videoPath ||
         (reviewed?.input as { videoPath?: string } | null)?.videoPath !== videoPath ||

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { evaluateQualityRows, hardFailureReason, collectSoftWarnings, classifyHardFailure } from './quality-metrics';
+import { evaluateQualityRows, hardFailureReason, collectSoftWarnings, classifyHardFailure, isHardBlockedReviewFailure } from './quality-metrics';
 import { qualityProfileFor, SHORT_PROFILE, QUALITY_SPEC } from '../video-generation/quality-spec';
 import { buildSystemPrompt, chapterSampleTimestamps, locatedVisualDefects, MAX_REVIEW_FRAMES } from './index';
 import { buildUserMessage, LONG_FORM_SYSTEM_PROMPT, SYSTEM_PROMPT, ScriptReviewOutputSchema } from '../script-review';
@@ -219,5 +219,16 @@ describe('Short minimum derived from the voiceover', () => {
 
   it('is not set for long-form, which has its own tolerance', () => {
     expect(longProfile.minNarrationFraction).toBeNull();
+  });
+});
+
+describe('isHardBlockedReviewFailure', () => {
+  it('blocks broken audio/aspect/resolution/frame_rate and Short duration, but allows override for subjective/quality-cap failures', () => {
+    expect(isHardBlockedReviewFailure('no_audio', false)).toBe(true);
+    expect(isHardBlockedReviewFailure('aspect_ratio', true)).toBe(true);
+    expect(isHardBlockedReviewFailure('duration', false)).toBe(true);
+    expect(isHardBlockedReviewFailure('duration', true)).toBe(false);
+    expect(isHardBlockedReviewFailure('other', false)).toBe(false);
+    expect(isHardBlockedReviewFailure('shot_length', true)).toBe(false);
   });
 });
