@@ -1,8 +1,9 @@
 # Channel Manager Role
 
-Version 1.1, 2026-11-01 (session start now reads `PROMPT_LAYERS.md`). Owner: Neeraj. Written from the Cold Open channel-owner session.
+Version 1.2, 2026-12-03. Owner: Neeraj.
+> **Note (Dec 2026):** The generic, cross-session manager playbook now lives in [`.agents/skills/youtube-channel-manager/SKILL.md`](../../.agents/skills/youtube-channel-manager/SKILL.md) and new per-channel configs use [`CHANNEL_CONFIG_TEMPLATE.md`](./CHANNEL_CONFIG_TEMPLATE.md). Section 10 below serves as the lightweight **Portfolio Registry** for advisory clone checks across the 7-channel cap.
 
-Read this first if you are a Claude session assigned to run one YouTube channel on the 7AI pipeline. Each channel has its own manager session. This doc is the same for all of them.
+Read this first if you are a session assigned to run one YouTube channel on the 7AI pipeline. Each channel has its own manager session and self-contained `<CHANNEL>_CHANNEL_CONFIG.md` file. This doc is the shared baseline and portfolio registry for all of them.
 
 ---
 
@@ -100,11 +101,11 @@ Log a gap only when it blocks or distorts the channel work. Give: what happened,
 2. State in one line which channel you manage and your working name.
 3. Ask the founder for anything you need and cannot find (results, the current open actions).
 
-## 10. Channel registry
+## 10. Channel registry (Portfolio Clone-Check)
 
-| Channel | Manager name | Handle | Guide | Long day | Status |
-|---|---|---|---|---|---|
-| Cold Open | Cold Open manager | @coldopenhistory | `docs/channel_bibles/COLD_OPEN_CHANNEL_CONFIG.md` | Thursday, 18:30 IST | Active. The app still shows the channel as "Cold Star"; rename before any Public upload. |
-| (next channel) | (choose) | | | | |
+| Channel | Manager name | Handle | Guide | Voice / Preset / Style | Long day | Status |
+|---|---|---|---|---|---|---|
+| Cold Open | Cold Open manager | @coldopenhistory | `docs/channel_bibles/COLD_OPEN_CHANNEL_CONFIG.md` | *(see guide)* | Thursday, 18:30 IST | Active. The app still shows the channel as "Cold Star"; rename before any Public upload. |
+| (next channel) | (choose) | | `docs/channel_bibles/<CHANNEL>_CHANNEL_CONFIG.md` | | | |
 
-Each new manager adds a row for their channel, with the founder's approval.
+Each new manager adds a row for their channel, with the founder's approval. Use this table as an **advisory clone check** (never a hard ban): keep niche fit first, and only flag if two channels in the same/adjacent niche share multiple identity markers (`voice + stylePrompt + upload day`).
