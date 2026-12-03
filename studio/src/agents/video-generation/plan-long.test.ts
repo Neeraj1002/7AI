@@ -322,7 +322,8 @@ it('plans a 12-scene batch with editorialCard variants, focalBox, and continuity
         prompt: `Wide composition for ${s.anchor}`,
         purpose: cards[idx] ? 'explanation' : 'illustration',
         ...(cards[idx] ? { editorialCard: cards[idx] } : {}),
-        ...(idx === 4 ? { focalBox: { x0: 0.1, y0: 0.2, x1: 0.6, y1: 0.8 }, continuityGroup: 'lead-subject' } : {}),
+        ...(idx === 4 ? { focalBox: { x0: 0.1, y0: 0.2, x1: 0.6, y1: 0.8 }, continuityGroup: 'lead-subject', pacingIntent: 'reveal-hold' } : {}),
+        ...(idx === 5 ? { visualKind: 'ai-still' } : {}),
       },
     ]));
     return llm(JSON.stringify({ scenes, audioLayer: 'calm' }));
@@ -338,6 +339,7 @@ it('plans a 12-scene batch with editorialCard variants, focalBox, and continuity
   expect(plan.editorialCards?.[3]?.kind).toBe('timeline');
   expect(plan.focalBoxes?.[4]).toEqual({ x0: 0.1, y0: 0.2, x1: 0.6, y1: 0.8 });
   expect(plan.continuityGroups?.[4]).toBe('lead-subject');
+  expect(plan.longScenes?.[4]?.pacingIntent).toBe('reveal-hold');
 });
 
 it('forwards previousPlan scenes in <previous_plan_scenes> on fixNotes retry and preserves stillCacheKey for unaffected scenes', async () => {

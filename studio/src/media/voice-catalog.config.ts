@@ -9,12 +9,15 @@
 // To add a voice: add an entry here and run `npx tsx scripts/generate-voice-previews.ts --upload --only <id>`; the
 // preview keys follow the id (`voice-previews/<id>/sad.mp3` and `hopeful.mp3`), so nothing needs pasting. To retire one, set `enabled: false` (stored settings keep working).
 
+export type VoiceGender = 'male' | 'female' | 'neutral';
+
 export type VoiceCatalogEntry = {
   id: string;
   displayName: string;
   provider: 'openai';
   // The provider's own voice name sent with the request.
   providerVoiceId: string;
+  voiceGender: VoiceGender;
   toneTags: string[];
   // Spoken-style instruction, sent only to a model that accepts one (gpt-4o-mini-tts). null = none.
   defaultDirection: string | null;
@@ -35,12 +38,14 @@ const v = (
   id: string,
   displayName: string,
   toneTags: string[],
+  voiceGender: VoiceGender,
   extra: Partial<Pick<VoiceCatalogEntry, 'providerVoiceId' | 'defaultDirection'>> = {},
 ): VoiceCatalogEntry => ({
   id,
   displayName,
   provider: 'openai',
   providerVoiceId: extra.providerVoiceId ?? id,
+  voiceGender,
   toneTags,
   defaultDirection: extra.defaultDirection ?? null,
   licenceNote: OPENAI_LICENCE,
@@ -50,49 +55,76 @@ const v = (
 });
 
 export const VOICE_CATALOG: VoiceCatalogEntry[] = [
-  v('alloy', 'Alloy', ['neutral', 'clear']),
-  v('ash', 'Ash', ['warm', 'steady']),
-  v('ballad', 'Ballad', ['soft', 'reflective']),
-  v('coral', 'Coral', ['friendly', 'bright']),
-  v('echo', 'Echo', ['calm', 'male']),
-  v('fable', 'Fable', ['storyteller', 'expressive']),
-  v('onyx', 'Onyx', ['deep', 'authoritative']),
-  v('nova', 'Nova', ['energetic', 'female']),
-  v('sage', 'Sage', ['measured', 'wise']),
-  v('shimmer', 'Shimmer', ['light', 'gentle']),
-  v('verse', 'Verse', ['expressive', 'dramatic']),
-  v('marin', 'Marin', ['natural', 'warm']),
-  v('cedar', 'Cedar', ['grounded', 'deep']),
+  v('alloy', 'Alloy', ['neutral', 'clear'], 'neutral'),
+  v('ash', 'Ash', ['warm', 'steady'], 'male'),
+  v('ballad', 'Ballad', ['soft', 'reflective'], 'male'),
+  v('coral', 'Coral', ['friendly', 'bright'], 'female'),
+  v('echo', 'Echo', ['calm', 'male'], 'male'),
+  v('fable', 'Fable', ['storyteller', 'expressive'], 'neutral'),
+  v('onyx', 'Onyx', ['deep', 'authoritative'], 'male'),
+  v('nova', 'Nova', ['energetic', 'female'], 'female'),
+  v('sage', 'Sage', ['measured', 'wise'], 'female'),
+  v('shimmer', 'Shimmer', ['light', 'gentle'], 'female'),
+  v('verse', 'Verse', ['expressive', 'dramatic'], 'male'),
+  v('marin', 'Marin', ['natural', 'warm'], 'female'),
+  v('cedar', 'Cedar', ['grounded', 'deep'], 'male'),
   // Sprint 5 Task 8 Part A voices: the same two voices with the direction line that was sampled.
-  v('ballad-documentary', 'Ballad (documentary)', ['documentary', 'soft', 'reflective'], { providerVoiceId: 'ballad', defaultDirection: DOCUMENTARY }),
-  v('marin-documentary', 'Marin (documentary)', ['documentary', 'natural', 'warm'], { providerVoiceId: 'marin', defaultDirection: DOCUMENTARY }),
+  v('ballad-documentary', 'Ballad (documentary)', ['documentary', 'soft', 'reflective'], 'male', { providerVoiceId: 'ballad', defaultDirection: DOCUMENTARY }),
+  v('marin-documentary', 'Marin (documentary)', ['documentary', 'natural', 'warm'], 'female', { providerVoiceId: 'marin', defaultDirection: DOCUMENTARY }),
 ];
 
-// Sprint 7 Task 2 (G6): curated acoustic contrast pairing for secondary verbatim quote attribution.
+// Curated acoustic contrast pairing for secondary verbatim quote attribution.
+// Male documentary narrators keep contrasting male voices by default unless speakerGender === 'female',
+// avoiding accidental gender flips when male figures or documents are quoted over male imagery.
 const PAIRED_QUOTE_VOICE_MAP: Record<string, string> = {
   alloy: 'cedar',
-  ash: 'alloy',
-  ballad: 'sage',
-  'ballad-documentary': 'sage',
+  ash: 'cedar',
+  ballad: 'ash',
+  'ballad-documentary': 'ash',
   coral: 'onyx',
-  echo: 'nova',
-  fable: 'alloy',
+  echo: 'cedar',
+  fable: 'cedar',
   marin: 'echo',
   'marin-documentary': 'echo',
   nova: 'onyx',
-  onyx: 'alloy',
+  onyx: 'ash',
   sage: 'marin',
   shimmer: 'cedar',
-  verse: 'sage',
+  verse: 'ash',
+  cedar: 'ash',
 };
 
-export function resolvePairedQuoteVoice(primaryVoiceId?: string): string {
-  const enabledIds = new Set(VOICE_CATALOG.filter((e) => e.enabled).map((e) => e.id));
-  const candidate = primaryVoiceId ? PAIRED_QUOTE_VOICE_MAP[primaryVoiceId] : undefined;
-  if (candidate && enabledIds.has(candidate) && candidate !== primaryVoiceId) {
-    return candidate;
+const GENDERED_QUOTE_PREFERENCES: Record<Exclude<VoiceGender, 'neutral'>, string[]> = {
+  male: ['ash', 'cedar', 'echo', 'onyx', 'ballad'],
+  female: ['sage', 'marin', 'coral', 'nova', 'shimmer'],
+};
+
+export function resolvePairedQuoteVoice(
+  primaryVoiceId?: string,
+  options?: { speakerGender?: VoiceGender },
+): string {
+  const enabled = VOICE_CATALOG.filter((e) => e.enabled);
+  const byId = new Map(enabled.map((e) => [e.id, e]));
+  const primaryProviderId = primaryVoiceId ? (byId.get(primaryVoiceId)?.providerVoiceId ?? primaryVoiceId) : undefined;
+  const isDistinct = (entry: VoiceCatalogEntry | undefined): entry is VoiceCatalogEntry =>
+    Boolean(entry && entry.id !== primaryVoiceId && entry.providerVoiceId !== primaryProviderId);
+
+  const mapped = primaryVoiceId ? byId.get(PAIRED_QUOTE_VOICE_MAP[primaryVoiceId] ?? '') : undefined;
+
+  if (options?.speakerGender && options.speakerGender !== 'neutral') {
+    if (isDistinct(mapped) && mapped.voiceGender === options.speakerGender) {
+      return mapped.id;
+    }
+    for (const id of GENDERED_QUOTE_PREFERENCES[options.speakerGender]) {
+      const candidate = byId.get(id);
+      if (isDistinct(candidate)) return candidate.id;
+    }
   }
-  const fallback = VOICE_CATALOG.find((e) => e.enabled && e.id !== primaryVoiceId);
+
+  if (isDistinct(mapped)) {
+    return mapped.id;
+  }
+  const fallback = enabled.find((e) => isDistinct(e)) ?? enabled.find((e) => e.id !== primaryVoiceId);
   return fallback?.id ?? primaryVoiceId ?? 'alloy';
 }
 

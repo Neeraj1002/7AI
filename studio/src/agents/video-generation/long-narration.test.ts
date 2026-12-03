@@ -109,4 +109,27 @@ describe('narrateChapters (Sprint 4 Task 9, R3)', () => {
     });
     expect(n.chapterTimings[1].startSec - n.chapterTimings[0].endSec).toBeCloseTo(CLUE_REVEAL_GAP_SECONDS, 2);
   }, 120_000);
+
+  it('keeps contrasting male voice for male-attributed quotes under ballad-documentary while preserving female attribution contrast', async () => {
+    const n = await narrateChapters({
+      voice: 'ballad-documentary',
+      multiVoice: true,
+      chapters: [
+        {
+          title: 'Male Quote',
+          text: 'The customer wrote back in anger. He sent a tablet to Ur: "Why have you treated my servant with such contempt at the gate?" The messenger returned.',
+        },
+        {
+          title: 'Female Quote',
+          text: 'Later she signed her own reply: "Do not deliver poor copper to our household again."',
+        },
+      ],
+      workDir: path.join(dir, 'work-gender-quotes'),
+      outputPath: path.join(dir, 'gender-quotes.mp3'),
+    });
+    const maleQuoteChunk = n.chunks.find((c) => c.chapterIndex === 0 && c.speakerRole === 'quote');
+    const femaleQuoteChunk = n.chunks.find((c) => c.chapterIndex === 1 && c.speakerRole === 'quote');
+    expect(maleQuoteChunk?.voice).toBe('ash');
+    expect(femaleQuoteChunk?.voice).toBe('sage');
+  }, 120_000);
 });

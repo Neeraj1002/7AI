@@ -17,6 +17,16 @@ function isInsideSilenceWindow(tSec: number, windows?: AudioSilenceWindow[]): bo
   return windows.some((w) => tSec >= w.startSec - 0.05 && tSec <= w.endSec + 0.05);
 }
 
+function isSuppressedBySilenceWindow(tSec: number, kind: SfxCueKind, windows?: AudioSilenceWindow[]): boolean {
+  if (!windows || windows.length === 0) return false;
+  if (kind === 'chapter-slate') {
+    // A chapter-opening slate lands right as the preceding chapter's silence window ends (w.endSec);
+    // only suppress if a window strictly spans past tSec.
+    return windows.some((w) => tSec >= w.startSec - 0.05 && tSec < w.endSec - 0.05);
+  }
+  return isInsideSilenceWindow(tSec, windows);
+}
+
 /**
  * Sprint 7 Task 2 (P27) — Deterministic Audio Cue Sheet planner.
  * Places restrained SFX cues at chapter slates, editorial card appearances,
@@ -70,6 +80,13 @@ export function buildAudioCueSheet(params: {
           reason: `reveal beat scene ${si + 1}`,
           priority: 1,
         });
+      } else if (s.purpose === 'transition') {
+        candidates.push({
+          kind: 'transition-whoosh',
+          timestampSec: s.startSec,
+          reason: `transition scene ${si + 1}`,
+          priority: 0,
+        });
       }
     }
   }
@@ -83,7 +100,7 @@ export function buildAudioCueSheet(params: {
   for (const c of candidates) {
     if (accepted.length >= maxCues) break;
     if (c.timestampSec < 0 || c.timestampSec >= params.totalDurationSec - 0.3) continue;
-    if (isInsideSilenceWindow(c.timestampSec, params.silenceWindows)) continue;
+    if (isSuppressedBySilenceWindow(c.timestampSec, c.kind, params.silenceWindows)) continue;
     if (c.timestampSec - lastAcceptedSec < minCooldown) continue;
 
     const asset = findSfxAsset(c.kind);
@@ -101,7 +118,7 @@ export function buildAudioCueSheet(params: {
   if (params.includeRoomTone !== false && params.totalDurationSec >= 3) {
     const roomTone = findSfxAsset('room-tone');
     if (roomTone) {
-      const intervalSec = 24;
+      const intervalSec = Math.max(2, roomTone.durationSec - 1);
       for (let t = 0; t < params.totalDurationSec - 2.2; t += intervalSec) {
         if (isInsideSilenceWindow(t, params.silenceWindows)) continue;
         accepted.push({

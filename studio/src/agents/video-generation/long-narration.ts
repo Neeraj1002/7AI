@@ -11,7 +11,7 @@ import {
   resolveNarrationDirection,
   type TranscriptSegment,
 } from '../../media';
-import { resolvePairedQuoteVoice } from '../../media/voice-catalog.config';
+import { resolvePairedQuoteVoice, type VoiceGender } from '../../media/voice-catalog.config';
 import { env } from '../../config/env';
 import { execFileWithAbort } from '../../run-pipeline/abort-exec';
 import { NonTransientStageError, TransientStageError } from '../../run-pipeline/retry-with-backoff';
@@ -77,11 +77,46 @@ export function splitIntoChunks(text: string, maxChars = TTS_CHUNK_MAX_CHARS): s
 
 export type SpeakerRole = 'narrator' | 'quote';
 
-export function segmentChapterQuotes(text: string): Array<{ speakerRole: SpeakerRole; text: string }> {
+const MALE_ATTRIBUTION_RE = /\b(?:he|him|his|himself|man|men|boy|gentleman|gentlemen|king|emperor|prince|duke|father|brother|husband|son|lord|sir|mr)\b/gi;
+const FEMALE_ATTRIBUTION_RE = /\b(?:she|her|hers|herself|woman|women|girl|lady|ladies|queen|empress|princess|duchess|mother|sister|wife|daughter|mrs|ms|miss|madam)\b/gi;
+
+function scoreAttributionGender(snippet: string): { gender: VoiceGender; delta: number } {
+  const maleMatches = [...snippet.matchAll(MALE_ATTRIBUTION_RE)];
+  const femaleMatches = [...snippet.matchAll(FEMALE_ATTRIBUTION_RE)];
+  if (maleMatches.length > 0 && femaleMatches.length === 0) {
+    return { gender: 'male', delta: maleMatches.length };
+  }
+  if (femaleMatches.length > 0 && maleMatches.length === 0) {
+    return { gender: 'female', delta: femaleMatches.length };
+  }
+  if (maleMatches.length > 0 && femaleMatches.length > 0) {
+    const lastMale = maleMatches[maleMatches.length - 1].index ?? -1;
+    const lastFemale = femaleMatches[femaleMatches.length - 1].index ?? -1;
+    return lastMale >= lastFemale
+      ? { gender: 'male', delta: maleMatches.length }
+      : { gender: 'female', delta: femaleMatches.length };
+  }
+  return { gender: 'neutral', delta: 0 };
+}
+
+export function inferQuoteSpeakerGender(text: string, quoteStartIndex: number, quoteEndIndex: number): VoiceGender {
+  const beforeWindow = text.slice(Math.max(0, quoteStartIndex - 180), quoteStartIndex);
+  const afterWindow = text.slice(quoteEndIndex, Math.min(text.length, quoteEndIndex + 80));
+  const immediate = scoreAttributionGender(`${beforeWindow} ${afterWindow}`);
+  if (immediate.gender !== 'neutral') return immediate.gender;
+
+  // Fall back to non-quoted narrative context in the same chapter/script when the immediate lead-in is unmarked.
+  const narrativeOnly = text.replace(/(\[quote\][\s\S]*?\[\/quote\]|["“][^"”]{20,}["”])/g, ' ');
+  return scoreAttributionGender(narrativeOnly).gender;
+}
+
+export function segmentChapterQuotes(
+  text: string,
+): Array<{ speakerRole: SpeakerRole; text: string; speakerGender?: VoiceGender }> {
   const trimmed = text.trim();
   if (!trimmed) return [];
   const pattern = /(\[quote\][\s\S]*?\[\/quote\]|["“][^"”]{20,}["”])/g;
-  const segments: Array<{ speakerRole: SpeakerRole; text: string }> = [];
+  const segments: Array<{ speakerRole: SpeakerRole; text: string; speakerGender?: VoiceGender }> = [];
   let lastIndex = 0;
   for (const match of trimmed.matchAll(pattern)) {
     const idx = match.index ?? 0;
@@ -90,7 +125,13 @@ export function segmentChapterQuotes(text: string): Array<{ speakerRole: Speaker
       if (before) segments.push({ speakerRole: 'narrator', text: before });
     }
     const rawQuote = match[0].replace(/^\[quote\]|\[\/quote\]$/g, '').trim();
-    if (rawQuote) segments.push({ speakerRole: 'quote', text: rawQuote });
+    if (rawQuote) {
+      segments.push({
+        speakerRole: 'quote',
+        text: rawQuote,
+        speakerGender: inferQuoteSpeakerGender(trimmed, idx, idx + match[0].length),
+      });
+    }
     lastIndex = idx + match[0].length;
   }
   if (lastIndex < trimmed.length) {
@@ -285,14 +326,23 @@ export async function synthesizeSegmentedNarration(params: {
 }): Promise<SegmentedNarrationResult> {
   const multiVoice = params.multiVoice ?? true;
   const primaryForPairing = params.voice ?? DEFAULT_TTS_VOICE;
-  const candidateQuoteVoice = multiVoice
-    ? (params.quoteVoice ?? resolvePairedQuoteVoice(primaryForPairing))
-    : undefined;
-  const quoteVoice = candidateQuoteVoice && candidateQuoteVoice !== primaryForPairing ? candidateQuoteVoice : undefined;
+  const explicitQuoteVoice =
+    multiVoice && params.quoteVoice && params.quoteVoice !== primaryForPairing ? params.quoteVoice : undefined;
   const rawSegments = multiVoice
     ? segmentChapterQuotes(params.text)
     : [{ speakerRole: 'narrator' as const, text: params.text }];
-  const hasQuote = Boolean(quoteVoice && rawSegments.some((s) => s.speakerRole === 'quote'));
+  const segmentVoiceFor = (seg: { speakerRole: SpeakerRole; speakerGender?: VoiceGender }): string | undefined => {
+    if (seg.speakerRole !== 'quote') return params.voice;
+    if (explicitQuoteVoice) return explicitQuoteVoice;
+    const candidate = resolvePairedQuoteVoice(primaryForPairing, { speakerGender: seg.speakerGender });
+    return candidate !== primaryForPairing ? candidate : undefined;
+  };
+  const resolvedQuoteVoices = rawSegments
+    .filter((s) => s.speakerRole === 'quote')
+    .map((s) => segmentVoiceFor(s))
+    .filter((v): v is string => Boolean(v));
+  const quoteVoice = resolvedQuoteVoices[0];
+  const hasQuote = resolvedQuoteVoices.length > 0;
 
   if (!hasQuote) {
     const tts = await synthesizeSpeech(params.text, {
@@ -324,7 +374,7 @@ export async function synthesizeSegmentedNarration(params: {
 
   const segmentChunks: Array<{ speakerRole: SpeakerRole; text: string; voice: string | undefined }> = [];
   for (const seg of rawSegments) {
-    const segVoice = seg.speakerRole === 'quote' ? quoteVoice : params.voice;
+    const segVoice = segmentVoiceFor(seg);
     for (const piece of splitIntoChunks(seg.text)) {
       segmentChunks.push({ speakerRole: seg.speakerRole, text: piece, voice: segVoice });
     }
@@ -393,10 +443,8 @@ export async function narrateChapters(params: {
 }): Promise<LongNarration> {
   await fs.mkdir(params.workDir, { recursive: true });
   const primaryForPairing = params.voice ?? DEFAULT_TTS_VOICE;
-  const candidateQuoteVoice = params.multiVoice
-    ? (params.quoteVoice ?? resolvePairedQuoteVoice(primaryForPairing))
-    : undefined;
-  const quoteVoice = candidateQuoteVoice && candidateQuoteVoice !== primaryForPairing ? candidateQuoteVoice : undefined;
+  const explicitQuoteVoice =
+    params.multiVoice && params.quoteVoice && params.quoteVoice !== primaryForPairing ? params.quoteVoice : undefined;
   const chunks: NarrationChunk[] = [];
   const words: TranscriptSegment[] = [];
   const pieces: string[] = [];
@@ -425,12 +473,19 @@ export async function narrateChapters(params: {
       chapterCount: params.chapters.length,
       scenePurposes: params.chapterSceneRoles?.[ci]?.purposes,
     });
-    const rawSegments = params.multiVoice && quoteVoice
+    const rawSegments = params.multiVoice
       ? segmentChapterQuotes(chapter.text)
       : [{ speakerRole: 'narrator' as const, text: chapter.text }];
     const segmentChunks: Array<{ speakerRole: SpeakerRole; text: string; voice: string | undefined }> = [];
     for (const seg of rawSegments) {
-      const segVoice = seg.speakerRole === 'quote' ? quoteVoice : params.voice;
+      const segVoice =
+        seg.speakerRole === 'quote'
+          ? (explicitQuoteVoice ??
+            (() => {
+              const candidate = resolvePairedQuoteVoice(primaryForPairing, { speakerGender: seg.speakerGender });
+              return candidate !== primaryForPairing ? candidate : params.voice;
+            })())
+          : params.voice;
       for (const piece of splitIntoChunks(seg.text)) {
         segmentChunks.push({ speakerRole: seg.speakerRole, text: piece, voice: segVoice });
       }

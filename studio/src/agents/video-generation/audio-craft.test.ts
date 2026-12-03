@@ -6,7 +6,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { env } from '../../config/env';
 import { VOICE_CATALOG, resolvePairedQuoteVoice } from '../../media/voice-catalog.config';
-import { chunkKey, segmentChapterQuotes } from './long-narration';
+import { chunkKey, inferQuoteSpeakerGender, segmentChapterQuotes } from './long-narration';
 import { buildAudioCueSheet } from './sfx-cues';
 import { buildAudioFilterGraph } from './audio-mix';
 import { ensureSfxAssetFile, findSfxAsset, creditLinesForSfx, SFX_MANIFEST } from '../../audio-bed/sfx-manifest';
@@ -27,6 +27,27 @@ describe('Sprint 7 Task 2: multi-voice pairing, cue-sheet SFX & audio QA', () =>
       expect(paired).not.toBe(entry.id);
       expect(VOICE_CATALOG.some((e) => e.enabled && e.id === paired)).toBe(true);
     }
+  });
+
+  it('keeps male documentary quote voices male when speaker is male or unmarked, and switches to female for female speakers', () => {
+    const byId = new Map(VOICE_CATALOG.map((e) => [e.id, e]));
+    const malePairForBallad = resolvePairedQuoteVoice('ballad-documentary', { speakerGender: 'male' });
+    const neutralPairForBallad = resolvePairedQuoteVoice('ballad-documentary', { speakerGender: 'neutral' });
+    const femalePairForBallad = resolvePairedQuoteVoice('ballad-documentary', { speakerGender: 'female' });
+    expect(byId.get(malePairForBallad)?.voiceGender).toBe('male');
+    expect(byId.get(malePairForBallad)?.providerVoiceId).not.toBe('ballad');
+    expect(byId.get(neutralPairForBallad)?.voiceGender).toBe('male');
+    expect(byId.get(femalePairForBallad)?.voiceGender).toBe('female');
+    expect(resolvePairedQuoteVoice('cedar')).toBe('ash');
+
+    const maleChapter = 'He was unhappy with the shipment. His servant walked back empty. One line reads, "Who am I that you treat me this way?"';
+    const maleSegs = segmentChapterQuotes(maleChapter);
+    expect(maleSegs.find((s) => s.speakerRole === 'quote')?.speakerGender).toBe('male');
+
+    const femaleChapter = 'She sealed the envelope on the table: "Do not return before the morning train." Nobody answered.';
+    const femaleSegs = segmentChapterQuotes(femaleChapter);
+    expect(femaleSegs.find((s) => s.speakerRole === 'quote')?.speakerGender).toBe('female');
+    expect(inferQuoteSpeakerGender(femaleChapter, femaleChapter.indexOf('"'), femaleChapter.length)).toBe('female');
   });
 
   it('segments verbatim quotes without inventing or dropping text and separates chunkKey by speakerRole', () => {
@@ -55,15 +76,22 @@ describe('Sprint 7 Task 2: multi-voice pairing, cue-sheet SFX & audio QA', () =>
         { startSec: 2, endSec: 6, visualKind: 'editorial-card' },
         { startSec: 4, endSec: 8, visualKind: 'editorial-card' }, // < 6s cooldown: suppressed
         { startSec: 20, endSec: 25, pacingIntent: 'reveal-hold' }, // inside silenceWindow: suppressed
+        { startSec: 35, endSec: 39, purpose: 'transition' }, // triggers transition-whoosh outside cooldown
       ],
-      silenceWindows: [{ startSec: 19, endSec: 21 }],
+      silenceWindows: [
+        { startSec: 13.6, endSec: 15 }, // pause ending right at Ch2 start: must NOT drop chapter-slate at 15!
+        { startSec: 19, endSec: 21 },
+      ],
     });
 
     expect(cues.some((c) => c.timestampSec === 2 && c.kind === 'card-tick')).toBe(true);
     expect(cues.some((c) => c.timestampSec === 4)).toBe(false);
     expect(cues.some((c) => c.timestampSec === 20)).toBe(false);
     expect(cues.some((c) => c.timestampSec === 15 && c.kind === 'chapter-slate')).toBe(true);
+    expect(cues.some((c) => c.timestampSec === 35 && c.kind === 'transition-whoosh')).toBe(true);
     expect(cues.some((c) => c.timestampSec === 0 && c.kind === 'room-tone')).toBe(true);
+    expect(findSfxAsset('chapter-slate')!.defaultGainDb).toBeGreaterThanOrEqual(-8);
+    expect(findSfxAsset('room-tone')!.defaultGainDb).toBeGreaterThanOrEqual(-20);
     expect(creditLinesForSfx(SFX_MANIFEST)).toEqual([]);
 
     const noRoomTone = buildAudioCueSheet({
@@ -80,11 +108,18 @@ describe('Sprint 7 Task 2: multi-voice pairing, cue-sheet SFX & audio QA', () =>
     expect(suppressedRoomTone.some((c) => c.timestampSec === 0 && c.kind === 'room-tone')).toBe(false);
   });
 
-  it('generates procedural SFX and mixes voice + SFX stem in FFmpeg within true-peak limits', async () => {
+  it('generates all procedural SFX stems with hash-keyed filenames and mixes voice + SFX in FFmpeg', async () => {
     const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 's7-t2-mix-'));
     dirs.push(tmp);
+    const sfxDir = path.join(tmp, 'sfx');
+    const paths = await Promise.all(SFX_MANIFEST.map((a) => ensureSfxAssetFile(a, sfxDir)));
+    for (const p of paths) {
+      const sfxStat = await fs.stat(p);
+      expect(sfxStat.size).toBeGreaterThan(1000);
+      expect(path.basename(p)).toMatch(/-[0-9a-f]{8}\.wav$/);
+    }
     const asset = findSfxAsset('chapter-slate')!;
-    const sfxPath = await ensureSfxAssetFile(asset, path.join(tmp, 'sfx'));
+    const sfxPath = await ensureSfxAssetFile(asset, sfxDir);
     const voicePath = path.join(tmp, 'voice.wav');
     const outPath = path.join(tmp, 'mixed.m4a');
 
