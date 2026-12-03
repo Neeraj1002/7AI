@@ -143,6 +143,36 @@ function rejectDuplicateSceneIds(json: string, ids: string[]): void {
   }
 }
 
+const VALID_EDITORIAL_CARD_KINDS = new Set<string>([
+  'chapter-slate',
+  'place-date-lower-third',
+  'quote-highlight',
+  'prompt-output',
+  'timeline',
+  'map-route',
+  'stat-chart',
+  'split-compare',
+]);
+
+// If the planner invents an unknown editorialCard.kind (or still returns an invalid card on retry),
+// drop just that card so the scene renders as a normal AI still instead of failing the chapter.
+export function sanitizeSceneEditorialCards(object: unknown, dropAnyInvalidCard = false): void {
+  if (!object || typeof object !== "object" || !("scenes" in object)) return;
+  const scenes = (object as { scenes?: unknown }).scenes;
+  if (!scenes || typeof scenes !== "object") return;
+  for (const [sceneId, scene] of Object.entries(scenes as Record<string, unknown>)) {
+    if (!scene || typeof scene !== "object" || !("editorialCard" in scene)) continue;
+    const card = (scene as { editorialCard?: unknown }).editorialCard;
+    if (card == null) continue;
+    const kind = typeof card === "object" && "kind" in card ? (card as { kind?: unknown }).kind : undefined;
+    const unknownKind = typeof kind !== "string" || !VALID_EDITORIAL_CARD_KINDS.has(kind);
+    if ((unknownKind || dropAnyInvalidCard) && !EditorialCardSpecSchema.safeParse(card).success) {
+      console.warn(`[plan-long] dropping invalid editorialCard on ${sceneId}; falling back to standard scene`);
+      (scene as { editorialCard?: unknown }).editorialCard = null;
+    }
+  }
+}
+
 export const LongPlanningCheckpointSchema = z.object({
   inputHash: z.string(),
   contractVersion: z.number().int().optional(),
@@ -266,6 +296,7 @@ async function planChapter(params: {
         outcome = "duplicate_scene_id";
         rejectDuplicateSceneIds(json, ids);
         outcome = "schema_violation";
+        sanitizeSceneEditorialCards(object, attempt > 1);
         const parsed = schema.safeParse(object);
         if (!parsed.success) throw new Error(parsed.error.message);
         reply = parsed.data;

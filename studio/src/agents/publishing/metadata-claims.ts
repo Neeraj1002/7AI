@@ -82,6 +82,19 @@ export function checkMetadataClaims(params: {
 
 export const holdingIssues = (issues: ClaimIssue[]) => issues.filter((i) => i.holds);
 
+// YouTube tags are invisible search keywords; drop any tag that introduces an unsupported
+// or unhedged figure instead of letting a single tag block the entire upload.
+export function stripClaimFailingTags(params: {
+  scriptText: string;
+  briefText?: string | null;
+  tags: string[];
+}): string[] {
+  const source = [params.briefText ?? '', params.scriptText].filter(Boolean).join('\n');
+  return params.tags.filter(
+    (tag) => numericVerdicts(source, spellOutAbbreviations(`${tag}.`)).violations.length === 0,
+  );
+}
+
 // The instruction for the one regeneration, and the message when the second attempt fails too.
 export function describeClaimIssues(issues: ClaimIssue[]): string {
   return issues.map((i) => i.message).join(' ');
