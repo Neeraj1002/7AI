@@ -29,6 +29,14 @@ export function finalLengthMismatch(finalSeconds: number, voiceSeconds: number, 
   return `The finished video is ${finalSeconds.toFixed(1)}s but the voiceover is ${voiceSeconds.toFixed(1)}s (expected about ${expected.toFixed(1)}s with the end tail): the video is ${finalSeconds < expected ? 'cut off before the voiceover ends' : 'longer than the voiceover'}.`;
 }
 
+export const SHORTS_MAX_DURATION_SECONDS = 60;
+
+export function shortDurationExceededReason(voiceSeconds: number, tailSeconds: number): string | null {
+  const total = voiceSeconds + tailSeconds;
+  if (total <= SHORTS_MAX_DURATION_SECONDS) return null;
+  return `Voiceover (${total.toFixed(1)}s with end tail) exceeds the ${SHORTS_MAX_DURATION_SECONDS}s Shorts limit; shorten the script at Gate 1 before generating visuals.`;
+}
+
 // The built stock picture must cover the voiceover (the shot list only holds the last frame for the end tail).
 export function pictureLengthMismatch(pictureSeconds: number, voiceSeconds: number): string | null {
   if (pictureSeconds >= voiceSeconds - FINAL_LENGTH_TOLERANCE_SECONDS) return null;
