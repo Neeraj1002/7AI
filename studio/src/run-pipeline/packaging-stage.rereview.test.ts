@@ -9,7 +9,7 @@ vi.mock('../packaging/build', async (orig) => ({ ...(await orig<object>()), buil
 vi.mock('../models/repositories/usage-event.repository', async (orig) => ({ ...(await orig<object>()), insertUsageEvent: mocks.insertUsageEvent, sumUsageCostForRun: vi.fn(async () => 0) }));
 vi.mock('../models/repositories/pipeline-stage.repository', async (orig) => ({ ...(await orig<object>()), patchStageOutput: mocks.patchStageOutput, listStagesForRun: mocks.listStagesForRun }));
 vi.mock('./budget-gate', async (orig) => ({ ...(await orig<object>()), checkBudget: mocks.checkBudget }));
-vi.mock('./resolved-config', () => ({ loadResolvedConfig: vi.fn(async () => ({ videoKind: 'long', visualStylePrompt: 'style', titleGuidance: 'guide' })) }));
+vi.mock('./resolved-config', () => ({ loadResolvedConfig: vi.fn(async () => ({ videoKind: 'long', visualStylePrompt: 'style', titleGuidance: 'guide', packagingGenerateThumbnails: true })) }));
 
 import { ensurePackagingForGate2 } from './packaging-stage';
 import { PACKAGING_OUTPUT_VERSION, scriptHashOf } from '../packaging/build';

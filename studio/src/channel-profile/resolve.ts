@@ -50,6 +50,7 @@ export type ResolvedChannelConfig = {
   descriptionTemplate: string | null;
   hashtagsBase: string[];
   editorCredit: boolean;
+  packagingGenerateThumbnails: boolean;
   // R18 (Task 5): platform defaults matter here, since unset is a real upload gap.
   selfDeclaredMadeForKids: boolean; // platform default false, never left unset
   categoryId: string | null;
@@ -110,6 +111,7 @@ export function resolveChannelConfig(params: {
     descriptionTemplate: p.packaging?.descriptionTemplate ?? null,
     hashtagsBase: p.packaging?.hashtagsBase ?? [],
     editorCredit: p.packaging?.editorCredit ?? false,
+    packagingGenerateThumbnails: p.packaging?.generateThumbnails ?? false,
     selfDeclaredMadeForKids: p.packaging?.selfDeclaredMadeForKids ?? false,
     categoryId: p.packaging?.categoryId ?? null,
     defaultLanguage: p.packaging?.defaultLanguage ?? null,

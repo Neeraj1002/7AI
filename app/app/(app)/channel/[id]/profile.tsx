@@ -413,6 +413,15 @@ export default function ContentProfileScreen() {
               onChange={(v) => set('hashtagsBase', v)} />
             <SwitchRow fieldKey="editorCredit" register={register} label="Editor credit in description" value={form.editorCredit === 'yes'} error={fieldErrors.editorCredit}
               onChange={(on) => set('editorCredit', on ? 'yes' : 'no')} />
+            <SwitchRow
+              fieldKey="generateThumbnails"
+              register={register}
+              label="AI thumbnails & title concepts"
+              note="Generates 2–3 thumbnail & title options at Gate 2. Off by default to save image costs."
+              value={form.generateThumbnails === 'yes'}
+              error={fieldErrors.generateThumbnails}
+              onChange={(on) => set('generateThumbnails', on ? 'yes' : 'no')}
+            />
             <SwitchRow fieldKey="selfDeclaredMadeForKids" register={register} label="Made for kids" note="defaults to No" value={form.selfDeclaredMadeForKids === 'yes'}
               error={fieldErrors.selfDeclaredMadeForKids} onChange={(on) => set('selfDeclaredMadeForKids', on ? 'yes' : 'no')} />
             <TextField fieldKey="categoryId" register={register} label="Category (YouTube id, e.g. 27)" value={form.categoryId} error={fieldErrors.categoryId}

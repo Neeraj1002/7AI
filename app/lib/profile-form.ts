@@ -22,6 +22,7 @@ export type ProfileForm = {
   descriptionTemplate: string;
   hashtagsBase: string; // separated by spaces, commas or lines
   editorCredit: '' | 'yes' | 'no';
+  generateThumbnails: '' | 'yes' | 'no';
   selfDeclaredMadeForKids: '' | 'yes' | 'no';
   categoryId: string;
   defaultLanguage: string;
@@ -47,6 +48,7 @@ export const EMPTY_FORM: ProfileForm = {
   descriptionTemplate: '',
   hashtagsBase: '',
   editorCredit: '',
+  generateThumbnails: '',
   selfDeclaredMadeForKids: '',
   categoryId: '',
   defaultLanguage: '',
@@ -108,6 +110,7 @@ export function buildProfileData(f: ProfileForm): BuildResult {
   put(packaging, 'descriptionTemplate', text(f.descriptionTemplate));
   put(packaging, 'hashtagsBase', tokens(f.hashtagsBase).length ? tokens(f.hashtagsBase) : undefined);
   put(packaging, 'editorCredit', f.editorCredit ? f.editorCredit === 'yes' : undefined);
+  put(packaging, 'generateThumbnails', f.generateThumbnails ? f.generateThumbnails === 'yes' : undefined);
   put(packaging, 'selfDeclaredMadeForKids', f.selfDeclaredMadeForKids ? f.selfDeclaredMadeForKids === 'yes' : undefined);
   put(packaging, 'categoryId', text(f.categoryId));
   put(packaging, 'defaultLanguage', text(f.defaultLanguage));
@@ -154,6 +157,7 @@ export function profileToForm(raw: unknown): ProfileForm {
     descriptionTemplate: str(p.descriptionTemplate),
     hashtagsBase: strList(p.hashtagsBase, ' '),
     editorCredit: tri(p.editorCredit),
+    generateThumbnails: tri(p.generateThumbnails),
     selfDeclaredMadeForKids: tri(p.selfDeclaredMadeForKids),
     categoryId: str(p.categoryId),
     defaultLanguage: str(p.defaultLanguage),
@@ -177,6 +181,7 @@ const PATH_TO_FIELD: Record<string, ProfileFieldKey> = {
   'packaging.descriptionTemplate': 'descriptionTemplate',
   'packaging.hashtagsBase': 'hashtagsBase',
   'packaging.editorCredit': 'editorCredit',
+  'packaging.generateThumbnails': 'generateThumbnails',
   'packaging.selfDeclaredMadeForKids': 'selfDeclaredMadeForKids',
   'packaging.categoryId': 'categoryId',
   'packaging.defaultLanguage': 'defaultLanguage',
@@ -233,6 +238,7 @@ const SECTION_FIELDS: Record<ProfileSection, ProfileFieldKey[]> = {
     'descriptionTemplate',
     'hashtagsBase',
     'editorCredit',
+    'generateThumbnails',
     'selfDeclaredMadeForKids',
     'categoryId',
     'defaultLanguage',

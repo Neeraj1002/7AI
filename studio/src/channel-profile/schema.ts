@@ -50,6 +50,7 @@ export const ChannelProfilePackagingSchema = z
     descriptionTemplate: z.string().optional(), // supports {summary} {sources} {editor} {hashtags}
     hashtagsBase: z.array(z.string()).optional(),
     editorCredit: z.boolean().optional(),
+    generateThumbnails: z.boolean().optional(),
     // R18 (Task 5): sent explicitly on upload (YouTube status.selfDeclaredMadeForKids,
     // snippet.categoryId, snippet.defaultLanguage), never left to Studio defaults.
     selfDeclaredMadeForKids: z.boolean().optional(),
