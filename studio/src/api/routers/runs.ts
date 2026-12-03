@@ -79,6 +79,8 @@ import { buildPackagingView } from '../../packaging/view';
 import { resolveChoice } from '../../packaging/choice';
 import { buildPackagingRecord } from '../../packaging/record';
 import { RERUN_REVIEW_COMMAND, SWITCH_TO_AI_STILLS_COMMAND, reviewNotRunBanner } from '../../agents/gate2';
+import { prisma } from '../../models/prisma-client';
+import { isHardBlockedReviewFailure } from '../../agents/video-intelligence/quality-metrics';
 import { prismaSpendReservationStore, sumCommittedRunSpendUsd } from '../../run-pipeline/spend-reservations';
 import { RepairReceiptSchema } from '../../run-pipeline/visual-repair';
 import { checkPackageTitle as checkPackageTitleFor, packagingState, thumbnailResult } from '../../packaging/gate2-contract';
@@ -1794,6 +1796,104 @@ export const runsRouter = router({
       await settleGate2Auth(true);
       if (reviseRun) await recordManualRetry(reviseRun, 'video_generation');
       return { resolved: true };
+    }),
+
+  // Allows a creator to watch a rendered draft whose video_review failed (e.g. regen cap or
+  // retry allowance reached) and explicitly approve uploading it with a warning, unless the
+  // failure was a hard technical/platform block (broken audio/aspect/resolution or >60s Short).
+  approveFailedVideo: publicProcedure
+    .input(
+      z.object({
+        runId: z.string().uuid(),
+        privacyStatus: PrivacyStatusSchema.optional(),
+        publishExtras: z
+          .object({
+            playlistId: z.string().trim().max(120).optional(),
+            firstCommentText: z.string().trim().max(1000).optional(),
+          })
+          .optional(),
+      }),
+    )
+    .mutation(async ({ input, ctx }) => {
+      const channel = await assertGateOwnership(input.runId, ctx);
+      const run = await findPipelineRunById(input.runId);
+      if (!run || run.status !== 'needs_attention') {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'This run is not paused after a failed video review.',
+        });
+      }
+      const [stages, config] = await Promise.all([listStagesForRun(input.runId), loadResolvedConfig(run)]);
+      const latestVideoGen = [...stages].reverse().find((s) => s.stageName === 'video_generation' && s.status === 'completed');
+      const videoPath = (latestVideoGen?.output as { videoPath?: string } | null)?.videoPath;
+      if (!latestVideoGen || !videoPath) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'No rendered video draft is available to upload for this run.',
+        });
+      }
+      const latestVideoReview = [...stages].reverse().find((s) => s.stageName === 'video_review' && s.status === 'completed');
+      const reviewOut = latestVideoReview?.output as { verdict?: string; rationale?: string; reasonCode?: string } | null | undefined;
+      if (reviewOut?.verdict !== 'fail') {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'The latest video review did not fail — use the normal approval flow.',
+        });
+      }
+      const isLongForm = config.videoKind === 'long';
+      if (isHardBlockedReviewFailure(reviewOut.reasonCode, isLongForm)) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: `This video failed a required technical check (${reviewOut.reasonCode}) and cannot be uploaded.`,
+        });
+      }
+      if (input.publishExtras) {
+        await updatePipelineRun(input.runId, {
+          creationOptionsMerge: { publishExtras: input.publishExtras } as never,
+        });
+      }
+      const privacyStatus = input.privacyStatus ?? run.creationOptions?.privacyStatus ?? channel.defaultPrivacyStatus;
+      const latestGate2 = await findLatestAttempt(input.runId, 'gate2');
+      await prisma.$transaction(async (tx) => {
+        const gateStage = await createStageAttempt(
+          {
+            pipelineRunId: input.runId,
+            stageName: 'gate2',
+            attemptNumber: latestGate2 ? latestGate2.attemptNumber + 1 : 1,
+            input: {
+              videoPath,
+              verdict: reviewOut.verdict,
+              rationale: reviewOut.rationale ?? 'Video review failed',
+            },
+          },
+          tx,
+        );
+        await completeStage(
+          gateStage.id,
+          { outcome: 'approve', privacyStatus, overrideFailedReview: true },
+          tx,
+        );
+        await insertReviewLog(
+          {
+            tenantId: channel.tenantId,
+            channelId: channel.id,
+            pipelineRunId: input.runId,
+            stageId: gateStage.id,
+            agent: 'human',
+            approvedByUserId: ctx.userId ?? null,
+            verdict: 'approve',
+            rationale: `Creator approved upload despite failed video review: ${reviewOut.rationale ?? ''}`.trim(),
+          },
+          tx,
+        );
+        await updatePipelineRun(
+          input.runId,
+          { status: 'running', currentStage: 'publishing', lastError: null },
+          tx,
+        );
+      });
+      continuePipelineInBackground(input.runId);
+      return { approved: true, privacyStatus };
     }),
 
   // Sprint 6 Task 1 (R5): the curiosity packages made for this run's Gate 2, in the shape the app shows, and the

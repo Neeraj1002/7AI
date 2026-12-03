@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, TextInput, Pressable, Linking, Share } from 'react-native';
+import { View, Text, StyleSheet, ActivityIndicator, TextInput, Pressable, Linking, Share, Alert } from 'react-native';
+import { canPublishFailedVideo } from '../../../lib/failed-review';
 import { buildSignedVideoShareUrl } from '../../../lib/share-video';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -297,6 +298,14 @@ export default function RunDetailScreen() {
       onSuccess: () => queryClient.invalidateQueries({ queryKey: trpc.runs.packaging.queryKey({ runId: id! }) }),
     }),
   );
+  const approveFailedVideoMutation = useMutation(
+    trpc.runs.approveFailedVideo.mutationOptions({
+      onSuccess: async () => {
+        await queryClient.invalidateQueries({ queryKey: trpc.runs.get.queryKey({ id: id! }) });
+        await queryClient.invalidateQueries({ queryKey: trpc.runs.list.queryKey() });
+      },
+    }),
+  );
   // Bugs Task 7 (R3) — the way out of needs_attention. Also used for E5
   // (cancel while running/pending) — same endpoint, different confirm copy
   // and follow-up UI since a running cancel isn't guaranteed synchronous.
@@ -353,7 +362,21 @@ export default function RunDetailScreen() {
     () => (apiUrl && data && data.videoKind !== 'long' ? `${apiUrl.replace(/\/$/, '')}/runs/${data.run.id}/video` : null),
     [apiUrl, data],
   );
-  const videoSource = useAuthedVideoSource(data?.run.status === 'paused_gate2' ? videoUrl : null, token ?? '');
+  const hasShortVideoDraft = Boolean(
+    data &&
+      data.videoKind !== 'long' &&
+      (data.videoUrl ||
+        data.stages.some(
+          (s) =>
+            s.stageName === 'video_generation' &&
+            s.status === 'completed' &&
+            Boolean((s.output as { videoPath?: string } | undefined)?.videoPath),
+        )),
+  );
+  const videoSource = useAuthedVideoSource(
+    data?.run.status === 'paused_gate2' || hasShortVideoDraft ? videoUrl : null,
+    token ?? '',
+  );
   const player = useVideoPlayer(videoSource, (p) => {
     p.loop = false;
   });
@@ -515,8 +538,23 @@ export default function RunDetailScreen() {
   const channelVoiceLabel = VOICES.find((v) => v.value === channel?.defaultVoice)?.label ?? 'Alloy';
   // R11.3: the tag form is for a run that failed or a video that has had time to collect its first numbers.
   const showPostHoc = run.status === 'failed' || (run.status === 'completed' && ageHours(run.completedAt ?? run.createdAt) >= 6);
-  // Default tab follows the state: the video at Gate 2, the script while it is made or reviewed, the brief once ended.
-  const tab: RunTab = tabChoice ?? (isGate2 || (isPublished && isLong && data.previewUrl) ? 'video' : isGate1 || isNeedsAttention || isRunningOrPending ? 'script' : 'brief');
+  const videoGenStage = latestStage(stages, 'video_generation');
+  const hasVideoDraft = Boolean(
+    data.videoUrl ||
+      (videoGenStage?.status === 'completed' &&
+        Boolean((videoGenStage.output as { videoPath?: string } | undefined)?.videoPath)),
+  );
+  const failedReviewReasonCode = videoReviewStage?.output?.reasonCode as string | undefined;
+  const allowFailedUpload = canPublishFailedVideo({
+    status: run.status,
+    hasVideoDraft,
+    videoPassed,
+    reasonCode: failedReviewReasonCode,
+    isLong,
+  });
+
+  // Default tab follows the state: the video at Gate 2 (or failed review with a rendered draft), the script while it is made or reviewed, the brief once ended.
+  const tab: RunTab = tabChoice ?? (isGate2 || (isNeedsAttention && hasVideoDraft && videoPassed === false) || (isPublished && isLong && data.previewUrl) ? 'video' : isGate1 || isNeedsAttention || isRunningOrPending ? 'script' : 'brief');
 
   const cancelRequested = data.cancelRequested;
   const cancelling = cancelMutation.isPending || (cancelRequested && !cancelTimedOut);
@@ -584,16 +622,30 @@ export default function RunDetailScreen() {
                     ...(extras.firstCommentText ? { firstCommentText: extras.firstCommentText } : {}),
                   }
                 : undefined;
+            const proceedGate2Approve = () => {
+              if (approveNeedsAsk(gate2Response)) setAskYoutube({ privacy, publishExtras: cleanedExtras });
+              else {
+                const payload: Gate2Input = {
+                  runId: run.id,
+                  action: 'approve',
+                  ...(flags.gate2Visibility && privacy ? { privacyStatus: privacy } : {}),
+                  ...(cleanedExtras ? { publishExtras: cleanedExtras } : {}),
+                };
+                gate2Mutation.mutate(payload);
+              }
+            };
             if (isGate1) gate1Mutation.mutate({ runId: run.id, action: 'approve' });
-            else if (approveNeedsAsk(gate2Response)) setAskYoutube({ privacy, publishExtras: cleanedExtras });
-            else {
-              const payload: Gate2Input = {
-                runId: run.id,
-                action: 'approve',
-                ...(flags.gate2Visibility && privacy ? { privacyStatus: privacy } : {}),
-                ...(cleanedExtras ? { publishExtras: cleanedExtras } : {}),
-              };
-              gate2Mutation.mutate(payload);
+            else if (videoPassed === false) {
+              Alert.alert(
+                'Video review failed',
+                `${videoRationale ? `Review flagged: ${videoRationale}\n\n` : ''}Upload this video to YouTube anyway?`,
+                [
+                  { text: 'Cancel', style: 'cancel' },
+                  { text: 'Upload anyway', style: 'destructive', onPress: proceedGate2Approve },
+                ],
+              );
+            } else {
+              proceedGate2Approve();
             }
           }}
           onReject={(reason) => {
@@ -613,9 +665,33 @@ export default function RunDetailScreen() {
           label="Retry this step"
           icon="rotate-cw"
           loading={retryMutation.isPending}
-          disabled={cancelMutation.isPending || Boolean(manualRetry?.retryCapReached)}
+          disabled={cancelMutation.isPending || approveFailedVideoMutation.isPending || Boolean(manualRetry?.retryCapReached)}
           onPress={() => (canRaiseLimit ? setLimitOpen(true) : retryMutation.mutate({ runId: run.id }))}
         />
+        {allowFailedUpload ? (
+          <SecondaryButton
+            label="Publish anyway"
+            icon="upload"
+            disabled={retryMutation.isPending || cancelMutation.isPending || approveFailedVideoMutation.isPending}
+            onPress={() => {
+              Alert.alert(
+                'Video review failed',
+                `${videoRationale ? `Review flagged: ${videoRationale}\n\n` : ''}Watch the video in the Video tab first. Upload this video to YouTube anyway?`,
+                [
+                  { text: 'Cancel', style: 'cancel' },
+                  {
+                    text: 'Upload anyway',
+                    style: 'destructive',
+                    onPress: () => approveFailedVideoMutation.mutate({ runId: run.id }),
+                  },
+                ],
+              );
+            }}
+          />
+        ) : null}
+        {approveFailedVideoMutation.error ? (
+          <Text style={styles.errorText}>{approveFailedVideoMutation.error.message}</Text>
+        ) : null}
         {manualRetry?.retryCapReached ? <Text style={styles.meta}>{manualRetry.message}</Text> : null}
         <SecondaryButton
           label="Edit settings"
@@ -969,7 +1045,7 @@ export default function RunDetailScreen() {
           regensUsed={regensUsed}
           autoRegenCap={AUTO_REGEN_CAP}
           chapterWarning={isLong ? chapterWarningOf(data) : null}
-          canSeekPlayer={isGate2 && (isLong ? Boolean(data.previewUrl) : Boolean(videoSource))}
+          canSeekPlayer={(isGate2 || hasVideoDraft) && (isLong ? Boolean(data.previewUrl) : Boolean(videoSource))}
           pendingAction={gate2Mutation.isPending}
           actionError={gate2Mutation.error?.message ?? null}
           onSeek={(sec) => {
@@ -1088,8 +1164,21 @@ export default function RunDetailScreen() {
           <ScriptVersionsCard versions={scriptVersions} isLong={isLong} reviewLabel={data.scriptReview?.badge} />
         ) : (
           isLong && (isGate2 || data.previewUrl) ? (
-            <LongPreview previewUrl={data.previewUrl} apiUrl={apiUrl} token={token ?? ''} chapters={approvedChapters ?? chapters} lengthLabel={lengthLabel} seekTo={seekTo} />
-          ) : isGate2 ? (
+            <>
+              <LongPreview previewUrl={data.previewUrl} apiUrl={apiUrl} token={token ?? ''} chapters={approvedChapters ?? chapters} lengthLabel={lengthLabel} seekTo={seekTo} />
+              {videoPassed === false ? (
+                <View style={styles.videoInfo}>
+                  <StatusChip kind="failed" label="Review failed" />
+                  {videoRationale ? (
+                    <ClampedText lines={3} style={styles.meta} text={videoRationale} moreLabel="Read full review" lessLabel="Show less" />
+                  ) : null}
+                  {regensUsed !== undefined ? (
+                    <Text style={styles.meta}>Regenerations used: {regensUsed} of {AUTO_REGEN_CAP}</Text>
+                  ) : null}
+                </View>
+              ) : null}
+            </>
+          ) : isGate2 || hasVideoDraft ? (
             <View style={styles.videoRow}>
               {videoSource ? (
                 <VideoView style={styles.video} player={player} nativeControls />
@@ -1100,7 +1189,20 @@ export default function RunDetailScreen() {
               )}
               <View style={styles.videoInfo}>
                 <Text style={styles.cardTitle}>Draft video</Text>
-                <Text style={styles.meta}>Tap the video to play it, then decide below.</Text>
+                {videoPassed === false ? (
+                  <>
+                    <StatusChip kind="failed" label="Review failed" />
+                    <Text style={styles.meta}>Review failed — watch carefully before deciding to upload.</Text>
+                    {videoRationale ? (
+                      <ClampedText lines={3} style={styles.meta} text={videoRationale} moreLabel="Read full review" lessLabel="Show less" />
+                    ) : null}
+                    {regensUsed !== undefined ? (
+                      <Text style={styles.meta}>Regenerations used: {regensUsed} of {AUTO_REGEN_CAP}</Text>
+                    ) : null}
+                  </>
+                ) : (
+                  <Text style={styles.meta}>Tap the video to play it, then decide below.</Text>
+                )}
               </View>
             </View>
           ) : (
