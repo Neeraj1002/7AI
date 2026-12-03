@@ -378,3 +378,21 @@ it('forwards previousPlan scenes in <previous_plan_scenes> on fixNotes retry and
   expect(stillCacheKey({ model: 'm', size: '1536x1024', quality: 'low', prompt: retryRun.plan.longScenes![1].prompt }))
     .toBe(stillCacheKey({ model: 'm', size: '1536x1024', quality: 'low', prompt: previousPlan.longScenes![1].prompt }));
 });
+
+it('drops an unknown editorialCard.kind on a single scene instead of failing the chapter plan', async () => {
+  const singleChapter = [{ title: 'Two Numbers That Don\'t Match', text: Array.from({ length: 220 }, (_, i) => `word${i}`).join(' ') }];
+  mocks.callLLM.mockImplementation((req) => {
+    const slots = JSON.parse(req.messages[0].content.match(/Required scene slots: (\[[^\n]*\])/)![1]) as Array<{ id: string }>;
+    const scenes = Object.fromEntries(slots.map((s, idx) => [
+      s.id,
+      idx === slots.length - 1
+        ? { prompt: `Scene ${idx}`, purpose: 'explanation', editorialCard: { kind: 'made-up-card', title: 'Oops' } }
+        : { prompt: `Scene ${idx}`, purpose: 'illustration' },
+    ]));
+    return llm(JSON.stringify({ scenes, audioLayer: 'calm' }));
+  });
+
+  const { plan } = await planLongVideoProduction({ chapters: singleChapter, topic: 'Test', targetSeconds: 60 });
+  expect(plan.longScenes).toHaveLength(12);
+  expect(plan.editorialCards?.[11]).toBeUndefined();
+});

@@ -70,7 +70,7 @@ import { resolveAiVisualsPurpose, resolveImagePricing, resolvePlanningStillUsd }
 import { extractChannelTextRestrictions, resolveAllScenePolicies } from '../agents/video-generation/text-policy';
 import { describeRetryAllowancePause } from './manual-retries';
 import { effectivePrivacy } from './run-settings';
-import { checkMetadataClaims, describeClaimIssues, holdingIssues } from '../agents/publishing/metadata-claims';
+import { checkMetadataClaims, describeClaimIssues, holdingIssues, stripClaimFailingTags } from '../agents/publishing/metadata-claims';
 import { runPublishExtras, type PublishExtrasInput, type PublishExtrasResult } from '../agents/publishing/extras';
 import { resolveVoicePace } from './length-forecast';
 import type { ScriptChapter } from '../agents/script-generation/long-form';
@@ -2393,7 +2393,7 @@ export async function runPublishingStage(runId: string): Promise<PipelineRun> {
 
   const attemptMetadataOnce = async (): Promise<PublishingMetadata> => {
     try {
-      const generate = async (fixNotes?: string) => {
+      const generate = async (fixNotes?: string, keepChosenTitle = true) => {
         const result = await generatePublishingMetadata({
           scriptText: sanctionedScriptText,
           hashtags,
@@ -2418,18 +2418,31 @@ export async function runPublishingStage(runId: string): Promise<PipelineRun> {
             ...call,
           });
         }
-        // The title the founder approved at Gate 2 is the one published; the model still writes the rest.
-        const chosenTitle = packaging?.choice?.title ?? chosenPkg?.title;
+        // The title the founder approved at Gate 2 is the one published unless it failed the claim check.
+        const chosenTitle = keepChosenTitle ? (packaging?.choice?.title ?? chosenPkg?.title) : undefined;
         return chosenTitle ? { ...result, metadata: { ...result.metadata, title: chosenTitle } } : result;
       };
-      let { metadata } = await generate();
-      // Sprint 5 Task 8 (R11.6): the title, description and tags get the same figure and hedge check the script
+      const sanitizeAndCheck = (rawMeta: PublishingMetadata) => {
+        const cleanedTags = stripClaimFailingTags({
+          scriptText: sanctionedScriptText,
+          briefText: run.briefText,
+          tags: rawMeta.tags,
+        });
+        const meta = cleanedTags.length === rawMeta.tags.length ? rawMeta : { ...rawMeta, tags: cleanedTags };
+        return {
+          metadata: meta,
+          issues: holdingIssues(checkMetadataClaims({ scriptText: sanctionedScriptText, briefText: run.briefText, metadata: meta })),
+        };
+      };
+      let { metadata, issues: claimIssues } = sanitizeAndCheck((await generate()).metadata);
+      // Sprint 5 Task 8 (R11.6): the title and description get the same figure and hedge check the script
       // got. One regeneration with the problem named; a second failure holds the publish (Retry regenerates).
-      let claimIssues = holdingIssues(checkMetadataClaims({ scriptText: sanctionedScriptText, briefText: run.briefText, metadata }));
       if (claimIssues.length > 0) {
+        const titleFailed = claimIssues.some((i) => i.where === 'title');
         console.warn(`[publishing] run ${runId}: generated metadata failed the figure check, regenerating once - ${describeClaimIssues(claimIssues)}`);
-        metadata = (await generate(describeClaimIssues(claimIssues))).metadata;
-        claimIssues = holdingIssues(checkMetadataClaims({ scriptText: sanctionedScriptText, briefText: run.briefText, metadata }));
+        ({ metadata, issues: claimIssues } = sanitizeAndCheck(
+          (await generate(describeClaimIssues(claimIssues), !titleFailed)).metadata,
+        ));
         if (claimIssues.length > 0) {
           throw new NonTransientStageError(`Publishing held back before upload: ${describeClaimIssues(claimIssues)} Tap Retry to generate the title and description again.`);
         }

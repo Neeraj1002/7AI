@@ -100,4 +100,17 @@ describe.each(['short', 'long'])('publishing citation checks (%s)', videoKind =>
     expect(mocks.claim).not.toHaveBeenCalled();
     expect(mocks.upload).not.toHaveBeenCalled();
   });
+
+  it('strips unsupported figures from hidden YouTube tags without blocking or regenerating', async () => {
+    const generated = await mocks.metadata();
+    mocks.metadata.mockResolvedValue({ ...generated, metadata: {
+      ...generated.metadata, tags: ['maritime', '1980s business', 'history'],
+    } });
+    mocks.metadata.mockClear();
+    const out = await runPublishingStage(RUN_ID);
+    expect(mocks.metadata).toHaveBeenCalledTimes(1);
+    expect(mocks.upload).toHaveBeenCalledTimes(1);
+    expect(mocks.upload.mock.calls[0][0].metadata.tags).toEqual(['maritime', 'history']);
+    expect(out.lastError).toBe('FIXTURE_UPLOAD_BOUNDARY');
+  });
 });
