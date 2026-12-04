@@ -396,3 +396,24 @@ it('drops an unknown editorialCard.kind on a single scene instead of failing the
   expect(plan.longScenes).toHaveLength(12);
   expect(plan.editorialCards?.[11]).toBeUndefined();
 });
+
+it('threads full untruncated visualDirectives (>800 chars) into chapter planner batches', async () => {
+  const singleChapter = [{ title: 'Two Numbers That Don\'t Match', text: Array.from({ length: 220 }, (_, i) => `word${i}`).join(' ') }];
+  const visualDirectives = [
+    'Visuals:',
+    `- Ch.1 stat-chart card comparing initial pass price ($250,000) vs annual flight cost ($1M+): ${'X'.repeat(450)}`,
+    `- Ch.2 split-compare card contrasting 1981 unlimited contract vs 2007 audit notice: ${'Y'.repeat(450)}`,
+    '- Ch.3 timeline card marking 1981 launch, 1994 companion pass, and 2007 termination.',
+  ];
+  await planLongVideoProduction({
+    chapters: singleChapter,
+    topic: 'Lifetime pass',
+    targetSeconds: 60,
+    visualDirectives,
+    briefVisualCues: 'fallback cue should be overridden',
+  });
+  const firstUserMsg = mocks.callLLM.mock.calls[0][0].messages[0].content as string;
+  expect(firstUserMsg).toContain('<brief-visual-cues>');
+  expect(firstUserMsg).toContain('1994 companion pass, and 2007 termination.');
+  expect(firstUserMsg).not.toContain('fallback cue should be overridden');
+});

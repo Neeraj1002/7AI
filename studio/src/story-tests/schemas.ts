@@ -33,7 +33,7 @@ export type StoredReaderRun = {
 export type HookShape = { firstSentenceWordCount: number; kind: 'question' | 'statement'; hasFigure: boolean };
 
 export type StoredCall = {
-  purpose: Extract<Purpose, 'story-angles' | 'story-pair-reader'> | 'story-cold-reader' | 'story-promise-match';
+  purpose: Extract<Purpose, 'story-angles' | 'story-pair-reader' | 'story-cold-reader' | 'story-promise-match'>;
   model: string;
   inputTokens: number;
   outputTokens: number;

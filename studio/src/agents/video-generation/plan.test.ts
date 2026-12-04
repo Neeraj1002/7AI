@@ -215,9 +215,9 @@ describe('Short planner previousPlan reuse on fixNotes retries (R2)', () => {
   });
 });
 
-import { extractBriefVisualCues } from './plan';
+import { extractBriefVisualCues, resolvePlannerVisualCues } from './plan';
 
-describe('extractBriefVisualCues', () => {
+describe('extractBriefVisualCues & resolvePlannerVisualCues', () => {
   it('extracts visual/card instructions while skipping sources/facts and capping length', () => {
     const cues = extractBriefVisualCues([
       'Topic: 1994 Caribbean Cup match.',
@@ -230,5 +230,41 @@ describe('extractBriefVisualCues', () => {
     expect(cues).toContain('split-compare');
     expect(cues).not.toContain('https://example.com');
     expect(cues).not.toContain('Constraint:');
+  });
+
+  it('prefers full untruncated visualDirectives over legacy 800-char extractBriefVisualCues', async () => {
+    const directives = [
+      'Visuals:',
+      `- Ch.1 stat-chart card comparing pass price versus cumulative ticket drain: ${'A'.repeat(450)}`,
+      `- Ch.2 split-compare showing 1981 terms vs 2007 audit revocation: ${'B'.repeat(450)}`,
+      '- Ch.3 timeline card marking 1981 launch, 1994 companion pass, and 2007 termination.',
+    ];
+    expect(resolvePlannerVisualCues({ visualDirectives: directives, briefVisualCues: 'fallback' })?.length).toBeGreaterThan(950);
+    expect(resolvePlannerVisualCues({ visualDirectives: [], briefVisualCues: 'fallback cue' })).toBe('fallback cue');
+
+    llmMock.callLLM.mockResolvedValueOnce({
+      text: JSON.stringify({
+        visualSource: 'ai-stills',
+        stockFootageQuery: 'airport concourse',
+        stillScenePrompts: ['Empty departure gate at dawn.'],
+        captionStyle: 'phrase-grouped',
+        audioLayer: 'tense',
+        pacingNotes: 'Tight',
+        rationale: 'Matches directives',
+      }),
+      model: 'test-model',
+      provider: 'test',
+    });
+
+    await planVideoProduction({
+      topic: 'Lifetime pass',
+      scriptText: 'An airline offered an unlimited pass for a quarter million dollars.',
+      visualDirectives: directives,
+    });
+
+    const userMsg = llmMock.callLLM.mock.calls[0][0].messages[0].content as string;
+    expect(userMsg).toContain('<brief-visual-cues>');
+    expect(userMsg).toContain('1994 companion pass, and 2007 termination.');
+    expect(userMsg).not.toContain('...');
   });
 });

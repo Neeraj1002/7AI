@@ -1,3 +1,5 @@
+import { partitionBriefText } from '../../intake/brief-sections';
+
 /** Lexical number/currency normalization, bounded arithmetic and explicit numeric verdicts. */
 export type NumberMention = { value: number; unit: string | null; text: string; index: number; end: number };
 const names = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(' ');
@@ -103,7 +105,13 @@ function derived(n:NumberMention,source:NumberMention[],sentence:string):boolean
   const values=[...new Set(source.map(m=>m.value))].filter(v=>v>0&&v<1e9).slice(0,50);
   return values.some(a=>values.some(b=>[a+b,a-b,a*b,a/b].some(v=>Math.abs(v-n.value)<1e-8)));
 }
-export function numericSourceText(brief:string):string { return brief.replace(/^SCENE PROPS:[^\r\n]*(?:\r?\n|$)/gmi,''); }
+export function numericSourceText(brief: string): string {
+  const partitioned = partitionBriefText(brief);
+  return partitioned.narrativeBrief.replace(
+    /^(?:SCENE PROPS|Visuals?|Visual\s+cues?|Visual\s+directions?|Pictures?|Editorial\s+cards?|B-roll):[^\r\n]*(?:\r?\n|$)/gmi,
+    '',
+  );
+}
 export function numericVerdicts(brief:string,script:string):{violations:string[];derivedHints:string[]}{
   brief=numericSourceText(brief);
   const source=numberMentions(brief),candidates=numberMentions(script),violations:string[]=[],derivedHints:string[]=[];

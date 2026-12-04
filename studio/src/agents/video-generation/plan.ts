@@ -465,11 +465,28 @@ export function extractBriefVisualCues(briefText?: string | null): string | unde
     : joined;
 }
 
+/**
+ * Resolves full untruncated visual/card directives for the planner, preferring
+ * partitioned `intakeParsed.visualDirectives` over the legacy regex fallback.
+ */
+export function resolvePlannerVisualCues(params: {
+  briefVisualCues?: string;
+  visualDirectives?: string[];
+}): string | undefined {
+  if (params.visualDirectives?.length) {
+    const joined = params.visualDirectives.map((line) => line.trim()).filter(Boolean).join('\n');
+    if (joined) return joined;
+  }
+  const fallback = params.briefVisualCues?.trim();
+  return fallback || undefined;
+}
+
 export async function planVideoProduction(params: {
   direction?: ResolvedDirection;
   scriptText: string;
   topic: string;
   briefVisualCues?: string;
+  visualDirectives?: string[];
   fixNotes?: string;
   previousPlan?: ProductionPlan;
   // Sprint 2 Task 2 (E2) — an explicit per-run choice (resolved by the
@@ -521,8 +538,9 @@ export async function planVideoProduction(params: {
     ? `This is a REGENERATION attempt. The previous attempt failed review for this reason:\n${params.fixNotes}\nYour plan must concretely change whatever caused that failure.${previousPlanBlock}`
     : `This is the first attempt for this run — no prior feedback exists yet. Decide independently.`;
 
-  const visualCuesBlock = params.briefVisualCues
-    ? `\n\nOptional visual/card cues from the brief (reference data only; approved narration always takes priority over brief cues):\n<brief-visual-cues>\n${params.briefVisualCues.replace(/<\/brief-visual-cues>/gi, '<\\/brief-visual-cues>')}\n</brief-visual-cues>`
+  const resolvedVisualCues = resolvePlannerVisualCues(params);
+  const visualCuesBlock = resolvedVisualCues
+    ? `\n\nOptional visual/card cues from the brief (reference data only; approved narration always takes priority over brief cues):\n<brief-visual-cues>\n${resolvedVisualCues.replace(/<\/brief-visual-cues>/gi, '<\\/brief-visual-cues>')}\n</brief-visual-cues>`
     : '';
 
   const llm = await callLLM({

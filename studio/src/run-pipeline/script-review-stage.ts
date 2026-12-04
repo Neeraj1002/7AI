@@ -11,9 +11,14 @@ import { ReviewResultSchema, readReviewResult, reviewResultFromReply, scriptRevi
 import { formatScriptReview } from '../agents/script-review/presentation';
 import { ScriptContextSchema, type ScriptContext } from '../content-evidence/script-context';
 import { reviewAngleSnapshot, reviewEvidenceSnapshot } from '../content-evidence/stage-snapshot';
-import { chosenAngleOf } from '../story-tests/view';
+import { resolveBriefParts } from '../intake/brief-sections';
+import { REASON_LABELS } from '../story-tests/script-check';
+import { notRunScriptCheck } from '../story-tests/run-script-check';
+import type { StoredScriptCheck } from '../story-tests/schemas';
+import { chosenAngleOf, readStoredScriptCheck, readStoredStoryTests } from '../story-tests/view';
 import { loadResolvedConfig } from './resolved-config';
 import { failureUsageEvents, failureOutputFromError, llmUsageRows, type FailureUsageFields } from './stage-failure';
+import { runScriptCheckForRun, type PartBUsageRow } from './story-tests-stage';
 import { makeLlmRetryGuard } from './llm-retry-guard';
 import { resolvePendingApproval } from '../notifications';
 import type { PipelineRun, PipelineStage } from '../types';
@@ -27,9 +32,21 @@ export async function scriptReviewBudgetReason(run: PipelineRun): Promise<string
 }
 
 type Retry = { generationAttemptId: string; reviewAttemptId: string };
-const ReceiptSchema = z.object({ result: ReviewResultSchema, usage: z.array(z.object({ provider: z.string(), model: z.string(),
-  inputTokens: z.number(), outputTokens: z.number(), costUsd: z.string(), metadata: z.record(z.string(), z.unknown()).optional() })),
-  diagnostic: z.record(z.string(), z.unknown()) });
+const ReceiptUsageRowSchema = z.object({
+  provider: z.string(),
+  model: z.string(),
+  inputTokens: z.number(),
+  outputTokens: z.number(),
+  costUsd: z.string(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
+const ReceiptSchema = z.object({
+  result: ReviewResultSchema,
+  usage: z.array(ReceiptUsageRowSchema),
+  diagnostic: z.record(z.string(), z.unknown()),
+  storyTest: z.custom<StoredScriptCheck>().optional(),
+  partBUsage: z.array(ReceiptUsageRowSchema.extend({ agent: z.string() })).optional(),
+});
 export function runScriptReviewStage(runId: string): Promise<PipelineRun> { return start(runId); }
 export function retryScriptReviewStage(runId: string, retry: Retry): Promise<PipelineRun> { return start(runId, retry); }
 
@@ -75,7 +92,12 @@ async function execute(runId: string, retry?: Retry): Promise<PipelineRun> {
   const config = await loadResolvedConfig(run);
   const evidence = reviewEvidenceSnapshot(generation.input, generation.output);
   const input = generation.input ?? {};
-  const pinnedAngle = chosenAngleOf((await findLatestCompletedAttempt(runId, 'intake'))?.output);
+  const intake = await findLatestCompletedAttempt(runId, 'intake');
+  const pinnedAngle = chosenAngleOf(intake?.output);
+  const storyTestsActive = readStoredStoryTests(intake?.output) !== null;
+  const resolvedBriefText = evidence.evidence || evidence.briefText === undefined
+    ? evidence.briefText
+    : resolveBriefParts({ briefText: evidence.briefText, intakeParsed: run.intakeParsed }).narrativeBrief;
   const scriptContext: ScriptContext = input.scriptContext !== undefined ? ScriptContextSchema.parse(input.scriptContext) : ScriptContextSchema.parse({
     version: 1, direction: input.direction, styleGuide: typeof input.styleGuide === 'string' ? input.styleGuide : null,
     requirements: Array.isArray(input.constraints) ? input.constraints : [],
@@ -87,7 +109,7 @@ async function execute(runId: string, retry?: Retry): Promise<PipelineRun> {
     captions: script.captions, nicheDescription: channel.nicheDescription, scriptContext,
     direction: scriptContext.direction, styleGuide: scriptContext.styleGuide,
     factPolicy: scriptContext.factPolicy,
-    ...(evidence.briefText !== undefined && { briefText: evidence.briefText }),
+    ...(resolvedBriefText !== undefined && { briefText: resolvedBriefText }),
     ...(evidence.evidence && { evidence: evidence.evidence }), evidenceProvenance: evidence.provenance,
     targetSeconds: typeof input.targetSeconds === 'number' ? input.targetSeconds : config.targetSeconds,
     bannedOpeners: Array.isArray(input.bannedOpeners) ? input.bannedOpeners as string[] : [],
@@ -115,13 +137,20 @@ async function execute(runId: string, retry?: Retry): Promise<PipelineRun> {
   let output = unavailable();
   let diagnostic: Record<string, unknown> = {};
   let usage: FailureUsageFields[] = [];
+  let storyTest: StoredScriptCheck | undefined;
+  let partBUsage: PartBUsageRow[] = [];
+  const promiseUsed = pinnedAngle ? { title: pinnedAngle.title, promise: pinnedAngle.promise } : null;
   const receipt = ReceiptSchema.safeParse(stage.output?.reviewReceipt);
   if (!retry && same && receipt.success && receipt.data.result.generationAttemptId === generation.id && receipt.data.result.scriptHash === identity.scriptHash) {
     output = receipt.data.result; usage = receipt.data.usage; diagnostic = receipt.data.diagnostic;
+    storyTest = receipt.data.storyTest; partBUsage = receipt.data.partBUsage ?? [];
   } else if (!retry && same) {
     diagnostic = { dispatchUncertain: true, unavailableReason: 'The previous review may already have been sent. Its outcome is unknown. A retry uses another paid review call.' };
   } else if (budgetReason) {
     diagnostic = { unavailableReason: budgetReason, budgetBlocked: true };
+    if (storyTestsActive) {
+      storyTest = notRunScriptCheck({ scriptText: script.scriptText, format: stageInput.videoKind, promiseUsed, reason: budgetReason });
+    }
   } else {
     // Deliberately no outer retry wrapper. The agent/client also allow zero extras.
     try {
@@ -132,12 +161,54 @@ async function execute(runId: string, retry?: Retry): Promise<PipelineRun> {
       usage = failureUsageEvents(error);
       diagnostic = { ...failureOutputFromError(error), unavailableReason: error instanceof Error ? error.message : String(error) };
     }
-    await recordScriptReviewReceipt(stage.id, { result: output, usage, diagnostic });
+    if (storyTestsActive && output.outcome !== 'unavailable') {
+      const existingCheck = retry && same ? readStoredScriptCheck(previous.output) : null;
+      if (existingCheck && existingCheck.status === 'ran' && existingCheck.scriptHash === identity.scriptHash) {
+        storyTest = existingCheck;
+      } else {
+        const partB = await runScriptCheckForRun({
+          run,
+          channel,
+          scriptText: script.scriptText,
+          format: stageInput.videoKind,
+          persona: config.readerPersona,
+          promiseUsed,
+        });
+        storyTest = partB.storyTest;
+        partBUsage = partB.usageRows;
+      }
+    }
+    await recordScriptReviewReceipt(stage.id, {
+      result: output,
+      usage,
+      diagnostic,
+      ...(storyTest && { storyTest }),
+      ...(partBUsage.length && { partBUsage }),
+    });
   }
   // A late result cannot overwrite a newer human-authorized attempt.
   const latest = await findLatestAttempt(runId, 'script_review');
   const superseded = latest && latest.id !== stage.id;
-  const autoApprove = output.outcome === 'ready' && channel.approvalGateConfig.gate1Enabled === false;
+  const proseWarnings = script.proseWarnings ?? [];
+  const coldReaderFailed = storyTest?.status === 'ran' && storyTest.verdict === 'fail';
+  const autoApprove = output.outcome === 'ready'
+    && channel.approvalGateConfig.gate1Enabled === false
+    && proseWarnings.length === 0
+    && !coldReaderFailed;
+  const holdNotes: string[] = [];
+  if (proseWarnings.length > 0) {
+    holdNotes.push(`Spoken-prose warnings (${proseWarnings.length}): ${proseWarnings.join(' ')}`);
+  }
+  if (coldReaderFailed && storyTest) {
+    holdNotes.push(`Cold reader advisory: ${storyTest.reasons.map(r => REASON_LABELS[r]).join('; ')}`);
+  }
+  const stageOutput = {
+    ...output,
+    ...diagnostic,
+    ...(storyTest && { storyTest }),
+    ...(proseWarnings.length > 0 && { proseWarnings }),
+  };
+  const rationale = holdNotes.length ? [formatScriptReview(stageOutput), ...holdNotes].join('\n\n') : formatScriptReview(stageOutput);
   const previousGate = autoApprove ? await findLatestAttempt(runId, 'gate1') : null;
   const result = await prisma.$transaction(async tx => {
     await tx.$queryRaw`SELECT id FROM pipeline_stages WHERE id = ${stage.id}::uuid FOR UPDATE`;
@@ -148,10 +219,14 @@ async function execute(runId: string, retry?: Retry): Promise<PipelineRun> {
       for (const row of usage) await insertUsageEvent({ tenantId: run.tenantId, channelId: run.channelId,
         pipelineRunId: runId, stageId: stage.id, agent: 'script-review', ...row }, tx);
     }
+    if (partBUsage.length && !await tx.usageEvent.findFirst({ where: { stageId: stage.id, agent: { startsWith: 'story-' } } })) {
+      for (const { agent, ...row } of partBUsage) await insertUsageEvent({ tenantId: run.tenantId, channelId: run.channelId,
+        pipelineRunId: runId, stageId: stage.id, agent, ...row }, tx);
+    }
     if (stored?.status === 'completed' || superseded) return (await findPipelineRunById(runId))!;
-    await completeStage(stage.id, { ...output, ...diagnostic }, tx);
+    await completeStage(stage.id, stageOutput, tx);
     await insertReviewLog({ tenantId: run.tenantId, channelId: run.channelId, pipelineRunId: runId,
-      stageId: stage.id, agent: 'script-review', verdict: output.outcome, rationale: formatScriptReview({ ...output, ...diagnostic }) }, tx);
+      stageId: stage.id, agent: 'script-review', verdict: output.outcome, rationale }, tx);
     if (autoApprove) {
       const gate = previousGate?.status === 'running' ? previousGate : await createStageAttempt({ pipelineRunId: runId,
         stageName: 'gate1', attemptNumber: (previousGate?.attemptNumber ?? 0) + 1,

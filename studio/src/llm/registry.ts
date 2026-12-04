@@ -184,6 +184,24 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     reasoning: "off",
   },
 
+  // Sprint 6 Task 3 / Sprint 8 Task 8.4 (Part B): blind cold reader on the finished script and promise-match check.
+  // Kept on Sonnet 5.5 class per reader-strength rule; conservative output ceilings keep worst-case well below $0.15.
+  "story-cold-reader": {
+    provider: "anthropic",
+    model: "claude-sonnet-5-5",
+    label: "Story cold reader",
+    maxOutputTokens: 2_000,
+    reasoning: "off",
+  },
+
+  "story-promise-match": {
+    provider: "anthropic",
+    model: "claude-sonnet-5-5",
+    label: "Story promise match",
+    maxOutputTokens: 1_500,
+    reasoning: "off",
+  },
+
   // Sprint 7 Task 9: Gate 1 one-tap script patching from selected review findings.
   // Uses the fast/cheap tier (claude-haiku-4-5) with the full script output ceiling (16,000) so long scripts fit.
   "script-patch": {

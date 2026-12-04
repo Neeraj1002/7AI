@@ -34,13 +34,13 @@ export function worstCaseCostUsd(purpose: Purpose, system: string, user: string)
   return (inputTokens * price.inputPerMillionUsd + entry.maxOutputTokens * price.outputPerMillionUsd) / 1_000_000;
 }
 
-function describeFailure(error: unknown): string {
+export function describeReaderFailure(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   if (/valid JSON|failed validation|did not return/i.test(message)) return 'the reader returned an unreadable reply';
   return 'the reader could not be reached';
 }
 
-const CAP_REASON = 'the budget for this step was reached';
+export const ANGLE_CAP_REASON = 'the budget for this step was reached';
 
 export async function runAngleStep(params: {
   topic: string;
@@ -89,7 +89,7 @@ export async function runAngleStep(params: {
 
   // R1: the angle call.
   const anglesUserText = anglesUser(params.topic, params.constraints);
-  if (!withinCap('story-angles', anglesSystem(params.format), anglesUserText)) return notRun(CAP_REASON);
+  if (!withinCap('story-angles', anglesSystem(params.format), anglesUserText)) return notRun(ANGLE_CAP_REASON);
   let reply: z.infer<typeof AngleReplySchema>;
   try {
     const out = await call({ purpose: 'story-angles', system: anglesSystem(params.format), user: anglesUserText, schema: AngleReplySchema, retryGuard: NO_EXTRA_CALLS });
@@ -99,7 +99,7 @@ export async function runAngleStep(params: {
   } catch (error) {
     countFailure(error);
     await deps.bookFailure(error, 'story-angles').catch(() => undefined);
-    return notRun(describeFailure(error).replace('the reader', 'the angle writer'));
+    return notRun(describeReaderFailure(error).replace('the reader', 'the angle writer'));
   }
   const validated = validateAngles(reply);
   if (!validated.ok) return notRun(`the angles were not usable: ${validated.reason}`);
@@ -114,7 +114,7 @@ export async function runAngleStep(params: {
     const run = (index + 1) as 1 | 2;
     const user = pairReaderUser(readerItems(angles, order, shownAs));
     if (!withinCap('story-pair-reader', system, user)) {
-      readerRuns.push(failedReaderRun(run, order, shownAs, CAP_REASON));
+      readerRuns.push(failedReaderRun(run, order, shownAs, ANGLE_CAP_REASON));
       continue;
     }
     try {
@@ -125,7 +125,7 @@ export async function runAngleStep(params: {
     } catch (error) {
       countFailure(error);
       await deps.bookFailure(error, 'story-pair-reader').catch(() => undefined);
-      readerRuns.push(failedReaderRun(run, order, shownAs, describeFailure(error)));
+      readerRuns.push(failedReaderRun(run, order, shownAs, describeReaderFailure(error)));
     }
   }
 
