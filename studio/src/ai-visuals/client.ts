@@ -6,7 +6,7 @@ import { env } from '../config/env';
 import { NonTransientStageError, TransientStageError } from '../run-pipeline/retry-with-backoff';
 import { RunCancelledError } from '../run-pipeline/cancellation-registry';
 import { priceStill, resolveImagePricing } from './registry';
-import { STILL_SIZE_PORTRAIT, STILL_QUALITY, type StillSize } from './sizes';
+import { STILL_SIZE_PORTRAIT, STILL_QUALITY_DEFAULT, type StillQuality, type StillSize } from './sizes';
 import { stillCacheKey, stillCachePath, cachedStillExists, fileSha256 } from './cache';
 import type { GenerateStillsParams, GeneratedStillsResult } from './types';
 import { DATA_DIR } from '../config/paths';
@@ -178,6 +178,7 @@ async function generateOneStill(
   model: string,
   prompt: string,
   size: StillSize,
+  quality: StillQuality = STILL_QUALITY_DEFAULT,
   idempotencyKey?: string,
   retryOptions: RateLimitRetryOptions = {},
 ): Promise<OpenAI.Images.ImagesResponse> {
@@ -185,7 +186,7 @@ async function generateOneStill(
     model,
     prompt,
     size,
-    quality: STILL_QUALITY,
+    quality,
     n: 1 as const,
   };
   return withRateLimitRetry(
@@ -203,6 +204,7 @@ async function editOneStill(
   prompt: string,
   referenceImagePath: string,
   size: StillSize,
+  quality: StillQuality = STILL_QUALITY_DEFAULT,
   idempotencyKey?: string,
   retryOptions: RateLimitRetryOptions = {},
 ): Promise<OpenAI.Images.ImagesResponse> {
@@ -215,7 +217,7 @@ async function editOneStill(
         image: imageFile,
         prompt,
         size,
-        quality: STILL_QUALITY,
+        quality,
         n: 1 as const,
       };
       return (await (idempotencyKey
@@ -288,13 +290,14 @@ export async function generateStillsViaProvider(
       }
 
       // Sprint 4 Task 9 (R5.4): a still already paid for (an earlier attempt, a restart) costs nothing.
+      const sceneQuality = params.perSceneQuality?.[index] ?? params.quality ?? STILL_QUALITY_DEFAULT;
       const cachePath = params.cacheDir
         ? stillCachePath(
             params.cacheDir,
             stillCacheKey({
               model: params.model,
               size,
-              quality: STILL_QUALITY,
+              quality: sceneQuality,
               prompt,
               ...(referenceImageSha256 && { referenceImageSha256 }),
             }),
@@ -323,8 +326,8 @@ export async function generateStillsViaProvider(
       let response: OpenAI.Images.ImagesResponse;
       try {
         response = resolvedRefPath
-          ? await editOneStill(params.model, prompt, resolvedRefPath, size, idempotencyKey, retryOptions)
-          : await generateOneStill(params.model, prompt, size, idempotencyKey, retryOptions);
+          ? await editOneStill(params.model, prompt, resolvedRefPath, size, sceneQuality, idempotencyKey, retryOptions)
+          : await generateOneStill(params.model, prompt, size, sceneQuality, idempotencyKey, retryOptions);
         lastRequestAt = now();
       } catch (error) {
         // A provider safety refusal of one scene (e.g. a minor in a medical

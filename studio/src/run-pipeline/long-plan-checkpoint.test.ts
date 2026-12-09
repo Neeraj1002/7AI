@@ -10,6 +10,11 @@ describe('long-form plan validity', () => {
     expect(reusableLongPlan({ ...stage, output: { ...stage.output, recovery: null } }, planCheckpointHash(inputs))).toBeUndefined();
     expect(reusableLongPlan({ ...stage, status: 'completed' }, planCheckpointHash(inputs))).toBeUndefined();
   });
+  it('reuses a valid hybrid plan on eligible recovery as well as ai-stills', () => {
+    const hybridPlan = { ...plan, visualSource: 'hybrid', longScenes: [{ chapterIndex: 0, words: 'original', prompt: 'scene', visualKind: 'stock-clip', stockQuery: 'harbor crane' }] };
+    const hybridStage = { status: 'failed' as const, output: { recovery: { kind: 'spend_limit' }, recoveryPlan: { inputHash: planCheckpointHash(inputs), plan: hybridPlan } } };
+    expect(reusableLongPlan(hybridStage, planCheckpointHash(inputs))).toEqual(hybridPlan);
+  });
   it('rejects malformed and non-long plans', () => {
     for (const invalid of [{}, { ...plan, longScenes: [] }]) expect(reusableLongPlan({ ...stage, output: { ...stage.output, recoveryPlan: { inputHash: planCheckpointHash(inputs), plan: invalid } } }, planCheckpointHash(inputs))).toBeUndefined();
   });

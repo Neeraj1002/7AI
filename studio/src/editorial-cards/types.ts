@@ -165,16 +165,37 @@ export const DEFAULT_CARD_PALETTE: EditorialCardPalette = {
   border: '#2B3445',
 };
 
+export function resolveCardPalette(override?: Partial<EditorialCardPalette> | null): EditorialCardPalette {
+  if (!override) return DEFAULT_CARD_PALETTE;
+  return {
+    bg: override.bg ?? DEFAULT_CARD_PALETTE.bg,
+    surface: override.surface ?? DEFAULT_CARD_PALETTE.surface,
+    text: override.text ?? DEFAULT_CARD_PALETTE.text,
+    muted: override.muted ?? DEFAULT_CARD_PALETTE.muted,
+    accent: override.accent ?? DEFAULT_CARD_PALETTE.accent,
+    border: override.border ?? DEFAULT_CARD_PALETTE.border,
+  };
+}
+
 export type CardBox = { x: number; y: number; width: number; height: number };
 
 export type MotionCardLayers = {
   backdropPath?: string;
   chromePath: string;
+  /** Optional accent bar / rule / divider wiped independently via FFmpeg vector wipe. */
+  accentPath?: string;
+  /** Optional kinetic callout badge popped on highlight stage (e.g. peak highlighted metric). */
+  calloutPath?: string;
   stagePaths: string[];
   width: number;
   height: number;
   mainBox: CardBox;
   compositeMode: CardCompositeMode;
+  /** Card kind & format used to drive vector wipe transitions & responsive slide geometry. */
+  cardKind?: EditorialCardKind;
+  format?: CardFormat;
+  /** `#RRGGBB` resolved background hex for solid standalone backdrop in FFmpeg. */
+  paletteBg?: string;
 };
 
 export type CardLayoutPlan = {

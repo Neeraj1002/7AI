@@ -50,12 +50,13 @@ export function cardCacheKey(params: {
   height: number;
   palette: EditorialCardPalette;
   compositeMode?: CardCompositeMode;
-  stageIndex?: number | 'chrome';
+  stageIndex?: number | 'chrome' | 'accent' | 'callout';
 }): string {
   return crypto
     .createHash('sha256')
     .update(
       JSON.stringify([
+        'v2',
         params.card,
         params.width,
         params.height,
@@ -66,6 +67,17 @@ export function cardCacheKey(params: {
     )
     .digest('hex');
 }
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return hex;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha)).toFixed(3)})`;
+}
+
+type LayerRenderPass = 'full' | 'chrome' | 'accent' | 'callout' | 'stage';
 
 function wrapCanvasLines(
   ctx: SKRSContext2D,
@@ -154,7 +166,7 @@ function fillCardBackdrop(
       ctx.shadowBlur = 24;
       ctx.shadowOffsetY = 8;
       drawRoundedRect(ctx, gx, gy, gw, gh, 22);
-      ctx.fillStyle = 'rgba(14, 17, 23, 0.84)';
+      ctx.fillStyle = hexToRgba(palette.bg, 0.78);
       ctx.fill();
       ctx.restore();
       drawRoundedRect(ctx, gx, gy, gw, gh, 22);
@@ -185,9 +197,17 @@ function renderChapterSlate(
   height: number,
   format: CardFormat,
   palette: EditorialCardPalette,
+  options?: { compositeMode?: CardCompositeMode; layer?: LayerRenderPass },
 ): void {
-  fillCardBackdrop(ctx, width, height, palette);
+  const compositeMode = options?.compositeMode ?? resolveCardCompositeMode(card);
+  const layer = options?.layer ?? 'full';
   const box = computeMainCardBox(width, height, format);
+  if (layer === 'full' || layer === 'chrome') {
+    fillCardBackdrop(ctx, width, height, palette, compositeMode, box);
+  } else {
+    ctx.clearRect(0, 0, width, height);
+  }
+
   const isLong = format === 'long';
   const titleFont = isLong ? 82 : 68;
   const subFont = isLong ? 46 : 36;
@@ -217,35 +237,46 @@ function renderChapterSlate(
     badgeH +
     36 +
     titleLines.length * titleFont * 1.18 +
-    (subLines.length > 0 ? 28 + subLines.length * subFont * 1.25 : 0);
+    (subLines.length > 0 ? 28 + subLines.length * subFont * 1.25 : 22);
   let y = box.y + Math.max(0, Math.round((box.height - totalH) / 2));
 
-  // Accent pill
-  ctx.fillStyle = palette.accent;
-  drawRoundedRect(ctx, badgeX, y, badgeW, badgeH, 10);
-  ctx.fill();
-  ctx.fillStyle = palette.bg;
-  ctx.font = `${labelFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
-  ctx.textAlign = 'center';
-  ctx.fillText(badgeText, width / 2, y + 13);
+  if (layer === 'full' || layer === 'chrome') {
+    // Accent pill
+    ctx.fillStyle = palette.accent;
+    drawRoundedRect(ctx, badgeX, y, badgeW, badgeH, 10);
+    ctx.fill();
+    ctx.fillStyle = palette.bg;
+    ctx.font = `${labelFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+    ctx.textAlign = 'center';
+    ctx.fillText(badgeText, width / 2, y + 13);
+  }
   y += badgeH + 36;
 
-  // Title
-  ctx.fillStyle = palette.text;
-  ctx.font = `${titleFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
-  for (const line of titleLines) {
-    ctx.fillText(line, width / 2, y);
-    y += Math.round(titleFont * 1.18);
+  if (layer === 'full' || layer === 'chrome') {
+    ctx.fillStyle = palette.text;
+    ctx.font = `${titleFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+    ctx.textAlign = 'center';
+    for (const line of titleLines) {
+      ctx.fillText(line, width / 2, y);
+      y += Math.round(titleFont * 1.18);
+    }
+  } else {
+    y += titleLines.length * Math.round(titleFont * 1.18);
   }
 
-  // Divider + subtitle
-  if (subLines.length > 0) {
-    y += 10;
+  // Horizontal accent rule under title (always present in accent/full for vector wipe polish)
+  y += 10;
+  if (layer === 'full' || layer === 'accent') {
     ctx.fillStyle = palette.accent;
-    ctx.fillRect(width / 2 - 80, y, 160, 4);
-    y += 22;
+    drawRoundedRect(ctx, width / 2 - 110, y, 220, 5, 2.5);
+    ctx.fill();
+  }
+  y += 22;
+
+  if (subLines.length > 0 && (layer === 'full' || layer === 'stage')) {
     ctx.fillStyle = palette.muted;
     ctx.font = `${subFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+    ctx.textAlign = 'center';
     for (const line of subLines) {
       ctx.fillText(line, width / 2, y);
       y += Math.round(subFont * 1.25);
@@ -261,56 +292,66 @@ function renderPlaceDateLowerThird(
   height: number,
   format: CardFormat,
   palette: EditorialCardPalette,
+  options?: { layer?: LayerRenderPass },
 ): void {
-  // Transparent RGBA canvas so FFmpeg can overlay onto a scene still.
+  // Transparent RGBA canvas so FFmpeg can overlay onto a scene still or video.
   ctx.clearRect(0, 0, width, height);
+  const layer = options?.layer ?? 'full';
   const box = computeLowerThirdBox({ width, height, format, position: card.position });
   const isLong = format === 'long';
   const placeFont = isLong ? 50 : 38;
   const dateFont = isLong ? 44 : 30;
 
-  ctx.save();
-  ctx.globalAlpha = 0.92;
-  ctx.fillStyle = palette.bg;
-  drawRoundedRect(ctx, box.x, box.y, box.width, box.height, 14);
-  ctx.fill();
-  ctx.restore();
+  if (layer === 'full' || layer === 'chrome') {
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.38)';
+    ctx.shadowBlur = 18;
+    ctx.shadowOffsetY = 6;
+    ctx.fillStyle = hexToRgba(palette.bg, 0.78);
+    drawRoundedRect(ctx, box.x, box.y, box.width, box.height, 14);
+    ctx.fill();
+    ctx.restore();
 
-  ctx.strokeStyle = palette.border;
-  ctx.lineWidth = 2;
-  drawRoundedRect(ctx, box.x, box.y, box.width, box.height, 14);
-  ctx.stroke();
+    ctx.strokeStyle = palette.border;
+    ctx.lineWidth = 2;
+    drawRoundedRect(ctx, box.x, box.y, box.width, box.height, 14);
+    ctx.stroke();
+  }
 
-  // Left accent bar
-  ctx.fillStyle = palette.accent;
-  drawRoundedRect(ctx, box.x + 12, box.y + 14, 10, box.height - 28, 5);
-  ctx.fill();
-
-  const textX = box.x + 38;
-  const maxTextW = box.width - 56;
-  ctx.textBaseline = 'top';
-  ctx.textAlign = 'left';
-
-  if (card.place && card.date) {
-    ctx.font = `${placeFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
-    const pLines = wrapCanvasLines(ctx, card.place, maxTextW, 1, 'place', card.kind);
-    ctx.font = `${dateFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
-    const dLines = wrapCanvasLines(ctx, card.date, maxTextW, 1, 'date', card.kind);
-    const totalH = placeFont + 10 + dateFont;
-    const startY = box.y + Math.round((box.height - totalH) / 2);
-    ctx.fillStyle = palette.text;
-    ctx.font = `${placeFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
-    ctx.fillText(pLines[0], textX, startY);
+  if (layer === 'full' || layer === 'accent') {
+    // Left accent bar
     ctx.fillStyle = palette.accent;
-    ctx.font = `${dateFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
-    ctx.fillText(dLines[0], textX, startY + placeFont + 10);
-  } else {
-    const single = card.place ?? card.date ?? '';
-    const fontPx = card.place ? placeFont : dateFont;
-    ctx.font = `${fontPx}px "${PRIMARY_CARD_FONT_FAMILY}"`;
-    const lines = wrapCanvasLines(ctx, single, maxTextW, 1, 'label', card.kind);
-    ctx.fillStyle = card.place ? palette.text : palette.accent;
-    ctx.fillText(lines[0], textX, box.y + Math.round((box.height - fontPx) / 2));
+    drawRoundedRect(ctx, box.x + 12, box.y + 14, 10, box.height - 28, 5);
+    ctx.fill();
+  }
+
+  if (layer === 'full' || layer === 'stage') {
+    const textX = box.x + 38;
+    const maxTextW = box.width - 56;
+    ctx.textBaseline = 'top';
+    ctx.textAlign = 'left';
+
+    if (card.place && card.date) {
+      ctx.font = `${placeFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+      const pLines = wrapCanvasLines(ctx, card.place, maxTextW, 1, 'place', card.kind);
+      ctx.font = `${dateFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+      const dLines = wrapCanvasLines(ctx, card.date, maxTextW, 1, 'date', card.kind);
+      const totalH = placeFont + 10 + dateFont;
+      const startY = box.y + Math.round((box.height - totalH) / 2);
+      ctx.fillStyle = palette.text;
+      ctx.font = `${placeFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+      ctx.fillText(pLines[0], textX, startY);
+      ctx.fillStyle = palette.accent;
+      ctx.font = `${dateFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+      ctx.fillText(dLines[0], textX, startY + placeFont + 10);
+    } else {
+      const single = card.place ?? card.date ?? '';
+      const fontPx = card.place ? placeFont : dateFont;
+      ctx.font = `${fontPx}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+      const lines = wrapCanvasLines(ctx, single, maxTextW, 1, 'label', card.kind);
+      ctx.fillStyle = card.place ? palette.text : palette.accent;
+      ctx.fillText(lines[0], textX, box.y + Math.round((box.height - fontPx) / 2));
+    }
   }
 }
 
@@ -321,9 +362,17 @@ function renderQuoteHighlight(
   height: number,
   format: CardFormat,
   palette: EditorialCardPalette,
+  options?: { compositeMode?: CardCompositeMode; layer?: LayerRenderPass; stageIndex?: number },
 ): void {
-  fillCardBackdrop(ctx, width, height, palette);
+  const compositeMode = options?.compositeMode ?? resolveCardCompositeMode(card);
+  const layer = options?.layer ?? 'full';
   const box = computeMainCardBox(width, height, format);
+  if (layer === 'full' || layer === 'chrome') {
+    fillCardBackdrop(ctx, width, height, palette, compositeMode, box);
+  } else {
+    ctx.clearRect(0, 0, width, height);
+  }
+
   const isLong = format === 'long';
   const quoteFont = isLong ? 54 : 44;
   const attrFont = isLong ? 44 : 34;
@@ -352,17 +401,26 @@ function renderQuoteHighlight(
   const panelY = box.y + Math.max(0, Math.round((box.height - totalH) / 2)) - 32;
   const panelH = totalH + 64;
 
-  ctx.fillStyle = palette.surface;
-  drawRoundedRect(ctx, box.x, panelY, box.width, panelH, 18);
-  ctx.fill();
-  ctx.fillStyle = palette.accent;
-  drawRoundedRect(ctx, box.x, panelY, 12, panelH, 6);
-  ctx.fill();
+  if (layer === 'full' || layer === 'chrome') {
+    ctx.fillStyle = compositeMode === 'over-still' ? hexToRgba(palette.surface, 0.72) : palette.surface;
+    drawRoundedRect(ctx, box.x, panelY, box.width, panelH, 18);
+    ctx.fill();
+  }
+  if (layer === 'full' || layer === 'accent') {
+    ctx.fillStyle = palette.accent;
+    drawRoundedRect(ctx, box.x, panelY, 12, panelH, 6);
+    ctx.fill();
+  }
+  if (layer === 'chrome' || layer === 'accent') return;
 
   const highlightLower = card.highlightSpan?.toLowerCase();
   let y = panelY + 32;
   const xStart = box.x + 44;
   ctx.font = `${quoteFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+
+  // Stage 1 renders ONLY the highlight sweep marker + emphasized span text so FFmpeg wiperight sweeps ink over stage 0.
+  const isHighlightSweepStage = layer === 'stage' && options?.stageIndex === 1;
+  const colorHighlightInline = layer === 'full';
 
   for (const line of quoteLines) {
     if (highlightLower && line.toLowerCase().includes(highlightLower)) {
@@ -370,27 +428,38 @@ function renderQuoteHighlight(
       const before = line.slice(0, idx);
       const match = line.slice(idx, idx + highlightLower.length);
       const after = line.slice(idx + highlightLower.length);
-      let cx = xStart;
-      if (before) {
-        ctx.fillStyle = palette.text;
-        ctx.fillText(before, cx, y);
-        cx += ctx.measureText(before).width;
+      const beforeW = before ? ctx.measureText(before).width : 0;
+      const matchW = ctx.measureText(match).width;
+
+      if (isHighlightSweepStage) {
+        ctx.fillStyle = hexToRgba(palette.accent, 0.24);
+        drawRoundedRect(ctx, xStart + beforeW - 6, y - 4, matchW + 12, quoteFont + 8, 6);
+        ctx.fill();
+        ctx.fillStyle = palette.accent;
+        ctx.fillText(match, xStart + beforeW, y);
+      } else {
+        let cx = xStart;
+        if (before) {
+          ctx.fillStyle = palette.text;
+          ctx.fillText(before, cx, y);
+          cx += beforeW;
+        }
+        ctx.fillStyle = colorHighlightInline ? palette.accent : palette.text;
+        ctx.fillText(match, cx, y);
+        cx += matchW;
+        if (after) {
+          ctx.fillStyle = palette.text;
+          ctx.fillText(after, cx, y);
+        }
       }
-      ctx.fillStyle = palette.accent;
-      ctx.fillText(match, cx, y);
-      cx += ctx.measureText(match).width;
-      if (after) {
-        ctx.fillStyle = palette.text;
-        ctx.fillText(after, cx, y);
-      }
-    } else {
+    } else if (!isHighlightSweepStage) {
       ctx.fillStyle = palette.text;
       ctx.fillText(line, xStart, y);
     }
     y += lineH;
   }
 
-  if (attrLines.length > 0) {
+  if (!isHighlightSweepStage && attrLines.length > 0) {
     y += 28;
     ctx.fillStyle = palette.muted;
     ctx.font = `${attrFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
@@ -408,9 +477,17 @@ function renderPromptOutput(
   height: number,
   format: CardFormat,
   palette: EditorialCardPalette,
+  options?: { compositeMode?: CardCompositeMode; layer?: LayerRenderPass; stageIndex?: number },
 ): void {
-  fillCardBackdrop(ctx, width, height, palette);
+  const compositeMode = options?.compositeMode ?? resolveCardCompositeMode(card);
+  const layer = options?.layer ?? 'full';
   const box = computeMainCardBox(width, height, format);
+  if (layer === 'full' || layer === 'chrome') {
+    fillCardBackdrop(ctx, width, height, palette, compositeMode, box);
+  } else {
+    ctx.clearRect(0, 0, width, height);
+  }
+
   const isLong = format === 'long';
   const titleFont = isLong ? 50 : 42;
   const labelFont = isLong ? 30 : 28;
@@ -420,30 +497,37 @@ function renderPromptOutput(
   ctx.textAlign = 'left';
   let topY = box.y;
   if (card.title) {
-    ctx.fillStyle = palette.text;
     ctx.font = `${titleFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
     const titleLines = wrapCanvasLines(ctx, card.title, box.width, 2, 'title', card.kind);
-    for (const line of titleLines) {
-      ctx.fillText(line, box.x, topY);
-      topY += Math.round(titleFont * 1.18);
+    if (layer === 'full' || layer === 'chrome') {
+      ctx.fillStyle = palette.text;
+      for (const line of titleLines) {
+        ctx.fillText(line, box.x, topY);
+        topY += Math.round(titleFont * 1.18);
+      }
+    } else {
+      topY += titleLines.length * Math.round(titleFont * 1.18);
     }
     topY += 16;
   }
+
+  if (layer === 'chrome') return;
 
   const gap = 28;
   const availH = box.y + box.height - topY;
   const panels = isLong
     ? [
-        { x: box.x, y: topY, w: Math.floor((box.width - gap) / 2), h: availH, label: card.labelA, text: card.textA, accent: false },
-        { x: box.x + Math.floor((box.width - gap) / 2) + gap, y: topY, w: Math.floor((box.width - gap) / 2), h: availH, label: card.labelB, text: card.textB, accent: true },
+        { idx: 0, x: box.x, y: topY, w: Math.floor((box.width - gap) / 2), h: availH, label: card.labelA, text: card.textA, accent: false },
+        { idx: 1, x: box.x + Math.floor((box.width - gap) / 2) + gap, y: topY, w: Math.floor((box.width - gap) / 2), h: availH, label: card.labelB, text: card.textB, accent: true },
       ]
     : [
-        { x: box.x, y: topY, w: box.width, h: Math.floor((availH - gap) / 2), label: card.labelA, text: card.textA, accent: false },
-        { x: box.x, y: topY + Math.floor((availH - gap) / 2) + gap, w: box.width, h: Math.floor((availH - gap) / 2), label: card.labelB, text: card.textB, accent: true },
+        { idx: 0, x: box.x, y: topY, w: box.width, h: Math.floor((availH - gap) / 2), label: card.labelA, text: card.textA, accent: false },
+        { idx: 1, x: box.x, y: topY + Math.floor((availH - gap) / 2) + gap, w: box.width, h: Math.floor((availH - gap) / 2), label: card.labelB, text: card.textB, accent: true },
       ];
 
   for (const p of panels) {
-    ctx.fillStyle = palette.surface;
+    if (layer === 'stage' && options?.stageIndex !== undefined && p.idx !== options.stageIndex) continue;
+    ctx.fillStyle = compositeMode === 'over-still' ? hexToRgba(palette.surface, 0.72) : palette.surface;
     drawRoundedRect(ctx, p.x, p.y, p.w, p.h, 16);
     ctx.fill();
     ctx.strokeStyle = p.accent ? palette.accent : palette.border;
@@ -478,9 +562,17 @@ function renderTimeline(
   height: number,
   format: CardFormat,
   palette: EditorialCardPalette,
+  options?: { compositeMode?: CardCompositeMode; layer?: LayerRenderPass; stageIndex?: number },
 ): void {
-  fillCardBackdrop(ctx, width, height, palette);
+  const compositeMode = options?.compositeMode ?? resolveCardCompositeMode(card);
+  const layer = options?.layer ?? 'full';
   const box = computeMainCardBox(width, height, format);
+  if (layer === 'full' || layer === 'chrome') {
+    fillCardBackdrop(ctx, width, height, palette, compositeMode, box);
+  } else {
+    ctx.clearRect(0, 0, width, height);
+  }
+
   const isLong = format === 'long';
   const titleFont = isLong ? 52 : 44;
   const markerFont = isLong ? 34 : 30;
@@ -489,13 +581,17 @@ function renderTimeline(
   ctx.textBaseline = 'top';
   let topY = box.y;
   if (card.title) {
-    ctx.fillStyle = palette.text;
     ctx.font = `${titleFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
     ctx.textAlign = 'left';
     const titleLines = wrapCanvasLines(ctx, card.title, box.width, 2, 'title', card.kind);
-    for (const line of titleLines) {
-      ctx.fillText(line, box.x, topY);
-      topY += Math.round(titleFont * 1.18);
+    if (layer === 'full' || layer === 'chrome') {
+      ctx.fillStyle = palette.text;
+      for (const line of titleLines) {
+        ctx.fillText(line, box.x, topY);
+        topY += Math.round(titleFont * 1.18);
+      }
+    } else {
+      topY += titleLines.length * Math.round(titleFont * 1.18);
     }
     topY += 24;
   }
@@ -507,18 +603,31 @@ function renderTimeline(
     const firstX = box.x + Math.floor(colW / 2);
     const lastX = box.x + colW * (count - 1) + Math.floor(colW / 2);
 
-    ctx.strokeStyle = palette.border;
-    ctx.lineWidth = 6;
-    ctx.beginPath();
-    ctx.moveTo(firstX, trackY);
-    ctx.lineTo(lastX, trackY);
-    ctx.stroke();
+    if (layer === 'full' || layer === 'chrome') {
+      ctx.strokeStyle = palette.border;
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(firstX, trackY);
+      ctx.lineTo(lastX, trackY);
+      ctx.stroke();
+    }
+    if (layer === 'chrome') return;
 
     for (let i = 0; i < count; i += 1) {
+      if (layer === 'stage' && options?.stageIndex !== undefined && i !== options.stageIndex) continue;
       const item = card.items[i];
       const cx = box.x + i * colW + Math.floor(colW / 2);
+      if (layer === 'stage' && i > 0) {
+        const prevCx = box.x + (i - 1) * colW + Math.floor(colW / 2);
+        ctx.strokeStyle = palette.accent;
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(prevCx, trackY);
+        ctx.lineTo(cx, trackY);
+        ctx.stroke();
+      }
       const r = item.highlight ? 26 : 20;
-      ctx.fillStyle = item.highlight ? palette.accent : palette.surface;
+      ctx.fillStyle = item.highlight || layer === 'stage' ? palette.accent : palette.surface;
       ctx.beginPath();
       ctx.arc(cx, trackY, r, 0, Math.PI * 2);
       ctx.fill();
@@ -549,18 +658,31 @@ function renderTimeline(
     const firstY = topY + Math.floor(rowH / 2);
     const lastY = topY + rowH * (count - 1) + Math.floor(rowH / 2);
 
-    ctx.strokeStyle = palette.border;
-    ctx.lineWidth = 6;
-    ctx.beginPath();
-    ctx.moveTo(trackX, firstY);
-    ctx.lineTo(trackX, lastY);
-    ctx.stroke();
+    if (layer === 'full' || layer === 'chrome') {
+      ctx.strokeStyle = palette.border;
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(trackX, firstY);
+      ctx.lineTo(trackX, lastY);
+      ctx.stroke();
+    }
+    if (layer === 'chrome') return;
 
     for (let i = 0; i < count; i += 1) {
+      if (layer === 'stage' && options?.stageIndex !== undefined && i !== options.stageIndex) continue;
       const item = card.items[i];
       const cy = topY + i * rowH + Math.floor(rowH / 2);
+      if (layer === 'stage' && i > 0) {
+        const prevCy = topY + (i - 1) * rowH + Math.floor(rowH / 2);
+        ctx.strokeStyle = palette.accent;
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(trackX, prevCy);
+        ctx.lineTo(trackX, cy);
+        ctx.stroke();
+      }
       const r = item.highlight ? 22 : 17;
-      ctx.fillStyle = item.highlight ? palette.accent : palette.surface;
+      ctx.fillStyle = item.highlight || layer === 'stage' ? palette.accent : palette.surface;
       ctx.beginPath();
       ctx.arc(trackX, cy, r, 0, Math.PI * 2);
       ctx.fill();
@@ -595,12 +717,14 @@ function renderStatChart(
   height: number,
   format: CardFormat,
   palette: EditorialCardPalette,
-  options?: { compositeMode?: CardCompositeMode; chromeOnly?: boolean; stageIndex?: number },
+  options?: { compositeMode?: CardCompositeMode; chromeOnly?: boolean; accentOnly?: boolean; calloutOnly?: boolean; stageIndex?: number },
 ): void {
   const box = computeMainCardBox(width, height, format);
   const compositeMode = options?.compositeMode ?? resolveCardCompositeMode(card);
-  const drawChrome = options?.stageIndex === undefined;
-  const drawBars = !options?.chromeOnly;
+  const drawChrome = !options?.accentOnly && !options?.calloutOnly && options?.stageIndex === undefined;
+  const drawAccent = !options?.chromeOnly && !options?.calloutOnly && options?.stageIndex === undefined;
+  const drawBars = !options?.chromeOnly && !options?.accentOnly && !options?.calloutOnly;
+  const isLayerStage = options?.stageIndex !== undefined;
 
   if (drawChrome) {
     fillCardBackdrop(ctx, width, height, palette, compositeMode, box);
@@ -665,9 +789,48 @@ function renderStatChart(
       topY += subLines.length * Math.round(subFont * 1.2);
     }
   }
+  if (drawAccent) {
+    ctx.fillStyle = palette.accent;
+    const ruleY = topY + 6;
+    drawRoundedRect(ctx, innerX, ruleY, Math.min(260, innerW), 4, 2);
+    ctx.fill();
+  }
   if (card.title || card.subtitle) {
     topY += isLong ? 24 : 20;
+  } else {
+    topY += 12;
   }
+
+  // Optional floating callout pill for the highlighted/peak metric (drawn cleanly near bottom-right footer inside box)
+  if (options?.calloutOnly) {
+    const peakItem = card.items.find((it) => it.highlight) ?? card.items[0];
+    const calloutText = `${peakItem.displayValue}  ${peakItem.label}`;
+    const cFont = isLong ? 24 : 20;
+    ctx.font = `${cFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+    const cw = Math.min(innerW - 20, Math.ceil(ctx.measureText(calloutText).width) + 44);
+    const ch = cFont + 18;
+    const cx = box.x + box.width - padX - cw;
+    const cy = box.y + box.height - ch - 12;
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.40)';
+    ctx.shadowBlur = 14;
+    ctx.shadowOffsetY = 4;
+    ctx.fillStyle = hexToRgba(palette.bg, 0.92);
+    drawRoundedRect(ctx, cx, cy, cw, ch, 10);
+    ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = palette.accent;
+    ctx.lineWidth = 2;
+    drawRoundedRect(ctx, cx, cy, cw, ch, 10);
+    ctx.stroke();
+    ctx.fillStyle = palette.accent;
+    drawRoundedRect(ctx, cx + 10, cy + 8, 6, ch - 16, 3);
+    ctx.fill();
+    ctx.fillStyle = palette.text;
+    ctx.fillText(calloutText, cx + 26, cy + 9, cw - 36);
+    return;
+  }
+  if (options?.accentOnly) return;
 
   const chartBottom = box.y + box.height - (isLong ? 34 : 28);
   const chartH = Math.max(200, chartBottom - topY);
@@ -696,12 +859,42 @@ function renderStatChart(
       ctx.lineTo(gx, topY + rowH * count - 12);
       ctx.stroke();
     }
+    // Render static row labels & bar tracks in chromeOnly so horizontal wiperight animation grows ONLY the filled bars + readouts.
+    if (options?.chromeOnly) {
+      for (let i = 0; i < count; i += 1) {
+        const item = card.items[i];
+        const rowY = topY + i * rowH;
+        ctx.font = `${labelFont}px "${PRIMARY_CARD_FONT_FAMILY}"`;
+        ctx.fillStyle = item.highlight ? palette.text : palette.muted;
+        if (isLong) {
+          const labelLines = wrapCanvasLines(ctx, item.label, labelColW, 2, `items[${i}].label`, card.kind);
+          const barH = Math.min(48, Math.max(28, Math.floor(rowH * 0.44)));
+          const barY = rowY + Math.floor((rowH - barH) / 2);
+          const labelStartY = rowY + Math.floor((rowH - labelLines.length * labelFont * 1.15) / 2);
+          labelLines.forEach((line, li) => {
+            ctx.fillText(line, innerX, labelStartY + li * Math.round(labelFont * 1.15));
+          });
+          drawRoundedRect(ctx, barAreaX, barY, barAreaW, barH, 10);
+          ctx.fillStyle = 'rgba(43, 52, 69, 0.45)';
+          ctx.fill();
+        } else {
+          const labelLines = wrapCanvasLines(ctx, item.label, innerW, 1, `items[${i}].label`, card.kind);
+          ctx.fillText(labelLines[0], innerX, rowY + 6);
+          const barY = rowY + labelFont + 16;
+          const barH = Math.min(40, Math.max(24, Math.floor(rowH * 0.34)));
+          drawRoundedRect(ctx, barAreaX, barY, barAreaW, barH, 8);
+          ctx.fillStyle = 'rgba(43, 52, 69, 0.45)';
+          ctx.fill();
+        }
+      }
+      return;
+    }
   }
 
   if (!drawBars) return;
 
   for (let i = 0; i < count; i += 1) {
-    if (options?.stageIndex !== undefined && i !== options.stageIndex) continue;
+    if (isLayerStage && i !== options.stageIndex) continue;
     const item = card.items[i];
     const rowY = topY + i * rowH;
     const ratio = Math.max(0.06, Math.min(1, item.value / maxVal));
@@ -713,14 +906,15 @@ function renderStatChart(
       const labelLines = wrapCanvasLines(ctx, item.label, labelColW, 2, `items[${i}].label`, card.kind);
       const barH = Math.min(48, Math.max(28, Math.floor(rowH * 0.44)));
       const barY = rowY + Math.floor((rowH - barH) / 2);
-      const labelStartY = rowY + Math.floor((rowH - labelLines.length * labelFont * 1.15) / 2);
-      labelLines.forEach((line, li) => {
-        ctx.fillText(line, innerX, labelStartY + li * Math.round(labelFont * 1.15));
-      });
-
-      drawRoundedRect(ctx, barAreaX, barY, barAreaW, barH, 10);
-      ctx.fillStyle = 'rgba(43, 52, 69, 0.45)';
-      ctx.fill();
+      if (!isLayerStage) {
+        const labelStartY = rowY + Math.floor((rowH - labelLines.length * labelFont * 1.15) / 2);
+        labelLines.forEach((line, li) => {
+          ctx.fillText(line, innerX, labelStartY + li * Math.round(labelFont * 1.15));
+        });
+        drawRoundedRect(ctx, barAreaX, barY, barAreaW, barH, 10);
+        ctx.fillStyle = 'rgba(43, 52, 69, 0.45)';
+        ctx.fill();
+      }
 
       const fillW = Math.max(18, Math.round(barAreaW * ratio));
       drawRoundedRect(ctx, barAreaX, barY, fillW, barH, 10);
@@ -735,13 +929,14 @@ function renderStatChart(
       ctx.fillText(item.displayValue, valX, barY + Math.floor((barH - valFont) / 2) - 2);
     } else {
       const labelLines = wrapCanvasLines(ctx, item.label, innerW, 1, `items[${i}].label`, card.kind);
-      ctx.fillText(labelLines[0], innerX, rowY + 6);
       const barY = rowY + labelFont + 16;
       const barH = Math.min(40, Math.max(24, Math.floor(rowH * 0.34)));
-
-      drawRoundedRect(ctx, barAreaX, barY, barAreaW, barH, 8);
-      ctx.fillStyle = 'rgba(43, 52, 69, 0.45)';
-      ctx.fill();
+      if (!isLayerStage) {
+        ctx.fillText(labelLines[0], innerX, rowY + 6);
+        drawRoundedRect(ctx, barAreaX, barY, barAreaW, barH, 8);
+        ctx.fillStyle = 'rgba(43, 52, 69, 0.45)';
+        ctx.fill();
+      }
 
       const fillW = Math.max(18, Math.round(barAreaW * ratio));
       drawRoundedRect(ctx, barAreaX, barY, fillW, barH, 8);
@@ -765,12 +960,13 @@ function renderSplitCompare(
   height: number,
   format: CardFormat,
   palette: EditorialCardPalette,
-  options?: { compositeMode?: CardCompositeMode; chromeOnly?: boolean; stageIndex?: number },
+  options?: { compositeMode?: CardCompositeMode; chromeOnly?: boolean; accentOnly?: boolean; stageIndex?: number },
 ): void {
   const box = computeMainCardBox(width, height, format);
   const compositeMode = options?.compositeMode ?? resolveCardCompositeMode(card);
-  const drawChrome = options?.stageIndex === undefined;
-  const drawPanels = !options?.chromeOnly;
+  const drawChrome = !options?.accentOnly && options?.stageIndex === undefined;
+  const drawAccent = !options?.chromeOnly && options?.stageIndex === undefined;
+  const drawPanels = !options?.chromeOnly && !options?.accentOnly;
 
   if (drawChrome) {
     fillCardBackdrop(ctx, width, height, palette, compositeMode, box);
@@ -846,8 +1042,8 @@ function renderSplitCompare(
         },
       ];
 
-  // Center accent divider (drawn in chrome or stage 0)
-  if (drawChrome || options?.stageIndex === 0) {
+  // Center accent divider (isolated on accent layer so FFmpeg wipes divider independently)
+  if (drawAccent) {
     ctx.strokeStyle = palette.accent;
     ctx.lineWidth = 3;
     ctx.beginPath();
@@ -869,7 +1065,7 @@ function renderSplitCompare(
     if (options?.stageIndex !== undefined && p.idx !== options.stageIndex) continue;
     const isAccent = p.side.tone === 'accent' || (p.key === 'right' && p.side.tone !== 'muted');
     drawRoundedRect(ctx, p.box.x, p.box.y, p.box.width, p.box.height, 16);
-    ctx.fillStyle = compositeMode === 'over-still' ? 'rgba(23, 28, 38, 0.88)' : palette.surface;
+    ctx.fillStyle = compositeMode === 'over-still' ? hexToRgba(palette.surface, 0.72) : palette.surface;
     ctx.fill();
     ctx.strokeStyle = isAccent ? palette.accent : palette.border;
     ctx.lineWidth = isAccent ? 3 : 1.5;
@@ -977,19 +1173,19 @@ export async function renderEditorialCard(params: {
 
   switch (params.card.kind) {
     case 'chapter-slate':
-      renderChapterSlate(ctx, params.card, width, height, params.format, palette);
+      renderChapterSlate(ctx, params.card, width, height, params.format, palette, { compositeMode });
       break;
     case 'place-date-lower-third':
       renderPlaceDateLowerThird(ctx, params.card, width, height, params.format, palette);
       break;
     case 'quote-highlight':
-      renderQuoteHighlight(ctx, params.card, width, height, params.format, palette);
+      renderQuoteHighlight(ctx, params.card, width, height, params.format, palette, { compositeMode });
       break;
     case 'prompt-output':
-      renderPromptOutput(ctx, params.card, width, height, params.format, palette);
+      renderPromptOutput(ctx, params.card, width, height, params.format, palette, { compositeMode });
       break;
     case 'timeline':
-      renderTimeline(ctx, params.card, width, height, params.format, palette);
+      renderTimeline(ctx, params.card, width, height, params.format, palette, { compositeMode });
       break;
     case 'map-route':
       if (compositeMode === 'over-still') {
@@ -1030,8 +1226,9 @@ function stageCountForMotionCard(card: EditorialCardSpec): number {
     case 'prompt-output':
       return 2;
     case 'chapter-slate':
+      return card.subtitle ? 1 : 0;
     case 'place-date-lower-third':
-      return 0;
+      return 1;
     default: {
       const _exhaustive: never = card;
       return _exhaustive;
@@ -1039,9 +1236,20 @@ function stageCountForMotionCard(card: EditorialCardSpec): number {
   }
 }
 
+function hasAccentMotionLayer(kind: EditorialCardSpec['kind']): boolean {
+  return (
+    kind === 'stat-chart' ||
+    kind === 'split-compare' ||
+    kind === 'chapter-slate' ||
+    kind === 'place-date-lower-third' ||
+    kind === 'quote-highlight'
+  );
+}
+
 /**
- * Decomposes an editorial card into independent RGBA PNG layers (`chromePath` + progressive
- * `stagePaths[]`) for eased multi-layer FFmpeg compositing at $0 image-gen API cost.
+ * Decomposes an editorial card into independent RGBA PNG layers (`chromePath`, optional
+ * `accentPath` / `calloutPath`, and progressive `stagePaths[]`) for real 2D FFmpeg
+ * vector wipes and multi-layer motion at $0 image-gen API cost.
  */
 export async function renderMotionCardLayers(params: {
   card: EditorialCardSpec;
@@ -1097,29 +1305,126 @@ export async function renderMotionCardLayers(params: {
         chromeOnly: true,
       });
     } else if (params.card.kind === 'chapter-slate') {
+      renderChapterSlate(ctx, params.card, width, height, params.format, palette, {
+        compositeMode,
+        layer: 'chrome',
+      });
+    } else if (params.card.kind === 'place-date-lower-third') {
+      renderPlaceDateLowerThird(ctx, params.card, width, height, params.format, palette, {
+        layer: 'chrome',
+      });
+    } else if (params.card.kind === 'quote-highlight') {
+      renderQuoteHighlight(ctx, params.card, width, height, params.format, palette, {
+        compositeMode,
+        layer: 'chrome',
+      });
+    } else if (params.card.kind === 'prompt-output') {
+      renderPromptOutput(ctx, params.card, width, height, params.format, palette, {
+        compositeMode,
+        layer: 'chrome',
+      });
+    } else if (params.card.kind === 'timeline') {
+      renderTimeline(ctx, params.card, width, height, params.format, palette, {
+        compositeMode,
+        layer: 'chrome',
+      });
+    } else if (params.card.kind === 'map-route') {
       if (compositeMode === 'over-still') {
         fillCardBackdrop(ctx, width, height, palette, 'over-still', mainBox);
-        // Re-render slate typography over glass panel without opaque fill
-        const origFill = ctx.fillRect.bind(ctx);
-        let skippedFirst = false;
-        ctx.fillRect = ((x: number, y: number, w: number, h: number) => {
-          if (!skippedFirst && x === 0 && y === 0 && w === width && h === height) {
-            skippedFirst = true;
-            return;
-          }
-          origFill(x, y, w, h);
-        }) as typeof ctx.fillRect;
-        renderChapterSlate(ctx, params.card, width, height, params.format, palette);
+        drawMapRouteCanvas(
+          ctx,
+          params.card,
+          width,
+          height,
+          palette,
+          PRIMARY_CARD_FONT_FAMILY,
+          undefined,
+          true,
+          'chrome',
+        );
       } else {
-        renderChapterSlate(ctx, params.card, width, height, params.format, palette);
+        drawMapRouteCanvas(
+          ctx,
+          params.card,
+          width,
+          height,
+          palette,
+          PRIMARY_CARD_FONT_FAMILY,
+          undefined,
+          false,
+          'chrome',
+        );
       }
-    } else if (params.card.kind === 'place-date-lower-third') {
-      renderPlaceDateLowerThird(ctx, params.card, width, height, params.format, palette);
     } else {
-      // quote-highlight, prompt-output, timeline, map-route: chrome holds the backdrop/glass panel
       fillCardBackdrop(ctx, width, height, palette, compositeMode, mainBox);
     }
     await writePngAtomic(chromeCanvas, chromePath);
+  }
+
+  let accentPath: string | undefined;
+  if (hasAccentMotionLayer(params.card.kind)) {
+    const accentKey = cardCacheKey({
+      card: params.card,
+      width,
+      height,
+      palette,
+      compositeMode,
+      stageIndex: 'accent',
+    });
+    accentPath = path.join(params.cacheDir, `card-${accentKey}-m${modeTag}-accent.png`);
+    if (!(await fileExistsNonEmpty(accentPath))) {
+      const accentCanvas = createCanvas(width, height);
+      const ctx = accentCanvas.getContext('2d');
+      ctx.clearRect(0, 0, width, height);
+      if (params.card.kind === 'stat-chart') {
+        renderStatChart(ctx, params.card, width, height, params.format, palette, {
+          compositeMode,
+          accentOnly: true,
+        });
+      } else if (params.card.kind === 'split-compare') {
+        renderSplitCompare(ctx, params.card, width, height, params.format, palette, {
+          compositeMode,
+          accentOnly: true,
+        });
+      } else if (params.card.kind === 'chapter-slate') {
+        renderChapterSlate(ctx, params.card, width, height, params.format, palette, {
+          compositeMode,
+          layer: 'accent',
+        });
+      } else if (params.card.kind === 'place-date-lower-third') {
+        renderPlaceDateLowerThird(ctx, params.card, width, height, params.format, palette, {
+          layer: 'accent',
+        });
+      } else if (params.card.kind === 'quote-highlight') {
+        renderQuoteHighlight(ctx, params.card, width, height, params.format, palette, {
+          compositeMode,
+          layer: 'accent',
+        });
+      }
+      await writePngAtomic(accentCanvas, accentPath);
+    }
+  }
+
+  let calloutPath: string | undefined;
+  if (params.card.kind === 'stat-chart' && params.card.items.length >= 2) {
+    const calloutKey = cardCacheKey({
+      card: params.card,
+      width,
+      height,
+      palette,
+      compositeMode,
+      stageIndex: 'callout',
+    });
+    calloutPath = path.join(params.cacheDir, `card-${calloutKey}-m${modeTag}-callout.png`);
+    if (!(await fileExistsNonEmpty(calloutPath))) {
+      const calloutCanvas = createCanvas(width, height);
+      const ctx = calloutCanvas.getContext('2d');
+      renderStatChart(ctx, params.card, width, height, params.format, palette, {
+        compositeMode,
+        calloutOnly: true,
+      });
+      await writePngAtomic(calloutCanvas, calloutPath);
+    }
   }
 
   const stagePaths: string[] = [];
@@ -1148,6 +1453,33 @@ export async function renderMotionCardLayers(params: {
           compositeMode,
           stageIndex: k,
         });
+      } else if (params.card.kind === 'chapter-slate') {
+        renderChapterSlate(ctx, params.card, width, height, params.format, palette, {
+          compositeMode,
+          layer: 'stage',
+        });
+      } else if (params.card.kind === 'place-date-lower-third') {
+        renderPlaceDateLowerThird(ctx, params.card, width, height, params.format, palette, {
+          layer: 'stage',
+        });
+      } else if (params.card.kind === 'quote-highlight') {
+        renderQuoteHighlight(ctx, params.card, width, height, params.format, palette, {
+          compositeMode,
+          layer: 'stage',
+          stageIndex: k,
+        });
+      } else if (params.card.kind === 'prompt-output') {
+        renderPromptOutput(ctx, params.card, width, height, params.format, palette, {
+          compositeMode,
+          layer: 'stage',
+          stageIndex: k,
+        });
+      } else if (params.card.kind === 'timeline') {
+        renderTimeline(ctx, params.card, width, height, params.format, palette, {
+          compositeMode,
+          layer: 'stage',
+          stageIndex: k,
+        });
       } else if (params.card.kind === 'map-route') {
         drawMapRouteCanvas(
           ctx,
@@ -1157,43 +1489,9 @@ export async function renderMotionCardLayers(params: {
           palette,
           PRIMARY_CARD_FONT_FAMILY,
           k + 1,
-          true,
+          compositeMode === 'over-still',
+          'stage',
         );
-      } else {
-        // quote-highlight, prompt-output, timeline: suppress opaque backdrop so stage layer stays RGBA
-        const transparentPalette = { ...palette };
-        const origFill = ctx.fillRect.bind(ctx);
-        const origStrokeRect = ctx.strokeRect.bind(ctx);
-        let skippedBg = false;
-        let skippedBorder = false;
-        ctx.fillRect = ((x: number, y: number, w: number, h: number) => {
-          if (!skippedBg && x === 0 && y === 0 && w === width && h === height) {
-            skippedBg = true;
-            return;
-          }
-          origFill(x, y, w, h);
-        }) as typeof ctx.fillRect;
-        ctx.strokeRect = ((x: number, y: number, w: number, h: number) => {
-          if (!skippedBorder && x > 0 && x < width * 0.1 && w > width * 0.8) {
-            skippedBorder = true;
-            return;
-          }
-          origStrokeRect(x, y, w, h);
-        }) as typeof ctx.strokeRect;
-
-        if (params.card.kind === 'timeline') {
-          const staged: Extract<EditorialCardSpec, { kind: 'timeline' }> = {
-            ...params.card,
-            items: params.card.items.map((it, idx) => ({ ...it, highlight: idx <= k })),
-          };
-          renderTimeline(ctx, staged, width, height, params.format, transparentPalette);
-        } else if (params.card.kind === 'quote-highlight') {
-          const staged = k === 0 ? { ...params.card, highlightSpan: undefined } : params.card;
-          renderQuoteHighlight(ctx, staged, width, height, params.format, transparentPalette);
-        } else if (params.card.kind === 'prompt-output') {
-          const staged = k === 0 ? { ...params.card, textB: '…' } : params.card;
-          renderPromptOutput(ctx, staged, width, height, params.format, transparentPalette);
-        }
       }
       await writePngAtomic(stageCanvas, stagePath);
     }
@@ -1202,11 +1500,16 @@ export async function renderMotionCardLayers(params: {
 
   return {
     chromePath,
+    ...(accentPath && { accentPath }),
+    ...(calloutPath && { calloutPath }),
     stagePaths,
     width,
     height,
     mainBox,
     compositeMode,
+    cardKind: params.card.kind,
+    format: params.format,
+    paletteBg: palette.bg,
   };
 }
 

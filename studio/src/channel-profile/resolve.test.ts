@@ -25,6 +25,7 @@ describe('resolveChannelConfig', () => {
       bannedEndings: [],
       factPolicy: 'brief-plus-common',
       visualDefaultSource: null,
+      visualCardPalette: null,
       visualStylePrompt: null,
       visualNegativePrompt: null,
       visualSecondsPerStill: null,
@@ -211,6 +212,23 @@ describe('ChannelProfileDataSchema offeredFormatKeys (Sprint 4 Task 9, R1b)', ()
     const parsed = ChannelProfileDataSchema.parse({ script: { guide: 'x' } });
     expect(parsed.offeredFormatKeys).toBeUndefined();
     expect(resolveChannelConfig({ ...none, profile: parsed }).offeredFormatKeys).toEqual([]);
+  });
+
+  it('validates and resolves visual.cardPalette overrides', () => {
+    const badPalette = { bg: '#bad' };
+    expect(ChannelProfileDataSchema.safeParse({ visual: { cardPalette: badPalette } }).success).toBe(false);
+    expect(
+      ChannelProfileDataSchema.safeParse({ visual: { cardPalette: { bg: '#0B1220', accent: '#38BDF8' } } }).success,
+    ).toBe(true);
+    const resolved = resolveChannelConfig({
+      ...none,
+      profile: { visual: { cardPalette: { bg: '#0B1220', accent: '#38BDF8' } } },
+    });
+    expect(resolved.visualCardPalette).toMatchObject({
+      bg: '#0B1220',
+      accent: '#38BDF8',
+    });
+    expect(resolved.visualCardPalette?.text).toMatch(/^#[0-9a-fA-F]{6}$/);
   });
 });
 

@@ -1,4 +1,5 @@
 import type { AiVisualsProvider, AiVisualsPurpose } from './types';
+import type { StillQuality } from './sizes';
 
 export type RegistryEntry = {
   provider: AiVisualsProvider;
@@ -53,17 +54,26 @@ export type ImageTokenRates = {
 };
 export type ImagePricingEntry = {
   perImageUsd: number;
+  /** Calibrated planning rate for `medium` quality portrait `images.generate` calls. */
+  perMediumImageUsd?: number;
   /** Calibrated planning rate for 1536x1024 landscape `images.generate` calls. */
   perLandscapeImageUsd?: number;
+  /** Calibrated planning rate for `medium` quality 1536x1024 landscape `images.generate` calls. */
+  perMediumLandscapeImageUsd?: number;
   /** Calibrated planning rate for 1536x1024 landscape `images.edit` continuity calls. */
   perEditImageUsd?: number;
+  /** Calibrated planning rate for `medium` quality landscape `images.edit` calls. */
+  perMediumEditImageUsd?: number;
   tokenRates?: ImageTokenRates;
 };
 
 const GPT_IMAGE_25_PRICING: ImagePricingEntry = {
   perImageUsd: 0.005,
+  perMediumImageUsd: 0.019,
   perLandscapeImageUsd: 0.013,
+  perMediumLandscapeImageUsd: 0.050,
   perEditImageUsd: 0.016,
+  perMediumEditImageUsd: 0.054,
   tokenRates: { imageOutputPerMTokUsd: 30, textInputPerMTokUsd: 5, imageInputPerMTokUsd: 8 },
 };
 
@@ -89,13 +99,28 @@ export function resolveImagePricing(model: string): ImagePricingEntry {
  */
 export function resolvePlanningStillUsd(
   pricing: ImagePricingEntry,
-  options?: { landscape?: boolean; continuityEditFraction?: number },
+  options?: {
+    landscape?: boolean;
+    continuityEditFraction?: number;
+    quality?: StillQuality;
+    heroFraction?: number;
+  },
 ): number {
-  if (!options?.landscape) return pricing.perImageUsd;
-  const genUsd = pricing.perLandscapeImageUsd ?? pricing.perImageUsd;
-  const editUsd = pricing.perEditImageUsd ?? genUsd;
-  const frac = Math.max(0, Math.min(1, options.continuityEditFraction ?? 0));
-  return genUsd * (1 - frac) + editUsd * frac;
+  const landscape = Boolean(options?.landscape);
+  const lowGen = landscape ? (pricing.perLandscapeImageUsd ?? pricing.perImageUsd) : pricing.perImageUsd;
+  const lowEdit = landscape ? (pricing.perEditImageUsd ?? lowGen) : lowGen;
+  const editFrac = Math.max(0, Math.min(1, options?.continuityEditFraction ?? 0));
+  const lowRate = lowGen * (1 - editFrac) + lowEdit * editFrac;
+
+  const medGen = landscape
+    ? (pricing.perMediumLandscapeImageUsd ?? pricing.perLandscapeImageUsd ?? pricing.perImageUsd * 4)
+    : (pricing.perMediumImageUsd ?? pricing.perImageUsd * 4);
+  const medEdit = landscape ? (pricing.perMediumEditImageUsd ?? medGen) : medGen;
+  const medRate = medGen * (1 - editFrac) + medEdit * editFrac;
+
+  if (options?.quality === 'medium') return medRate;
+  const heroFrac = Math.max(0, Math.min(1, options?.heroFraction ?? 0));
+  return lowRate * (1 - heroFrac) + medRate * heroFrac;
 }
 
 // The part of an images response's `usage` this module prices from.

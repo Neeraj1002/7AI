@@ -244,9 +244,31 @@ describe('extractBriefVisualCues & resolvePlannerVisualCues', () => {
 
     llmMock.callLLM.mockResolvedValueOnce({
       text: JSON.stringify({
-        visualSource: 'ai-stills',
+        visualSource: 'hybrid',
         stockFootageQuery: 'airport concourse',
-        stillScenePrompts: ['Empty departure gate at dawn.'],
+        stillScenePrompts: ['Empty departure gate at dawn.', 'Ticket ledger', 'Audit timeline'],
+        editorialCards: [
+          {
+            kind: 'stat-chart',
+            title: 'Pass Economics',
+            items: [
+              { label: 'Pass Price', value: 250, displayValue: '$250K' },
+              { label: 'Annual Cost', value: 1000, displayValue: '$1M+' },
+            ],
+          },
+          {
+            kind: 'split-compare',
+            left: { badge: '1981', heading: 'Unlimited', body: 'Flat upfront fare.' },
+            right: { badge: '2007', heading: 'Revoked', body: 'Audit terminated accounts.' },
+          },
+          {
+            kind: 'timeline',
+            items: [
+              { marker: '1981', label: 'Launch' },
+              { marker: '2007', label: 'Audit' },
+            ],
+          },
+        ],
         captionStyle: 'phrase-grouped',
         audioLayer: 'tense',
         pacingNotes: 'Tight',
@@ -266,5 +288,96 @@ describe('extractBriefVisualCues & resolvePlannerVisualCues', () => {
     expect(userMsg).toContain('<brief-visual-cues>');
     expect(userMsg).toContain('1994 companion pass, and 2007 termination.');
     expect(userMsg).not.toContain('...');
+  });
+
+  it('repairs malformed brief-mandated editorialCard in 1 bounded retry instead of silently dropping it', async () => {
+    llmMock.callLLM
+      .mockResolvedValueOnce({
+        text: JSON.stringify({
+          visualSource: 'hybrid',
+          stockFootageQuery: 'financial ledger',
+          stillScenePrompts: ['Desk ledger', 'Boarding gate'],
+          editorialCards: [
+            { kind: 'stat-chart', items: [{ label: 'Fee', value: 0, displayValue: '$250k' }] },
+            null,
+          ],
+          shortScenes: [
+            { words: 'An airline sold', visualKind: 'editorial-card' },
+            { words: 'unlimited first class', visualKind: 'ai-still' },
+          ],
+          captionStyle: 'phrase-grouped',
+          audioLayer: 'tense',
+          pacingNotes: 'Crisp',
+          rationale: 'Draft 1',
+        }),
+        model: 'test-model',
+        provider: 'test',
+      })
+      .mockResolvedValueOnce({
+        text: JSON.stringify({
+          visualSource: 'hybrid',
+          stockFootageQuery: 'financial ledger',
+          stillScenePrompts: ['Desk ledger', 'Boarding gate'],
+          editorialCards: [
+            {
+              kind: 'stat-chart',
+              title: 'Pass vs Burn',
+              items: [
+                { label: 'Upfront', value: 250, displayValue: '$250k' },
+                { label: 'Annual', value: 1000, displayValue: '$1M' },
+              ],
+            },
+            null,
+          ],
+          shortScenes: [
+            { words: 'An airline sold', visualKind: 'editorial-card' },
+            { words: 'unlimited first class', visualKind: 'ai-still' },
+          ],
+          captionStyle: 'phrase-grouped',
+          audioLayer: 'tense',
+          pacingNotes: 'Crisp',
+          rationale: 'Repaired card',
+        }),
+        model: 'test-model',
+        provider: 'test',
+      });
+
+    const res = await planVideoProduction({
+      topic: 'Lifetime pass',
+      scriptText: 'An airline sold unlimited first class passes.',
+      visualDirectives: ['Visuals: Use a stat-chart card for fees vs annual loss.'],
+    });
+
+    expect(llmMock.callLLM).toHaveBeenCalledTimes(2);
+    expect(res.calls).toHaveLength(2);
+    expect(res.plan.editorialCards?.[0]?.kind).toBe('stat-chart');
+  });
+
+  it('throws NonTransientStageError instead of silently dropping brief-mandated directives after exhausted repair', async () => {
+    const noCardReply = {
+      text: JSON.stringify({
+        visualSource: 'ai-stills',
+        stockFootageQuery: 'financial ledger',
+        stillScenePrompts: ['Plain brass desk', 'Empty gate'],
+        captionStyle: 'phrase-grouped',
+        audioLayer: 'tense',
+        pacingNotes: 'Crisp',
+        rationale: 'Forgot card',
+      }),
+      model: 'test-model',
+      provider: 'test',
+      usage: { inputTokens: 100, outputTokens: 50 },
+      stopReason: 'stop',
+      costUsd: '0.001000',
+    };
+    llmMock.callLLM.mockResolvedValueOnce(noCardReply).mockResolvedValueOnce(noCardReply);
+
+    await expect(
+      planVideoProduction({
+        topic: 'Lifetime pass',
+        scriptText: 'An airline sold unlimited first class passes.',
+        visualDirectives: ['Visuals: Use a split-compare card contrasting 1981 terms vs 2007 cancellation.'],
+      }),
+    ).rejects.toThrow(/Brief visual directive compilation failed/i);
   });
 });

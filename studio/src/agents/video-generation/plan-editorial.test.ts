@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { countBilledAiStills, ProductionPlanSchema, validateEditorialPlanCards } from './plan';
+import { countBilledAiStills, planAiSceneQualities, ProductionPlanSchema, validateEditorialPlanCards } from './plan';
+import { MAX_HERO_STILLS_LONG, MAX_HERO_STILLS_SHORT } from '../../ai-visuals/sizes';
 import { addScenesToChapters } from './shot-balance';
 import { TextPolicyConflictError } from './text-policy';
 import { estimateRunCost } from '../../run-pipeline/cost-estimate';
@@ -102,5 +103,43 @@ describe('editorial cards planning & costing (Sprint 6 Task 10, R2)', () => {
     // Standalone chapter-slate appears only on its original reuse slot, never duplicated onto continuation scenes.
     expect(split.editorialCards?.filter((c) => c?.kind === 'chapter-slate')).toHaveLength(1);
     expect(split.continuityGroups?.filter((g) => g === 'protagonist').length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('plans tiered scene qualities with format caps and per-scene USD reservations (Sprint 9 Task 9.5)', () => {
+    const shortRes = planAiSceneQualities({
+      aiSceneIndexes: [0, 1, 2, 3, 4, 5],
+      isLong: false,
+      continuityGroups: [null, null, 'hero', 'hero', null, null],
+      sceneRequirements: [
+        undefined,
+        { editorialRole: 'reveal' },
+        undefined,
+        undefined,
+        { editorialRole: 'clue' },
+        { editorialRole: 'reveal' },
+      ],
+    });
+    expect(shortRes.qualities.filter((q) => q === 'medium')).toHaveLength(MAX_HERO_STILLS_SHORT);
+    // Hook (0) + reveal (1) + clue (4) win the 3 Short medium slots; rest stay low.
+    expect(shortRes.qualities[0]).toBe('medium');
+    expect(shortRes.qualities[1]).toBe('medium');
+    expect(shortRes.qualities[4]).toBe('medium');
+    expect(shortRes.qualities[3]).toBe('low');
+    expect(shortRes.reservedUsd[0]).toBeGreaterThan(shortRes.reservedUsd[3]);
+
+    const longIndexes = Array.from({ length: 30 }, (_, i) => i);
+    const longRes = planAiSceneQualities({
+      aiSceneIndexes: longIndexes,
+      isLong: true,
+      chapterIndexes: longIndexes.map((i) => Math.floor(i / 2)),
+      sceneMeanings: longIndexes.map((i) => ({
+        sceneId: `${Math.floor(i / 2)}:${i % 2}`,
+        narrationSpan: { chapterIndex: Math.floor(i / 2), startWord: 0, endWordExclusive: 5 },
+        purpose: i === 5 ? 'emphasis' : 'illustration',
+      })),
+    });
+    expect(longRes.qualities.filter((q) => q === 'medium')).toHaveLength(MAX_HERO_STILLS_LONG);
+    expect(longRes.qualities[0]).toBe('medium');
+    expect(longRes.qualities[5]).toBe('medium');
   });
 });

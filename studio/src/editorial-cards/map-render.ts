@@ -35,6 +35,15 @@ export function projectEquirectangular(
   return { px, py };
 }
 
+function hexWithAlpha(hex: string, alpha: number): string {
+  const clean = hex.trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return hex;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha)).toFixed(3)})`;
+}
+
 export function drawMapRouteCanvas(
   ctx: SKRSContext2D,
   card: MapRouteCard,
@@ -44,13 +53,9 @@ export function drawMapRouteCanvas(
   fontFamily = 'Montserrat ExtraBold',
   maxVisibleStops?: number,
   transparentBg = false,
+  layerMode: 'full' | 'chrome' | 'stage' = 'full',
 ): Array<{ label: string; px: number; py: number }> {
   validateMapWaypoints(card.waypoints);
-
-  if (!transparentBg) {
-    ctx.fillStyle = palette.bg;
-    ctx.fillRect(0, 0, width, height);
-  }
 
   const safeMarginX = Math.round(width * 0.08);
   const safeTop = Math.round(height * 0.14);
@@ -61,54 +66,97 @@ export function drawMapRouteCanvas(
     width: width - safeMarginX * 2,
     height: height - safeTop - safeBottom,
   };
-
-  // Subtle coordinate graticule
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
-  ctx.lineWidth = 1;
-  for (let lon = -120; lon <= 120; lon += 60) {
-    const { px } = projectEquirectangular(0, lon, mapBox);
-    ctx.beginPath();
-    ctx.moveTo(px, mapBox.y);
-    ctx.lineTo(px, mapBox.y + mapBox.height);
-    ctx.stroke();
-  }
-  for (let lat = -60; lat <= 60; lat += 30) {
-    const { py } = projectEquirectangular(lat, 0, mapBox);
-    ctx.beginPath();
-    ctx.moveTo(mapBox.x, py);
-    ctx.lineTo(mapBox.x + mapBox.width, py);
-    ctx.stroke();
-  }
-
-  // Offline vector landmass polygons
-  ctx.fillStyle = palette.surface;
-  ctx.strokeStyle = palette.border;
-  ctx.lineWidth = 2;
-  for (const poly of LANDMASS_POLYGONS) {
-    ctx.beginPath();
-    poly.forEach(([lon, lat], idx) => {
-      const { px, py } = projectEquirectangular(lat, lon, mapBox);
-      if (idx === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    });
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-  }
-
   const isLong = width > height;
-  if (card.title) {
-    ctx.fillStyle = palette.text;
-    ctx.font = `bold ${isLong ? 48 : 38}px "${fontFamily}"`;
-    ctx.fillText(card.title, safeMarginX, safeTop - 28, mapBox.width);
+
+  if (layerMode !== 'stage') {
+    if (!transparentBg) {
+      ctx.fillStyle = palette.bg;
+      ctx.fillRect(0, 0, width, height);
+    }
+
+    // Subtle coordinate graticule
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+    ctx.lineWidth = 1;
+    for (let lon = -120; lon <= 120; lon += 60) {
+      const { px } = projectEquirectangular(0, lon, mapBox);
+      ctx.beginPath();
+      ctx.moveTo(px, mapBox.y);
+      ctx.lineTo(px, mapBox.y + mapBox.height);
+      ctx.stroke();
+    }
+    for (let lat = -60; lat <= 60; lat += 30) {
+      const { py } = projectEquirectangular(lat, 0, mapBox);
+      ctx.beginPath();
+      ctx.moveTo(mapBox.x, py);
+      ctx.lineTo(mapBox.x + mapBox.width, py);
+      ctx.stroke();
+    }
+
+    // Offline vector landmass polygons (translucent in over-still so underlying visual stays visible)
+    ctx.fillStyle = transparentBg ? hexWithAlpha(palette.surface, 0.68) : palette.surface;
+    ctx.strokeStyle = palette.border;
+    ctx.lineWidth = 2;
+    for (const poly of LANDMASS_POLYGONS) {
+      ctx.beginPath();
+      poly.forEach(([lon, lat], idx) => {
+        const { px, py } = projectEquirectangular(lat, lon, mapBox);
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    if (card.title) {
+      ctx.fillStyle = palette.text;
+      ctx.font = `bold ${isLong ? 48 : 38}px "${fontFamily}"`;
+      ctx.fillText(card.title, safeMarginX, safeTop - 28, mapBox.width);
+    }
+
+    if (layerMode === 'chrome') {
+      return [];
+    }
   }
 
-  const visibleCount = maxVisibleStops !== undefined ? Math.min(card.waypoints.length, maxVisibleStops) : card.waypoints.length;
-  const visibleWaypoints = card.waypoints.slice(0, visibleCount);
-  const points = visibleWaypoints.map((wp) => ({
+  const allPoints = card.waypoints.map((wp) => ({
     label: wp.label,
     ...projectEquirectangular(wp.lat, wp.lon, mapBox),
   }));
+
+  if (layerMode === 'stage') {
+    const idx = Math.max(0, Math.min(allPoints.length - 1, (maxVisibleStops ?? 1) - 1));
+    if ((card.connectRoute ?? true) && idx > 0) {
+      const prev = allPoints[idx - 1];
+      const curr = allPoints[idx];
+      ctx.strokeStyle = '#38BDF8';
+      ctx.lineWidth = 4;
+      ctx.setLineDash([10, 6]);
+      ctx.beginPath();
+      ctx.moveTo(prev.px, prev.py);
+      ctx.lineTo(curr.px, curr.py);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    const p = allPoints[idx];
+    ctx.fillStyle = palette.accent;
+    ctx.beginPath();
+    ctx.arc(p.px, p.py, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = palette.bg;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = palette.text;
+    ctx.font = `bold ${isLong ? 44 : 34}px "${fontFamily}"`;
+    const labelX = Math.min(mapBox.x + mapBox.width - 180, p.px + 14);
+    const labelY = Math.max(mapBox.y + 28, p.py - 10);
+    ctx.fillText(`${idx + 1}. ${p.label}`, labelX, labelY);
+    return [p];
+  }
+
+  const visibleCount = maxVisibleStops !== undefined ? Math.min(card.waypoints.length, maxVisibleStops) : card.waypoints.length;
+  const points = allPoints.slice(0, visibleCount);
 
   if ((card.connectRoute ?? true) && points.length > 1) {
     ctx.strokeStyle = '#38BDF8';

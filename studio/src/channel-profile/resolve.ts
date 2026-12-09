@@ -1,5 +1,6 @@
 import type { ChannelProfileData } from './schema';
 import type { VisualSource } from '../agents/video-generation/plan';
+import { resolveCardPalette, type EditorialCardPalette } from '../editorial-cards/types';
 import { DEFAULT_TTS_VOICE } from '../media';
 import { findFormat, type VideoKind } from '../formats/manifest';
 import { LONG_DEFAULT_SEC, SHORT_DEFAULT_SEC, SHORT_MAX_SEC } from '../formats/video-kind';
@@ -42,6 +43,7 @@ export type ResolvedChannelConfig = {
   visualStylePrompt: string | null;
   visualNegativePrompt: string | null;
   visualSecondsPerStill: number | null; // Task 3 R10; null = Task 8 platform default
+  visualCardPalette: EditorialCardPalette | null;
   audioDefaultVoice: string; // always concrete, like resolveVoice
   audioDefaultMoodTag: string | null;
   titleGuidance: string | null;
@@ -103,6 +105,7 @@ export function resolveChannelConfig(params: {
     visualStylePrompt: p.visual?.stylePrompt ?? null,
     visualNegativePrompt: p.visual?.negativePrompt ?? null,
     visualSecondsPerStill: p.visual?.secondsPerStill ?? null,
+    visualCardPalette: p.visual?.cardPalette ? resolveCardPalette(p.visual.cardPalette) : null,
     audioDefaultVoice:
       params.runOverrideVoice ?? p.audio?.defaultVoice ?? DEFAULT_TTS_VOICE,
     audioDefaultMoodTag: params.runOverrideAudioLayer ?? p.audio?.defaultMoodTag ?? null,

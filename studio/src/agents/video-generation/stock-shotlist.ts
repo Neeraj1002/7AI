@@ -6,6 +6,7 @@ import { env } from '../../config/env';
 import { execFileWithAbort } from '../../run-pipeline/abort-exec';
 import { QUALITY_SPEC } from './quality-spec';
 import { pictureLengthMismatch } from './duration-guards';
+import { buildMotionCardSceneSpec, type MotionCardLayers, type MotionCardTimeline } from '../../editorial-cards';
 import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
 
 // Sprint 4 Task 8 (R5) — the stock-footage path as a shot list: one clip per
@@ -108,6 +109,7 @@ export async function normalizeStockClipToSegment(params: {
   clipSeconds?: number;
   harmonizeEditorial?: boolean;
   extraFilter?: string;
+  motionLayers?: { layers: MotionCardLayers; timeline: MotionCardTimeline };
   signal?: AbortSignal;
 }): Promise<void> {
   const { clipPath, outputPath, width, height, fps, frames } = params;
@@ -115,22 +117,40 @@ export async function normalizeStockClipToSegment(params: {
   const probed = params.clipSeconds ?? await probeSeconds(clipPath).catch(() => targetSec);
   const realSec = Number.isFinite(probed) && probed > 0 ? probed : targetSec;
   const holdSeconds = Math.max(0, targetSec - realSec);
-  const filters = buildNormalizedStockFilters({
+
+  const baseFilters = buildNormalizedStockFilters({
     width,
     height,
     fps,
     holdSeconds,
     harmonizeEditorial: params.harmonizeEditorial,
-    extraFilter: params.extraFilter,
+    extraFilter: params.motionLayers ? undefined : params.extraFilter,
   });
+
+  const extraInputsAndGraph: string[] = [];
+  if (params.motionLayers) {
+    const spec = buildMotionCardSceneSpec({
+      layers: params.motionLayers.layers,
+      timeline: params.motionLayers.timeline,
+      baseLabel: 'base',
+      startInputIndex: 1,
+      fps,
+      durationSec: targetSec,
+      postFadeFilter: params.extraFilter,
+      outLabel: 'outv',
+    });
+    extraInputsAndGraph.push(...spec.inputArgs, '-filter_complex', `[0:v]${baseFilters}[base];${spec.filterGraph}`, '-map', '[outv]');
+  } else {
+    extraInputsAndGraph.push('-vf', baseFilters);
+  }
+
   await execFileWithAbort(env.FFMPEG_PATH, [
     '-y',
     '-i',
     clipPath,
+    ...extraInputsAndGraph,
     '-frames:v',
     String(frames),
-    '-vf',
-    filters,
     '-an',
     '-c:v',
     'libx264',

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { addScenesToChapters, rebalanceShotLengths, SHOT_PLANNING_MARGIN } from './shot-balance';
 import { validateScenePlan } from './scene-mapping';
 import { chapterSceneSlots } from './plan-long';
+import { deriveVisualStockQuery } from './plan';
 import { buildStyledScenePrompts } from './scene-prompts';
 import { classifyHardFailure, TIMING_FAILURE_CODES } from '../video-intelligence/quality-metrics';
 import type { ProductionPlan } from './plan';
@@ -107,6 +108,30 @@ describe('addScenesToChapters (R3: only added scenes need a new picture)', () =>
     const added = ch0Meanings.filter((m) => m.purpose === 'transition');
     expect(added).toHaveLength(1);
     expect(ch0Scenes.some((s) => s.prompt.includes('Ledger showing exact date 1894') && s.prompt.includes('another camera angle'))).toBe(false);
+  });
+
+  it('preserves visual stockQuery on non-critical stock-clip split scenes and derives concise visual queries', () => {
+    const hybridPlan = planFor([2, 2]);
+    hybridPlan.visualSource = 'hybrid';
+    hybridPlan.longScenes![0] = {
+      chapterIndex: 0,
+      words: hybridPlan.longScenes![0].words,
+      prompt: 'Wide composition depicting cargo ships unloading near a misty pier',
+      visualKind: 'stock-clip',
+      stockQuery: 'cargo ships misty pier',
+    };
+    const after = addScenesToChapters(hybridPlan, chapters, [{ chapterIndex: 0, currentCount: 2, neededCount: 3 }]);
+    const ch0Stock = after.longScenes!.filter((s) => s.chapterIndex === 0 && s.visualKind === 'stock-clip');
+    expect(ch0Stock.length).toBeGreaterThanOrEqual(2);
+    expect(ch0Stock.every((s) => s.stockQuery === 'cargo ships misty pier')).toBe(true);
+
+    expect(
+      deriveVisualStockQuery({
+        stockQuery: null,
+        prompt: 'Wide composition showing wooden fishing boats in a quiet harbor at dawn',
+        fallbackTopic: 'Maritime history',
+      }),
+    ).toBe('wooden fishing boats quiet');
   });
 });
 

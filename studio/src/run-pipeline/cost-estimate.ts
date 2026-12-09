@@ -1,6 +1,7 @@
 import { resolvePurpose, resolvePricing } from '../llm';
 import { resolveMediaPurpose, resolveTtsPricing, resolveTranscriptionPricing } from '../media';
 import { resolveAiVisualsPurpose, resolveImagePricing, resolvePlanningStillUsd } from '../ai-visuals/registry';
+import { MAX_HERO_STILLS_LONG, MAX_HERO_STILLS_SHORT } from '../ai-visuals/sizes';
 import type { VideoKind } from '../formats/manifest';
 import { LONG_WORDS_PER_MINUTE } from '../agents/script-generation/long-form';
 import { longStillCount } from '../agents/video-generation/plan-long';
@@ -79,9 +80,13 @@ export function estimateRunCost(params: {
 
   const imageModel = resolveAiVisualsPurpose('still-generation').model;
   const imagePricing = resolveImagePricing(imageModel);
+  const heroCount =
+    stillCount > 0 ? Math.min(stillCount, long ? MAX_HERO_STILLS_LONG : MAX_HERO_STILLS_SHORT) : 0;
+  const heroFraction = stillCount > 0 ? heroCount / stillCount : 0;
   const stillUnitUsd = resolvePlanningStillUsd(imagePricing, {
     landscape: long,
     continuityEditFraction: long ? (params.continuityEditFraction ?? DEFAULT_LONG_CONTINUITY_EDIT_FRACTION) : 0,
+    heroFraction,
   });
   const stillsUsd = stillCount * stillUnitUsd;
   const narrationUsd = words * CHARS_PER_WORD * resolveTtsPricing(resolveMediaPurpose('tts').model).perCharacterUsd;

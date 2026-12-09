@@ -1,8 +1,10 @@
 import fs from 'node:fs/promises';
 import type { TranscriptSegment } from '../media';
-import { normalizeToken } from '../agents/video-generation/captions-ass';
+import { resolveCardLayerTimings } from './motion';
 import { renderEditorialCard } from './render';
 import type { CardFormat, EditorialCardPalette, EditorialCardSpec } from './types';
+
+export { resolveCardLayerTimings };
 
 export type TimedCardLayer = {
   stageIndex: number;
@@ -10,51 +12,6 @@ export type TimedCardLayer = {
   startSec: number;
   endSec: number;
 };
-
-/**
- * Pure timing resolver: aligns each progressive card reveal stage to `whisper-1`
- * word timestamps when available, falling back to even intervals within `[startSec, endSec]`
- * with a guaranteed final hold buffer.
- */
-export function resolveCardLayerTimings(params: {
-  items: string[];
-  startSec: number;
-  endSec: number;
-  words?: TranscriptSegment[];
-}): Array<{ stageIndex: number; startSec: number; endSec: number }> {
-  const { items, startSec, endSec, words } = params;
-  if (items.length === 0 || !(endSec > startSec)) return [];
-  const total = endSec - startSec;
-  const stageStarts: number[] = [startSec];
-
-  const chapterWords = (words ?? []).filter(
-    (w) => w.startMs / 1000 >= startSec - 0.05 && w.startMs / 1000 < endSec,
-  );
-  let searchFrom = 0;
-
-  for (let i = 1; i < items.length; i += 1) {
-    const tokens = items[i].split(/\s+/).map(normalizeToken).filter((t) => t.length >= 3);
-    let matchedSec: number | undefined;
-    if (tokens.length > 0 && chapterWords.length > 0) {
-      for (let j = searchFrom; j < chapterWords.length; j += 1) {
-        if (tokens.includes(normalizeToken(chapterWords[j].text))) {
-          matchedSec = Math.max(stageStarts[i - 1] + 0.35, chapterWords[j].startMs / 1000);
-          searchFrom = j + 1;
-          break;
-        }
-      }
-    }
-    const fallbackSec = startSec + (total * i) / items.length;
-    const clamped = Math.min(endSec - 0.25 * (items.length - i), matchedSec ?? fallbackSec);
-    stageStarts.push(Math.max(stageStarts[i - 1] + 0.2, clamped));
-  }
-
-  return stageStarts.map((s, i) => ({
-    stageIndex: i,
-    startSec: Number(s.toFixed(3)),
-    endSec: Number((i + 1 < stageStarts.length ? stageStarts[i + 1] : endSec).toFixed(3)),
-  }));
-}
 
 function cardStageItems(card: EditorialCardSpec): string[] {
   switch (card.kind) {

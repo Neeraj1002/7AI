@@ -14,9 +14,20 @@ import {
 import { NonTransientStageError } from "../../run-pipeline/retry-with-backoff";
 import { llmUsageContext } from "../../run-pipeline/stage-failure";
 import { countWords, type ScriptChapter } from "../script-generation/long-form";
-import { EditorialCardSpecSchema, type EditorialCardSpec } from "../../editorial-cards";
+import {
+  directivesForChapter,
+  EditorialCardSpecSchema,
+  findMissingBriefDirectives,
+  formatDirectiveComplianceError,
+  inspectRawEditorialCardEntries,
+  parseBriefVisualDirectives,
+  type DirectiveCardRequirement,
+  type EditorialCardKind,
+  type EditorialCardSpec,
+} from "../../editorial-cards";
 import {
   AUDIO_LAYERS,
+  deriveVisualStockQuery,
   FocalBoxSchema,
   ProductionPlanSchema,
   resolvePlannerVisualCues,
@@ -99,7 +110,7 @@ export function allocateStillsToChapters(
   return base;
 }
 
-export const LONG_PLANNER_CONTRACT_VERSION = 4;
+export const LONG_PLANNER_CONTRACT_VERSION = 5;
 export type LongPlanningInputs = {
   chapters: ScriptChapter[]; topic: string; targetSeconds: number;
   secondsPerStill?: number | null; audioLayerOverride?: AudioLayer;
@@ -127,6 +138,7 @@ export function batchReplySchema(ids: string[]) {
         focalBox: FocalBoxSchema.nullable().optional(),
         pacingIntent: z.enum(PACING_INTENTS).nullable().optional(),
         visualKind: z.enum(VISUAL_KINDS).nullable().optional(),
+        stockQuery: z.string().trim().min(1).max(120).nullable().optional(),
       }).strict(),
     ]))).strict(),
     audioLayer: z.enum(AUDIO_LAYERS).optional(),
@@ -156,20 +168,36 @@ const VALID_EDITORIAL_CARD_KINDS = new Set<string>([
 ]);
 
 // If the planner invents an unknown editorialCard.kind (or still returns an invalid card on retry),
-// drop just that card so the scene renders as a normal AI still instead of failing the chapter.
-export function sanitizeSceneEditorialCards(object: unknown, dropAnyInvalidCard = false): void {
+// drop non-mandated optional cards so an unsolicited flourish does not crash the chapter — while
+// protecting brief-mandated card directives so required cards repair or fail loudly instead of vanishing.
+export function sanitizeSceneEditorialCards(
+  object: unknown,
+  dropAnyInvalidCard = false,
+  options?: { protectedKinds?: ReadonlySet<EditorialCardKind> },
+): void {
   if (!object || typeof object !== "object" || !("scenes" in object)) return;
   const scenes = (object as { scenes?: unknown }).scenes;
   if (!scenes || typeof scenes !== "object") return;
+  const protectedKinds = options?.protectedKinds;
+  const hasProtected = Boolean(protectedKinds && protectedKinds.size > 0);
   for (const [sceneId, scene] of Object.entries(scenes as Record<string, unknown>)) {
-    if (!scene || typeof scene !== "object" || !("editorialCard" in scene)) continue;
-    const card = (scene as { editorialCard?: unknown }).editorialCard;
-    if (card == null) continue;
+    if (!scene || typeof scene !== "object") continue;
+    const sObj = scene as { editorialCard?: unknown; visualKind?: unknown };
+    if (!("editorialCard" in sObj) || sObj.editorialCard == null) {
+      if (sObj.visualKind === "editorial-card") sObj.visualKind = "ai-still";
+      continue;
+    }
+    const card = sObj.editorialCard;
     const kind = typeof card === "object" && "kind" in card ? (card as { kind?: unknown }).kind : undefined;
     const unknownKind = typeof kind !== "string" || !VALID_EDITORIAL_CARD_KINDS.has(kind);
-    if ((unknownKind || dropAnyInvalidCard) && !EditorialCardSpecSchema.safeParse(card).success) {
+    const isProtectedKind = typeof kind === "string" && protectedKinds?.has(kind as EditorialCardKind);
+    const mayDropThisAttempt = hasProtected
+      ? (dropAnyInvalidCard && !isProtectedKind)
+      : (unknownKind || dropAnyInvalidCard);
+    if (mayDropThisAttempt && !EditorialCardSpecSchema.safeParse(card).success) {
       console.warn(`[plan-long] dropping invalid editorialCard on ${sceneId}; falling back to standard scene`);
-      (scene as { editorialCard?: unknown }).editorialCard = null;
+      sObj.editorialCard = null;
+      if (sObj.visualKind === "editorial-card") sObj.visualKind = "ai-still";
     }
   }
 }
@@ -186,6 +214,7 @@ export const LongPlanningCheckpointSchema = z.object({
     focalBox: FocalBoxSchema.nullable().optional(),
     pacingIntent: z.enum(PACING_INTENTS).nullable().optional(),
     visualKind: z.enum(VISUAL_KINDS).nullable().optional(),
+    stockQuery: z.string().trim().min(1).max(120).nullable().optional(),
   })),
   audioLayer: z.enum(AUDIO_LAYERS).optional(),
 });
@@ -209,7 +238,10 @@ function sceneAnchors(text: string, count: number): string[] {
 async function planChapter(params: {
   system: string; topic: string; chapter: ScriptChapter; index: number;
   chapterCount: number; titles: string[]; count: number; anchors: string[];
-  offset: number; totalCount: number; allAnchors: string[]; briefVisualCues?: string; fixNotes?: string;
+  offset: number; totalCount: number; allAnchors: string[]; briefVisualCues?: string;
+  chapterDirectives?: DirectiveCardRequirement[];
+  existingChapterCards?: Array<EditorialCardSpec | null | undefined>;
+  fixNotes?: string;
   previousScenes?: Array<{ sceneId: string; words: string; prompt: string }>;
   calls: LLMResponse[]; reusedSceneCount: number; onCall?: (llm: LLMResponse, metadata: LongPlanningCallMetadata) => Promise<void>;
   beforeCall?: () => Promise<void>;
@@ -224,6 +256,7 @@ async function planChapter(params: {
     focalBox?: FocalBoxPlan | null;
     pacingIntent?: PacingIntent | null;
     visualKind?: VisualKind | null;
+    stockQuery?: string | null;
   }[];
   audioLayer?: AudioLayer;
 }> {
@@ -245,7 +278,9 @@ async function planChapter(params: {
     "Required scene slots: " + JSON.stringify(slots),
     "Chapter narration:\n" + params.chapter.text,
     params.briefVisualCues
-      ? "Optional visual/card cues from the brief (reference data only; approved narration always takes priority):\n<brief-visual-cues>\n" +
+      ? (params.chapterDirectives?.length
+          ? "Required visual/card directives from the brief (you MUST compile matching valid \"editorialCard\" entries for this chapter where directed; approved narration always takes priority):\n<brief-visual-cues>\n"
+          : "Optional visual/card cues from the brief (reference data only; approved narration always takes priority):\n<brief-visual-cues>\n") +
         params.briefVisualCues.replace(/<\/brief-visual-cues>/gi, "<\\/brief-visual-cues>") +
         "\n</brief-visual-cues>"
       : "",
@@ -297,9 +332,46 @@ async function planChapter(params: {
         outcome = "duplicate_scene_id";
         rejectDuplicateSceneIds(json, ids);
         outcome = "schema_violation";
-        sanitizeSceneEditorialCards(object, attempt > 1);
+        const protectedKinds = new Set<EditorialCardKind>(
+          (params.chapterDirectives ?? []).map((d) => d.kind),
+        );
+        sanitizeSceneEditorialCards(object, attempt > 1, { protectedKinds });
         const parsed = schema.safeParse(object);
         if (!parsed.success) throw new Error(parsed.error.message);
+        const cardDiagnostics = inspectRawEditorialCardEntries(
+          ids
+            .filter((id) => parsed.data.scenes[id].editorialCard != null)
+            .map((id) => ({
+              location: id,
+              rawCard: parsed.data.scenes[id].editorialCard,
+              format: 'long' as const,
+              captionsEnabled: false,
+            })),
+        );
+        const checkDirectivesInBatch =
+          Boolean(params.chapterDirectives?.length) &&
+          params.offset + params.count >= params.totalCount;
+        const missingBatchDirectives = checkDirectivesInBatch
+          ? findMissingBriefDirectives({
+              directives: {
+                requirements: params.chapterDirectives!,
+                requiredKinds: [...protectedKinds],
+                hasDirectives: true,
+              },
+              editorialCards: [
+                ...(params.existingChapterCards ?? []),
+                ...ids.map((id) => parsed.data.scenes[id].editorialCard ?? null),
+              ],
+            })
+          : [];
+        if (cardDiagnostics.length > 0 || (attempt === 1 && missingBatchDirectives.length > 0)) {
+          throw new Error(
+            formatDirectiveComplianceError({
+              cardIssues: cardDiagnostics,
+              missingDirectives: attempt === 1 ? missingBatchDirectives : [],
+            }),
+          );
+        }
         reply = parsed.data;
         outcome = "accepted";
       } catch (error) {
@@ -328,6 +400,7 @@ async function planChapter(params: {
         ...(reply!.scenes[id].focalBox !== undefined && { focalBox: reply!.scenes[id].focalBox }),
         ...(reply!.scenes[id].pacingIntent !== undefined && { pacingIntent: reply!.scenes[id].pacingIntent }),
         ...(reply!.scenes[id].visualKind !== undefined && { visualKind: reply!.scenes[id].visualKind }),
+        ...(reply!.scenes[id].stockQuery !== undefined && { stockQuery: reply!.scenes[id].stockQuery }),
       })),
       audioLayer: reply.audioLayer,
     };
@@ -348,6 +421,7 @@ export function longPlanningInputHash(params: LongPlanningInputs, version = LONG
   const counts = allocateStillsToChapters(params.chapters, longStillCount(params.targetSeconds, params.secondsPerStill));
   return createHash("sha256").update(JSON.stringify({ version, direction: params.direction ?? null, chapters: params.chapters, topic: params.topic, counts,
     visualStyle: params.visualStyle ?? null,
+    ...(version >= 5 ? { visualSource: params.visualSource ?? 'ai-stills' } : {}),
     ...(params.visualNegativePrompt !== undefined ? { visualNegativePrompt: params.visualNegativePrompt } : {}),
     ...(params.safetyNegatives !== undefined ? { safetyNegatives: params.safetyNegatives } : {}),
     scriptGuide: params.scriptGuide ?? null,
@@ -363,7 +437,7 @@ export function reusableLongPlanningCheckpoint(params: LongPlanningInputs, value
   const saved = LongPlanningCheckpointSchema.safeParse(value);
   if (!saved.success || !Object.keys(saved.data.scenes).length) return undefined;
   const version = saved.data.contractVersion ?? 2;
-  if ((legacyOnly && version !== 2) || ![2, 3, LONG_PLANNER_CONTRACT_VERSION].includes(version)
+  if ((legacyOnly && version !== 2) || ![2, 3, 4, LONG_PLANNER_CONTRACT_VERSION].includes(version)
     || saved.data.inputHash !== longPlanningInputHash(params, version)) return undefined;
   const counts = allocateStillsToChapters(params.chapters, longStillCount(params.targetSeconds, params.secondsPerStill));
   const anchors = params.chapters.map((c, i) => sceneAnchors(c.text, counts[i]));
@@ -418,6 +492,7 @@ export async function planLongVideoProduction(params: {
   const total = longStillCount(params.targetSeconds, params.secondsPerStill);
   const counts = allocateStillsToChapters(params.chapters, total);
   const resolvedVisualCues = resolvePlannerVisualCues(params);
+  const directives = parseBriefVisualDirectives(resolvedVisualCues);
   const titles = params.chapters.map((c) => c.title);
   const saved = reusableLongPlanningCheckpoint(params, params.checkpoint);
   const reusedSceneCount = saved ? Object.keys(saved.scenes).length : 0;
@@ -452,12 +527,18 @@ export async function planLongVideoProduction(params: {
           }).filter((s): s is NonNullable<typeof s> => s !== null)
         : undefined;
       try {
+        const chapterDirectives = directivesForChapter(directives, i, params.chapters.length);
+        const existingChapterCards = Array.from({ length: offset }, (_, slot) =>
+          checkpoint.scenes[key(slot)]?.editorialCard ?? null,
+        );
         reply = await planChapter({
           system: buildSystemPrompt({ ...params, audioLayerOverride: audioLayer }),
           topic: params.topic, chapter: params.chapters[i], index: i,
           chapterCount: params.chapters.length, titles, count, offset,
           totalCount: counts[i], allAnchors: anchors, anchors: anchors.slice(offset, offset + count),
           briefVisualCues: resolvedVisualCues,
+          chapterDirectives,
+          existingChapterCards,
           fixNotes: params.fixNotes,
           ...(batchPreviousScenes?.length && { previousScenes: batchPreviousScenes }),
           calls, reusedSceneCount, onCall: params.onCall, beforeCall: params.beforeCall, retryGuard: params.retryGuard,
@@ -480,6 +561,7 @@ export async function planLongVideoProduction(params: {
           ...(scene.focalBox !== undefined && { focalBox: scene.focalBox }),
           ...(scene.pacingIntent !== undefined && { pacingIntent: scene.pacingIntent }),
           ...(scene.visualKind !== undefined && { visualKind: scene.visualKind }),
+          ...(scene.stockQuery !== undefined && { stockQuery: scene.stockQuery }),
         };
       });
       audioLayer ??= reply.audioLayer;
@@ -502,22 +584,32 @@ export async function planLongVideoProduction(params: {
         ? 'explanatory-hold'
         : (savedScene.pacingIntent ?? defaultPacingIntentForScene(i, slot, purpose));
       const isCritical = hasCard || resolvedRequirements?.some((r) => r.sceneId === key(slot) && (r.editorialRole === 'clue' || r.editorialRole === 'reveal' || r.textMode === 'overlay' || Boolean(r.exactText?.length)));
+      const fallbackKind = savedScene.visualKind === 'editorial-card' ? 'ai-still' : savedScene.visualKind;
       const visualKind = resolveSceneVisualKind({
         visualSource: requestedVisualSource,
         plannedKind: hasCard
           ? 'editorial-card'
-          : (savedScene.visualKind ?? (requestedVisualSource === 'hybrid' && !isCritical && (purpose === 'context' || purpose === 'transition') ? 'stock-clip' : 'ai-still')),
+          : (fallbackKind ?? (requestedVisualSource === 'hybrid' && !isCritical && (purpose === 'context' || purpose === 'transition') ? 'stock-clip' : 'ai-still')),
         isCritical,
         hasEditorialCard: hasCard,
+        allowStockBroll: !isCritical,
         purpose,
       });
+      const stockQuery =
+        requestedVisualSource === 'hybrid' && visualKind === 'stock-clip'
+          ? deriveVisualStockQuery({
+              stockQuery: savedScene.stockQuery,
+              prompt: savedScene.prompt,
+              fallbackTopic: params.topic,
+            })
+          : undefined;
       scenes.push({
         chapterIndex: i,
         words: savedScene.words,
         prompt: savedScene.prompt,
         pacingIntent,
         ...(requestedVisualSource === 'hybrid'
-          ? { visualKind, ...(visualKind === 'stock-clip' ? { stockQuery: savedScene.words } : {}) }
+          ? { visualKind, ...(stockQuery ? { stockQuery } : {}) }
           : savedScene.visualKind
             ? { visualKind }
             : {}),
@@ -546,5 +638,16 @@ export async function planLongVideoProduction(params: {
     rationale: `Planned chapter by chapter (${counts.join(", ")} stills per chapter, ${total} requested).`,
   });
   validateEditorialPlanCards(plan, 'long', channelPolicy);
+  const missingDirectives = findMissingBriefDirectives({
+    directives,
+    editorialCards: plan.editorialCards,
+    sceneChapterIndexes: plan.longScenes?.map((s) => s.chapterIndex),
+    chapterCount: params.chapters.length,
+  });
+  if (missingDirectives.length > 0) {
+    throw new NonTransientStageError(
+      `Brief visual directive compilation failed: ${formatDirectiveComplianceError({ cardIssues: [], missingDirectives })}`,
+    );
+  }
   return { plan, calls };
 }

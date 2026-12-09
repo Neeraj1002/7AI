@@ -187,8 +187,8 @@ export function kenBurnsFilter(params: {
     // Fast, zero-softening exact-pixel framing for clue, reveal, and overlay scenes.
     return `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},fps=${profile.fps},format=${QUALITY_SPEC.video.pixFmt}`;
   }
-  // 2x the output: real headroom for the zoom without softening.
-  const pre = `scale=${w * 2}:${h * 2}:force_original_aspect_ratio=increase,crop=${w * 2}:${h * 2}`;
+  // 3x rgb24 upscale before zoompan eliminates YUV420p mod-2 chroma snapping jitter and softens nothing.
+  const pre = `format=rgb24,scale=${w * 3}:${h * 3}:force_original_aspect_ratio=increase:flags=bilinear,crop=${w * 3}:${h * 3}`;
   const norm = focalBox ? normalizeFocalBox(focalBox) : undefined;
   const cx = norm ? ((norm.x0 + norm.x1) / 2).toFixed(4) : null;
   const cy = norm ? ((norm.y0 + norm.y1) / 2).toFixed(4) : null;
@@ -200,22 +200,24 @@ export function kenBurnsFilter(params: {
     : `y='ih/2-(ih/zoom/2)'`;
   const common = `d=${frames}:s=${w}x${h}:fps=${profile.fps}`;
   const safeFrames = Math.max(1, frames);
-  const ease = `(0.5-0.5*cos(PI*on/${safeFrames}))`;
+  // Linear-cosine blended curve moves immediately on frame 1 (no frozen cosine dead-zone ramp at scene start).
+  const tNorm = `(on/${safeFrames})`;
+  const ease = `(0.35*${tNorm}+0.65*(0.5-0.5*cos(PI*${tNorm})))`;
   let zoompan: string;
   if (move === 'push-in') {
-    zoompan = `zoompan=z='1+0.15*${ease}':${targetX}:${targetY}:${common}`;
+    zoompan = `zoompan=z='1+0.18*${ease}':${targetX}:${targetY}:${common}`;
   } else if (move === 'pull-out') {
-    zoompan = `zoompan=z='1.15-0.15*${ease}':${targetX}:${targetY}:${common}`;
+    zoompan = `zoompan=z='1.18-0.18*${ease}':${targetX}:${targetY}:${common}`;
   } else if (move === 'pan-right') {
-    zoompan = `zoompan=z='1.12':x='(iw-iw/zoom)*${ease}':${targetY}:${common}`;
+    zoompan = `zoompan=z='1.16':x='(iw-iw/zoom)*${ease}':${targetY}:${common}`;
   } else if (move === 'pan-left') {
-    zoompan = `zoompan=z='1.12':x='(iw-iw/zoom)*(1-${ease})':${targetY}:${common}`;
+    zoompan = `zoompan=z='1.16':x='(iw-iw/zoom)*(1-${ease})':${targetY}:${common}`;
   } else if (move === 'subtle-drift') {
-    const driftX = `x='max(0,min(iw-iw/zoom,iw*(0.48+0.04*(on/${safeFrames}))-(iw/zoom/2)))'`;
-    const driftY = `y='max(0,min(ih-ih/zoom,ih*(0.48+0.04*(on/${safeFrames}))-(ih/zoom/2)))'`;
-    zoompan = `zoompan=z='1.04+0.05*(on/${safeFrames})':${driftX}:${driftY}:${common}`;
+    const driftX = `x='max(0,min(iw-iw/zoom,iw*(0.46+0.08*(on/${safeFrames}))-(iw/zoom/2)))'`;
+    const driftY = `y='max(0,min(ih-ih/zoom,ih*(0.46+0.08*(on/${safeFrames}))-(ih/zoom/2)))'`;
+    zoompan = `zoompan=z='1.05+0.07*(on/${safeFrames})':${driftX}:${driftY}:${common}`;
   } else {
-    // reveal-punch: hold at 1.02x until disclosureOffsetSec, then 0.35s cubic ease-out push to 1.10x
+    // reveal-punch: hold at 1.02x until disclosureOffsetSec, then 0.35s cubic ease-out push to 1.12x
     const durationSec = safeFrames / Math.max(1, profile.fps);
     const punchDurSec = Math.min(0.35, Math.max(0.1, durationSec * 0.4));
     const offsetSec = Math.max(
@@ -226,7 +228,7 @@ export function kenBurnsFilter(params: {
     const punchFrames = Math.max(1, Math.round(punchDurSec * profile.fps));
     const punchProg = `min(1,max(0,(on-${startFrame})/${punchFrames}))`;
     const cubicEase = `(1-pow(1-${punchProg},3))`;
-    zoompan = `zoompan=z='1.02+0.08*${cubicEase}':${targetX}:${targetY}:${common}`;
+    zoompan = `zoompan=z='1.02+0.10*${cubicEase}':${targetX}:${targetY}:${common}`;
   }
   return `${pre},${zoompan},format=${QUALITY_SPEC.video.pixFmt}`;
 }

@@ -8,7 +8,13 @@ import { renderProfileFor } from '../agents/video-generation/render-profile';
 import { buildScenePromptForRequirement, type SceneStyle } from '../agents/video-generation/scene-prompts';
 import { composeTextOverlay, verifyComposedOverlay } from '../agents/video-generation/text-overlay';
 import { joinAndMux, probeSeconds, renderChapterSegments } from '../agents/video-generation/long-render';
-import { buildKenBurnsVideo, type VideoGenerationResult } from '../agents/video-generation';
+import { buildKenBurnsVideo, renderShortStillOrCardSegment, type VideoGenerationResult } from '../agents/video-generation';
+import {
+  planMotionCardTimeline,
+  renderMotionCardLayers,
+  resolveCardCompositeMode,
+  type EditorialCardPalette,
+} from '../editorial-cards';
 import { buildSceneFramingHint } from '../agents/video-generation/framing';
 import { QUALITY_SPEC } from '../agents/video-generation/quality-spec';
 import type { ProductionPlan } from '../agents/video-generation/plan';
@@ -33,6 +39,7 @@ export type ExecuteRepairParams = {
   prepared: PreparedRepair;
   baselineOutput: VideoGenerationResult['output'];
   sceneStyle: SceneStyle;
+  visualCardPalette?: EditorialCardPalette | null;
   replacement: (styledPrompt: string, sceneIndex: number, sceneId?: string) => Promise<Replacement>;
   guard?: () => Promise<void>;
   onReceipt?: (receipt: RepairReceipt) => Promise<void>;
@@ -359,17 +366,56 @@ export async function executeVisualRepair(params: ExecuteRepairParams): Promise<
     }),
   };
   const videoPath = path.join(outputDir, `${receipt.repairAttempt}.mp4`);
+  const parsedTranscript = await fs.readFile(prepared.transcriptPath, 'utf8')
+    .then((t) => JSON.parse(t) as { segments?: Array<{ text: string; startMs: number; endMs: number }> })
+    .catch(() => ({ segments: [] }));
+  const transcriptWords = parsedTranscript.segments ?? [];
   let frameCount: number;
   if (isLong) {
     // Task 3's chapter signature includes content SHA-256, so only the selected
     // chapter(s) are rebuilt; existing unaffected chapter segments retain identity.
     const chapters = buildLongRepairChapterPlans({ mapping: repairedMapping, plan });
+    if (plan.editorialCards?.some(Boolean)) {
+      const animDir = path.join(outputDir, 'work', 'animated-cards');
+      for (const ch of chapters) {
+        for (const sc of ch.scenes) {
+          const card = plan.editorialCards[sc.sceneIndex];
+          if (!card) continue;
+          const mapped = repairedMapping.scenes[sc.sceneIndex];
+          const durSec = mapped ? Math.max(0.5, mapped.endSec - mapped.startSec) : sc.frames / profile.fps;
+          const sceneWords = mapped
+            ? transcriptWords
+                .filter((w) => w.startMs / 1000 >= mapped.startSec - 0.05 && w.startMs / 1000 < mapped.endSec)
+                .map((w) => ({
+                  text: w.text,
+                  startMs: Math.max(0, Math.round(w.startMs - mapped.startSec * 1000)),
+                  endMs: Math.max(0, Math.round(w.endMs - mapped.startSec * 1000)),
+                }))
+            : [];
+          const compositeMode = resolveCardCompositeMode(card);
+          const layers = await renderMotionCardLayers({
+            card,
+            format: 'long',
+            compositeMode,
+            palette: params.visualCardPalette ?? undefined,
+            cacheDir: animDir,
+          });
+          const timelinePlan = planMotionCardTimeline({
+            card,
+            durationSec: durSec,
+            sceneStartSec: 0,
+            wordTimestamps: sceneWords,
+          });
+          sc.motionLayers = { layers, timeline: timelinePlan };
+        }
+      }
+    }
     const chapterPaths = await renderChapterSegments({ chapters,
       workDir: path.join(outputDir, 'work', 'segments'), profile });
     for (const segment of prepared.unchangedChapters) {
       await verifyFile(segment.path, segment.sha256, 'unchanged chapter');
     }
-    const joined = await joinAndMux({ chapterPaths, audioPath: prepared.audioPath,
+    const joined = await joinAndMux({ chapterPaths, chapters, profile, audioPath: prepared.audioPath,
       workDir: path.join(outputDir, 'work'), outputPath: videoPath });
     if (joined.frameCount !== mapping.scenes[mapping.scenes.length - 1].frameEndExclusive) {
       throw new NonTransientStageError('Repair changed total frame count');
@@ -377,19 +423,57 @@ export async function executeVisualRepair(params: ExecuteRepairParams): Promise<
     frameCount = joined.frameCount;
   } else {
     const stillsVideoPath = path.join(outputDir, `${receipt.repairAttempt}-stills.mp4`);
-    await buildKenBurnsVideo({
-      stills: repairedMapping.scenes.map((scene, i) => ({
-        imagePath: scene.imagePath,
-        durationSeconds: Math.max(0.1, scene.endSec - scene.startSec),
-        framingHint: buildSceneFramingHint({
-          sceneMeaning: plan.sceneMeanings?.scenes[i],
-          sceneRequirement: plan.sceneRequirements?.[i],
-          editorialCard: plan.editorialCards?.[i],
-        }),
-        ...(plan.focalBoxes?.[i] && { focalBox: plan.focalBoxes[i]! }),
-      })),
-      outputPath: stillsVideoPath,
-    });
+    if (plan.editorialCards?.some(Boolean)) {
+      const animCacheDir = path.join(outputDir, 'animated-cards');
+      const segPaths: string[] = [];
+      for (let i = 0; i < repairedMapping.scenes.length; i += 1) {
+        const scene = repairedMapping.scenes[i];
+        const segPath = path.join(outputDir, `${receipt.repairAttempt}-repair-seg-${i}.mp4`);
+        const tempStillVideoPath = path.join(outputDir, `${receipt.repairAttempt}-repair-base-${i}.mp4`);
+        const durSec = Math.max(0.1, scene.endSec - scene.startSec);
+        const frames = Math.max(1, scene.frameEndExclusive - scene.frameStart);
+        await renderShortStillOrCardSegment({
+          imagePath: scene.imagePath,
+          segPath,
+          tempStillVideoPath,
+          animCacheDir,
+          durSec,
+          frames,
+          framingHint: buildSceneFramingHint({
+            sceneMeaning: plan.sceneMeanings?.scenes[i],
+            sceneRequirement: plan.sceneRequirements?.[i],
+            editorialCard: plan.editorialCards?.[i],
+          }),
+          focalBox: plan.focalBoxes?.[i] ?? undefined,
+          card: plan.editorialCards?.[i],
+          cardPalette: params.visualCardPalette,
+          captionsEnabled: Boolean(prepared.subtitlesPath),
+          windowStartMs: Math.round(scene.startSec * 1000),
+          windowEndMs: Math.round(scene.endSec * 1000),
+          timedWords: transcriptWords,
+        });
+        segPaths.push(segPath);
+      }
+      const listPath = `${stillsVideoPath}.concat.txt`;
+      await fs.writeFile(listPath, segPaths.map((p) => `file '${p.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`).join('\n'), 'utf-8');
+      await execFileAsync(env.FFMPEG_PATH, ['-y', '-f', 'concat', '-safe', '0', '-i', listPath, '-c', 'copy', stillsVideoPath]);
+      await fs.unlink(listPath).catch(() => undefined);
+      await Promise.all(segPaths.map((p) => fs.unlink(p).catch(() => undefined)));
+    } else {
+      await buildKenBurnsVideo({
+        stills: repairedMapping.scenes.map((scene, i) => ({
+          imagePath: scene.imagePath,
+          durationSeconds: Math.max(0.1, scene.endSec - scene.startSec),
+          framingHint: buildSceneFramingHint({
+            sceneMeaning: plan.sceneMeanings?.scenes[i],
+            sceneRequirement: plan.sceneRequirements?.[i],
+            editorialCard: plan.editorialCards?.[i],
+          }),
+          ...(plan.focalBoxes?.[i] && { focalBox: plan.focalBoxes[i]! }),
+        })),
+        outputPath: stillsVideoPath,
+      });
+    }
     const savedArgs = prepared.ffmpegArgsPath
       ? await fs.readFile(prepared.ffmpegArgsPath, 'utf8').then(t => JSON.parse(t) as { filterGraphs?: { video?: string } }).catch(() => undefined)
       : undefined;

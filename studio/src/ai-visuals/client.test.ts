@@ -3,7 +3,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { stillCacheKey, stillCachePath } from './cache';
-import { STILL_QUALITY } from './sizes';
+import {
+  MAX_HERO_STILLS_LONG,
+  MAX_HERO_STILLS_SHORT,
+  resolveSceneQualities,
+  STILL_QUALITY,
+} from './sizes';
 
 // Sprint 2 Task 2 (E1) — mocked-client test, same rigor as media/client.test.ts's
 // TTS-voice test: asserts the exact object passed to the real OpenAI SDK
@@ -334,5 +339,60 @@ describe('reference-anchored visual continuity (Sprint 6 Task 10, G8)', () => {
     expect(imagesEditMock).not.toHaveBeenCalled();
     expect(res.skippedPromptCount).toBe(2);
     expect(res.imagePaths).toHaveLength(1);
+  });
+});
+
+describe('tiered scene quality routing (Sprint 9 Task 9.5)', () => {
+  beforeEach(() => {
+    imagesGenerateMock.mockReset();
+    imagesEditMock.mockReset();
+  });
+
+  it('routes perSceneQuality per scene across both generate and edit calls', async () => {
+    imagesGenerateMock.mockResolvedValue({
+      data: [{ b64_json: Buffer.from('anchor-medium').toString('base64') }],
+    });
+    imagesEditMock.mockResolvedValue({
+      data: [{ b64_json: Buffer.from('dep-medium').toString('base64') }],
+    });
+
+    await generateStillsViaProvider({
+      scenePrompts: ['hook scene', 'followup close-up', 'closing wide'],
+      sceneRefs: [{ continuityGroup: 'hero' }, { continuityGroup: 'hero' }, undefined],
+      perSceneQuality: ['medium', 'medium', 'low'],
+      model: 'gpt-image-2.5-flare-2026-09-08',
+    });
+
+    expect(imagesGenerateMock).toHaveBeenNthCalledWith(1, expect.objectContaining({ quality: 'medium' }));
+    expect(imagesEditMock).toHaveBeenNthCalledWith(1, expect.objectContaining({ quality: 'medium' }));
+    expect(imagesGenerateMock).toHaveBeenNthCalledWith(2, expect.objectContaining({ quality: 'low' }));
+  });
+
+  it('caps hero medium stills at MAX_HERO_STILLS_SHORT/LONG and prioritizes hook, reveal/clue, emphasis/anchor, then chapter openers', () => {
+    const shortQualities = resolveSceneQualities({
+      count: 10,
+      isLong: false,
+      reasons: [
+        { isHook: true },
+        { isChapterStart: true },
+        { purpose: 'emphasis' },
+        { editorialRole: 'reveal' },
+        { editorialRole: 'clue' },
+        { isContinuityAnchor: true },
+      ],
+    });
+    expect(shortQualities.filter((q) => q === 'medium')).toHaveLength(MAX_HERO_STILLS_SHORT);
+    // Score order: idx 0 (hook=5), idx 3 (reveal=4), idx 4 (clue=4) win the 3 Short slots.
+    expect(shortQualities[0]).toBe('medium');
+    expect(shortQualities[3]).toBe('medium');
+    expect(shortQualities[4]).toBe('medium');
+    expect(shortQualities[1]).toBe('low');
+
+    const longQualities = resolveSceneQualities({
+      count: 40,
+      isLong: true,
+      reasons: Array.from({ length: 40 }, (_, i) => ({ isChapterStart: i % 2 === 0 })),
+    });
+    expect(longQualities.filter((q) => q === 'medium')).toHaveLength(MAX_HERO_STILLS_LONG);
   });
 });

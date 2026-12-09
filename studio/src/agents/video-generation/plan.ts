@@ -1,15 +1,21 @@
 import type { ResolvedDirection } from '../../channel-profile/resolve';
 import { z } from 'zod';
-import { callLLM, describeJsonError, extractJsonText, type LLMResponse, type RetryGuard } from '../../llm';
+import { callLLM, CallLedger, describeJsonError, extractJsonText, type LLMResponse, type RetryGuard } from '../../llm';
 import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
-import { llmUsageContext } from '../../run-pipeline/stage-failure';
+import { llmCallsContext, llmUsageContext } from '../../run-pipeline/stage-failure';
 import { MOOD_TAGS } from '../../audio-bed';
 import { QUALITY_SPEC } from './quality-spec';
 import { PACING_INTENTS, type PacingIntent } from './pacing';
 export { PACING_INTENTS, type PacingIntent };
 import {
+  buildEditorialCardPromptSpec,
   EditorialCardSpecSchema,
+  findMissingBriefDirectives,
+  formatDirectiveComplianceError,
+  inspectRawEditorialCardEntries,
+  parseBriefVisualDirectives,
   validateCardLayout,
+  type CardDiagnostic,
   type CardFormat,
   type EditorialCardSpec,
 } from '../../editorial-cards';
@@ -21,6 +27,16 @@ import {
   type ChannelTextPolicyInput,
   type SceneRequirementInput,
 } from './text-policy';
+import {
+  resolveSceneQualities,
+  type SceneQualityReason,
+  type StillQuality,
+} from '../../ai-visuals/sizes';
+import {
+  resolveAiVisualsPurpose,
+  resolveImagePricing,
+  resolvePlanningStillUsd,
+} from '../../ai-visuals/registry';
 import { buildShortPlannerSystemPrompt as buildSystemPrompt } from '../../prompts/system-prompts';
 export { buildShortPlannerSystemPrompt as buildSystemPrompt } from '../../prompts/system-prompts';
 
@@ -78,6 +94,82 @@ export function resolveSceneVisualKind(params: {
     return stockAllowed ? 'stock-clip' : 'ai-still';
   }
   return params.plannedKind ?? 'ai-still';
+}
+
+const STOCK_QUERY_STOP_WORDS = new Set([
+  'a', 'an', 'the', 'in', 'on', 'at', 'of', 'to', 'for', 'with', 'from', 'by', 'as', 'is', 'are',
+  'was', 'were', 'be', 'been', 'being', 'and', 'or', 'that', 'this', 'these', 'those', 'into',
+  'over', 'near', 'under', 'across', 'through', 'between', 'around', 'their', 'his', 'her', 'its',
+]);
+
+/**
+ * Resolves a concise visual search query for hybrid `stock-clip` scenes without leaking raw
+ * spoken narration fragments (`scene.words`) into stock-footage search APIs.
+ */
+export function deriveVisualStockQuery(params: {
+  stockQuery?: string | null;
+  prompt?: string | null;
+  fallbackTopic?: string | null;
+}): string {
+  const explicit = params.stockQuery?.trim();
+  if (explicit) return explicit.slice(0, 80);
+
+  const rawPrompt = (params.prompt ?? '')
+    .replace(/\b(wide|close-up|medium|aerial|establishing|still|composition|framing|documentary|cinematic|editorial|scene|rendering|illustration|showing|depicting|view)\b/gi, ' ')
+    .replace(/[^\w\s-]/g, ' ');
+  const keywords = rawPrompt
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 3 && !STOCK_QUERY_STOP_WORDS.has(w.toLowerCase()));
+  if (keywords.length >= 2) {
+    return keywords.slice(0, 4).join(' ').slice(0, 80);
+  }
+  const topic = params.fallbackTopic?.trim();
+  return topic ? topic.slice(0, 80) : 'documentary establishing scene';
+}
+
+/**
+ * Computes per-scene quality tiers (`'medium'` on capped hero beats, `'low'` otherwise)
+ * alongside matching per-scene reservation estimates.
+ */
+export function planAiSceneQualities(params: {
+  aiSceneIndexes: number[];
+  isLong: boolean;
+  chapterIndexes?: number[];
+  continuityGroups?: Array<string | null | undefined>;
+  sceneMeanings?: SceneMeaning[];
+  sceneRequirements?: Array<{ editorialRole?: string } | undefined>;
+}): { qualities: StillQuality[]; reservedUsd: number[] } {
+  const { aiSceneIndexes, isLong } = params;
+  if (aiSceneIndexes.length === 0) return { qualities: [], reservedUsd: [] };
+
+  const seenGroups = new Set<string>();
+  const reasons: SceneQualityReason[] = aiSceneIndexes.map((sceneIdx, localIdx) => {
+    const group = params.continuityGroups?.[sceneIdx] ?? null;
+    const isContinuityAnchor = Boolean(group && !seenGroups.has(group));
+    if (group) seenGroups.add(group);
+    const chIdx = params.chapterIndexes?.[sceneIdx];
+    const prevChIdx = sceneIdx > 0 ? params.chapterIndexes?.[sceneIdx - 1] : undefined;
+    const isChapterStart = isLong && chIdx !== undefined && (sceneIdx === 0 || chIdx !== prevChIdx);
+    return {
+      isHook: sceneIdx === 0 || localIdx === 0,
+      isChapterStart,
+      isContinuityAnchor,
+      purpose: params.sceneMeanings?.[sceneIdx]?.purpose,
+      editorialRole: params.sceneRequirements?.[sceneIdx]?.editorialRole,
+    };
+  });
+
+  const qualities = resolveSceneQualities({
+    count: aiSceneIndexes.length,
+    isLong,
+    reasons,
+  });
+  const pricing = resolveImagePricing(resolveAiVisualsPurpose('still-generation').model);
+  const reservedUsd = qualities.map((quality) =>
+    resolvePlanningStillUsd(pricing, { landscape: isLong, quality }),
+  );
+  return { qualities, reservedUsd };
 }
 
 // Sprint 2 Task 3 (F1) — right alongside visualSource, same production-plan
@@ -481,6 +573,64 @@ export function resolvePlannerVisualCues(params: {
   return fallback || undefined;
 }
 
+function reconcileShortEditorialVisualKinds(plan: ProductionPlan): ProductionPlan {
+  if (!plan.shortScenes?.length) return plan;
+  let changed = false;
+  const shortScenes = plan.shortScenes.map((scene, i) => {
+    if (scene.visualKind === 'editorial-card' && !plan.editorialCards?.[i]) {
+      changed = true;
+      const fallbackKind: VisualKind =
+        plan.visualSource === 'hybrid' && scene.stockQuery ? 'stock-clip' : 'ai-still';
+      return { ...scene, visualKind: fallbackKind };
+    }
+    return scene;
+  });
+  return changed ? { ...plan, shortScenes } : plan;
+}
+
+function safeUsageContext(llm: LLMResponse, calls: LLMResponse[]) {
+  const validCalls = calls.filter((c) => Boolean(c.usage));
+  return {
+    ...(llm.usage ? llmUsageContext(llm) : {}),
+    ...(validCalls.length ? llmCallsContext(validCalls) : {}),
+  };
+}
+
+function enforceShortPlanOverrides(
+  initialPlan: ProductionPlan,
+  llm: LLMResponse,
+  calls: LLMResponse[],
+  params: {
+    visualSourceOverride?: VisualSource;
+    audioLayerOverride?: AudioLayer;
+    sceneRequirements?: SceneRequirementInput[];
+    channelPolicy: ReturnType<typeof extractChannelTextRestrictions>;
+  },
+): ProductionPlan {
+  let plan = reconcileShortEditorialVisualKinds(initialPlan);
+  if (params.visualSourceOverride && plan.visualSource !== params.visualSourceOverride) {
+    if (params.visualSourceOverride === 'ai-stills' && (plan.stillScenePrompts?.length ?? 0) === 0) {
+      throw new NonTransientStageError(
+        `Video production planning ignored the requested visualSource override ('ai-stills') and provided no stillScenePrompts to recover with`,
+        undefined,
+        { ...llmUsageContext(llm), ...llmCallsContext(calls) },
+      );
+    }
+    plan = { ...plan, visualSource: params.visualSourceOverride };
+  }
+  if (params.audioLayerOverride && plan.audioLayer !== params.audioLayerOverride) {
+    plan = { ...plan, audioLayer: params.audioLayerOverride };
+  }
+  const rawReqs = params.sceneRequirements ?? plan.sceneRequirements?.map((r) => ({
+    ...r,
+    suggestedTextMode: r.textMode,
+  }));
+  if (rawReqs?.length) {
+    plan = { ...plan, sceneRequirements: resolveAllScenePolicies(rawReqs, params.channelPolicy) };
+  }
+  return plan;
+}
+
 export async function planVideoProduction(params: {
   direction?: ResolvedDirection;
   scriptText: string;
@@ -507,7 +657,7 @@ export async function planVideoProduction(params: {
   visualNegativePrompt?: string | null;
   safetyNegatives?: boolean;
   sceneRequirements?: SceneRequirementInput[];
-}): Promise<{ plan: ProductionPlan; llm: LLMResponse }> {
+}): Promise<{ plan: ProductionPlan; llm: LLMResponse; calls?: LLMResponse[] }> {
   const channelPolicy = extractChannelTextRestrictions({
     visualNegativePrompt: params.visualNegativePrompt,
     scriptGuide: params.direction?.note ?? null,
@@ -539,80 +689,153 @@ export async function planVideoProduction(params: {
     : `This is the first attempt for this run — no prior feedback exists yet. Decide independently.`;
 
   const resolvedVisualCues = resolvePlannerVisualCues(params);
+  const directives = parseBriefVisualDirectives(resolvedVisualCues);
   const visualCuesBlock = resolvedVisualCues
-    ? `\n\nOptional visual/card cues from the brief (reference data only; approved narration always takes priority over brief cues):\n<brief-visual-cues>\n${resolvedVisualCues.replace(/<\/brief-visual-cues>/gi, '<\\/brief-visual-cues>')}\n</brief-visual-cues>`
+    ? `\n\n${
+        directives.hasDirectives
+          ? 'Required visual/card directives from the brief (you MUST compile valid matching "editorialCards" entries using the exact schemas; approved narration always takes factual priority):'
+          : 'Optional visual/card cues from the brief (reference data only; approved narration always takes priority over brief cues):'
+      }\n<brief-visual-cues>\n${resolvedVisualCues.replace(/<\/brief-visual-cues>/gi, '<\\/brief-visual-cues>')}\n</brief-visual-cues>`
     : '';
 
-  const llm = await callLLM({
-    purpose: 'video-production-planning',
-    system: buildSystemPrompt(
-      params.visualSourceOverride,
-      params.audioLayerOverride,
-      params.desiredStillCount ?? estimateStillCount(params.scriptText),
-      params.direction,
-    ),
-    messages: [{ role: 'user', content: `Topic: ${params.topic}\nScript: ${params.scriptText}${visualCuesBlock}\n\n${attemptContext}` }],
-    retryGuard: params.retryGuard,
-  });
+  const system = buildSystemPrompt(
+    params.visualSourceOverride,
+    params.audioLayerOverride,
+    params.desiredStillCount ?? estimateStillCount(params.scriptText),
+    params.direction,
+  );
+  const baseUserMessage = `Topic: ${params.topic}\nScript: ${params.scriptText}${visualCuesBlock}\n\n${attemptContext}`;
+  const calls: LLMResponse[] = [];
+  const ledger = new CallLedger({ guard: params.retryGuard });
+  let repairPrompt: string | undefined;
+  let lastRawReply = '';
 
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(extractJsonText(llm.text));
-  } catch (error) {
-    throw new NonTransientStageError(
-      `Video production planning did not return valid JSON (${describeJsonError(error)})`,
-      error,
-      llmUsageContext(llm),
-    );
-  }
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    if (attempt > 1 && repairPrompt) {
+      const taken = await ledger.take('video-production-planning', 'bad-json');
+      if (!taken.ok) {
+        const reason = taken.why === 'budget' ? taken.detail : 'the extra-call allowance for this plan was used';
+        const last = calls[calls.length - 1]!;
+        throw new NonTransientStageError(
+          `Video production editorial-card compilation failed and could not retry (${reason}): ${repairPrompt}`,
+          undefined,
+          safeUsageContext(last, calls),
+        );
+      }
+    }
 
-  const result = ProductionPlanSchema.safeParse(normalizeShotList(parsedJson));
-  if (!result.success) {
-    throw new NonTransientStageError(`Production plan failed schema validation: ${result.error.message}`, undefined, llmUsageContext(llm));
-  }
+    const messages =
+      attempt > 1 && repairPrompt
+        ? [
+            { role: 'user' as const, content: baseUserMessage },
+            { role: 'assistant' as const, content: lastRawReply },
+            {
+              role: 'user' as const,
+              content:
+                `Your previous plan failed editorial-card / directive compilation: ${repairPrompt}\n` +
+                `Fix ONLY the invalid or missing "editorialCards" entries while keeping the other scenes and narration alignment valid.\n` +
+                `${buildEditorialCardPromptSpec('short')}\n` +
+                `Reply with ONLY the complete corrected JSON object.`,
+            },
+          ]
+        : [{ role: 'user' as const, content: baseUserMessage }];
 
-  let plan = result.data;
+    const llm = await callLLM({
+      purpose: 'video-production-planning',
+      system,
+      messages,
+      ...(attempt === 1 ? { retryGuard: params.retryGuard } : { ledger }),
+    });
+    calls.push(llm);
+    lastRawReply = llm.text;
 
-  // Deterministic enforcement of an explicit visualSource override — the
-  // prompt above asks the LLM to honor it, but visualSource drives a real
-  // YouTube disclosure-policy flag downstream (E4; Yes when any picture is
-  // AI-generated, hot-fix #138), so correctness can't
-  // rest on prompt-following alone. If the LLM ignored the instruction,
-  // force it back to the requested value rather than silently trusting the
-  // model.
-  if (params.visualSourceOverride && plan.visualSource !== params.visualSourceOverride) {
-    if (params.visualSourceOverride === 'ai-stills' && (plan.stillScenePrompts?.length ?? 0) === 0) {
-      // Can't safely force 'ai-stills' without scene prompts to generate
-      // from — a genuine planning failure, not something to paper over with
-      // fabricated prompts this function has no real basis for.
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(extractJsonText(llm.text));
+    } catch (error) {
       throw new NonTransientStageError(
-        `Video production planning ignored the requested visualSource override ('ai-stills') and provided no stillScenePrompts to recover with`,
-        undefined,
-        llmUsageContext(llm),
+        `Video production planning did not return valid JSON (${describeJsonError(error)})`,
+        error,
+        safeUsageContext(llm, calls),
       );
     }
-    plan = { ...plan, visualSource: params.visualSourceOverride };
+
+    const rawRecord =
+      parsedJson && typeof parsedJson === 'object' && !Array.isArray(parsedJson)
+        ? (parsedJson as Record<string, unknown>)
+        : undefined;
+    const rawCardIssues: CardDiagnostic[] = Array.isArray(rawRecord?.editorialCards)
+      ? inspectRawEditorialCardEntries(
+          rawRecord.editorialCards.map((rawCard, idx) => ({
+            location: `editorialCards[${idx}]`,
+            rawCard,
+            format: 'short' as const,
+            captionsEnabled: true,
+          })),
+        )
+      : [];
+
+    const result = ProductionPlanSchema.safeParse(normalizeShotList(parsedJson));
+    if (!result.success) {
+      throw new NonTransientStageError(
+        `Production plan failed schema validation: ${result.error.message}`,
+        undefined,
+        safeUsageContext(llm, calls),
+      );
+    }
+
+    const plan = enforceShortPlanOverrides(result.data, llm, calls, {
+      visualSourceOverride: params.visualSourceOverride,
+      audioLayerOverride: params.audioLayerOverride,
+      sceneRequirements: params.sceneRequirements,
+      channelPolicy,
+    });
+
+    const missingDirectives = findMissingBriefDirectives({
+      directives,
+      editorialCards: plan.editorialCards,
+    });
+    const layoutIssues: CardDiagnostic[] = [];
+    if (plan.editorialCards?.length) {
+      for (let i = 0; i < plan.editorialCards.length; i += 1) {
+        const card = plan.editorialCards[i];
+        if (!card) continue;
+        const check = validateCardLayout(card, { format: 'short', captionsEnabled: true });
+        if (!check.ok) {
+          layoutIssues.push({ location: `editorialCards[${i}]`, kind: card.kind, reason: check.reason });
+        }
+      }
+    }
+
+    const combinedCardIssues = [
+      ...rawCardIssues.filter((iss) =>
+        directives.hasDirectives || (rawRecord?.shortScenes as Array<{ visualKind?: unknown }> | undefined)?.[Number(iss.location.match(/\d+/)?.[0] ?? -1)]?.visualKind === 'editorial-card',
+      ),
+      ...layoutIssues,
+    ];
+
+    if (attempt === 1 && (missingDirectives.length > 0 || combinedCardIssues.length > 0)) {
+      repairPrompt = formatDirectiveComplianceError({
+        cardIssues: combinedCardIssues,
+        missingDirectives,
+      });
+      continue;
+    }
+
+    validateEditorialPlanCards(plan, 'short', channelPolicy);
+    if (missingDirectives.length > 0 || (directives.hasDirectives && rawCardIssues.length > 0 && missingDirectives.length > 0)) {
+      throw new NonTransientStageError(
+        `Brief visual directive compilation failed: ${formatDirectiveComplianceError({ cardIssues: rawCardIssues, missingDirectives })}`,
+        undefined,
+        safeUsageContext(llm, calls),
+      );
+    }
+    if (rawCardIssues.length > 0) {
+      console.warn(`[plan] dropped unsolicited malformed editorialCards entries: ${rawCardIssues.map((i) => `${i.location}: ${i.reason}`).join('; ')}`);
+    }
+
+    return calls.length > 1 ? { plan, llm, calls } : { plan, llm };
   }
 
-  // Same deterministic enforcement for audioLayer (Sprint 2 Task 3, F1) — a
-  // lighter case than visualSource (no compliance flag rides on it, and
-  // every value including 'none' is always immediately usable with no
-  // extra data needed), but still enforced rather than left to
-  // prompt-following, for the same "an explicit choice always wins"
-  // guarantee the rest of this resolution order promises.
-  if (params.audioLayerOverride && plan.audioLayer !== params.audioLayerOverride) {
-    plan = { ...plan, audioLayer: params.audioLayerOverride };
-  }
-
-  // Resolve any sceneRequirements returned by the planner or passed by caller against channel policy.
-  const rawReqs = params.sceneRequirements ?? plan.sceneRequirements?.map((r) => ({
-    ...r,
-    suggestedTextMode: r.textMode,
-  }));
-  if (rawReqs?.length) {
-    plan = { ...plan, sceneRequirements: resolveAllScenePolicies(rawReqs, channelPolicy) };
-  }
-  validateEditorialPlanCards(plan, 'short', channelPolicy);
-
-  return { plan, llm };
+  throw new Error('unreachable');
 }

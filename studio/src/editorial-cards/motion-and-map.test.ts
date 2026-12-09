@@ -10,8 +10,9 @@ import { renderProfileFor } from '../agents/video-generation/render-profile';
 import { assessOpeningPromiseAlignment, selectDiversePackagingHypotheses } from '../packaging/hypotheses';
 import {
   LayoutValidationError,
-  renderAnimatedCardLayers,
+  planMotionCardTimeline,
   renderMapRouteCard,
+  renderMotionCardLayers,
   resolveCardLayerTimings,
   validateMapWaypoints,
 } from './index';
@@ -72,24 +73,24 @@ describe('Sprint 7 Task 4: animated editorial-cards, map-route & packaging hypot
       '-y', '-f', 'lavfi', '-i', 'color=c=0x111827:s=1920x1080:d=0.1', '-frames:v', '1', baseImg,
     ]);
 
-    const layers = await renderAnimatedCardLayers({
-      card: {
-        kind: 'timeline',
-        title: 'Milestones',
-        items: [
-          { marker: '1910', label: 'Charter' },
-          { marker: '1929', label: 'Crash' },
-          { marker: '1935', label: 'Recovery' },
-          { marker: '1950', label: 'Expansion' },
-        ],
-      },
-      width: 1920,
-      height: 1080,
+    const timelineCard = {
+      kind: 'timeline' as const,
+      title: 'Milestones',
+      items: [
+        { marker: '1910', label: 'Charter' },
+        { marker: '1929', label: 'Crash' },
+        { marker: '1935', label: 'Recovery' },
+        { marker: '1950', label: 'Expansion' },
+      ],
+    };
+    const layers = await renderMotionCardLayers({
+      card: timelineCard,
+      format: 'long',
       cacheDir: path.join(dir, 'cache'),
-      startSec: 0,
-      endSec: 4,
     });
-    expect(layers).toHaveLength(4);
+    const timeline = planMotionCardTimeline({ card: timelineCard, durationSec: 4 });
+    expect(layers.stagePaths).toHaveLength(4);
+    expect(timeline.stageStartSecs).toHaveLength(4);
 
     const profile = renderProfileFor('long');
     const chapterPaths = await renderChapterSegments({
@@ -102,7 +103,7 @@ describe('Sprint 7 Task 4: animated editorial-cards, map-route & packaging hypot
               imagePath: baseImg,
               frames: 120,
               visualKind: 'editorial-card',
-              animatedLayers: layers,
+              motionLayers: { layers, timeline },
             },
           ],
         },

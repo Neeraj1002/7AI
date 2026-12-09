@@ -17,7 +17,7 @@ vi.mock('./resolved-config', () => ({ loadResolvedConfig: mocks.loadResolvedConf
 vi.mock('../agents/video-generation/long-form', () => ({ generateLongVideo: mocks.generateLongVideo }));
 import { runVideoGenerationStage } from './state-machine';
 import { NonTransientStageError } from './retry-with-backoff';
-import type { LongPlanningCheckpoint } from '../agents/video-generation/plan-long';
+import { LONG_PLANNER_CONTRACT_VERSION, type LongPlanningCheckpoint } from '../agents/video-generation/plan-long';
 const chapters = [{ title: 'Commute', text: Array.from({ length: 240 }, (_, i) => `word${i}`).join(' ') }];
 let previous: { attemptNumber: number; status: string; output: Record<string, unknown> } | null;
 let output: Record<string, unknown>;
@@ -73,6 +73,6 @@ it('records the checkpoint in the stage INSERT before a restart can hide its pre
   await runVideoGenerationStage('run');
   const initial=mocks.createStageAttempt.mock.calls[0][0].output.longPlanningCheckpoint;
   expect(Object.keys(initial.scenes)).toHaveLength(12);
-  expect(initial.contractVersion).toBe(4);
+  expect(initial.contractVersion).toBe(LONG_PLANNER_CONTRACT_VERSION);
   expect(mocks.callLLM).toHaveBeenCalledTimes(1);
 });

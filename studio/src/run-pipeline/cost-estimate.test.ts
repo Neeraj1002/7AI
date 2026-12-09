@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { estimateRunCost, suggestMaxUsd, longFormStillCount } from './cost-estimate';
 import { resolveAiVisualsPurpose, resolveImagePricing, resolvePlanningStillUsd } from '../ai-visuals/registry';
+import { MAX_HERO_STILLS_LONG, MAX_HERO_STILLS_SHORT } from '../ai-visuals/sizes';
 
 describe('suggestMaxUsd', () => {
   it('is the retry allowance (2 x the estimate, decision D1) rounded up to the next fifty cents', () => {
@@ -27,11 +28,16 @@ describe('estimateRunCost (long)', () => {
     const pricing = resolveImagePricing(resolveAiVisualsPurpose('still-generation').model);
     expect(e.breakdown.stillCount).toBe(120);
     expect(e.breakdown.stillsUsd).toBeCloseTo(
-      120 * resolvePlanningStillUsd(pricing, { landscape: true, continuityEditFraction: 0.25 }),
+      120 *
+        resolvePlanningStillUsd(pricing, {
+          landscape: true,
+          continuityEditFraction: 0.25,
+          heroFraction: MAX_HERO_STILLS_LONG / 120,
+        }),
       4,
     );
-    expect(e.estimateUsd).toBeGreaterThan(1.6);
-    expect(e.estimateUsd).toBeLessThan(2.3);
+    expect(e.estimateUsd).toBeGreaterThan(2.0);
+    expect(e.estimateUsd).toBeLessThan(2.9);
     expect(e.suggestedMaxUsd).toBeGreaterThanOrEqual(e.estimateUsd * 2);
   });
   it('deducts $0 editorialCardCount before applying hybrid visualSource fraction', () => {
@@ -74,5 +80,18 @@ describe('estimateRunCost (long)', () => {
 describe('estimateRunCost (short)', () => {
   it('is far below a long video', () => {
     expect(estimateRunCost({ videoKind: 'short', targetSeconds: 45 }).estimateUsd).toBeLessThan(0.5);
+  });
+
+  it('caps hero medium-quality uplift to MAX_HERO_STILLS_SHORT for Short runs', () => {
+    const e = estimateRunCost({ videoKind: 'short', targetSeconds: 45 });
+    const pricing = resolveImagePricing(resolveAiVisualsPurpose('still-generation').model);
+    const lowOnly = e.breakdown.stillCount * resolvePlanningStillUsd(pricing, { landscape: false });
+    const heroFraction = Math.min(e.breakdown.stillCount, MAX_HERO_STILLS_SHORT) / e.breakdown.stillCount;
+    const withHero =
+      e.breakdown.stillCount *
+      resolvePlanningStillUsd(pricing, { landscape: false, heroFraction });
+    expect(e.breakdown.stillsUsd).toBeCloseTo(withHero, 6);
+    expect(e.breakdown.stillsUsd).toBeGreaterThan(lowOnly);
+    expect(e.estimateUsd).toBeLessThan(0.5);
   });
 });

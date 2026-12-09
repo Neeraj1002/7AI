@@ -199,4 +199,54 @@ describe('Sprint 7 Task 1: Shorts semantic alignment & real FFmpeg hybrid chapte
     expect(f45.equals(f80)).toBe(false);
     expect(f5.equals(f80)).toBe(false);
   }, 60_000);
+
+  it('renders progressive accent wipe and animated place-date-lower-third over moving stock-clip with exact frames', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), '7ai-stock-lowerthird-'));
+    dirs.push(tmp);
+    const profile = renderProfileFor('long');
+    const stockClipPath = path.join(tmp, 'stock-moving.mp4');
+    await execFileAsync(env.FFMPEG_PATH, [
+      '-y', '-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=24:d=3.0',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', stockClipPath,
+    ]);
+
+    const lowerCard = { kind: 'place-date-lower-third' as const, place: 'North Pier', date: '1924' };
+    const layers = await renderMotionCardLayers({
+      card: lowerCard,
+      format: 'long',
+      compositeMode: 'over-still',
+      cacheDir: path.join(tmp, 'cards'),
+    });
+    const timeline = planMotionCardTimeline({ card: lowerCard, durationSec: 2.5 });
+    expect(layers.accentPath).toBeTruthy();
+    expect(layers.stagePaths).toHaveLength(1);
+
+    const chapterPaths = await renderChapterSegments({
+      workDir: path.join(tmp, 'work'),
+      profile,
+      chapters: [
+        {
+          chapterIndex: 0,
+          scenes: [
+            {
+              sceneIndex: 0,
+              imagePath: stockClipPath,
+              frames: 75,
+              visualKind: 'stock-clip',
+              stockClipPath,
+              harmonizeEditorial: true,
+              motionLayers: { layers, timeline },
+            },
+          ],
+        },
+      ],
+    });
+    expect(chapterPaths).toHaveLength(1);
+    const { stdout } = await execFileAsync(env.FFPROBE_PATH, [
+      '-v', 'error', '-select_streams', 'v:0', '-count_frames',
+      '-show_entries', 'stream=nb_read_frames', '-of', 'default=noprint_wrappers=1:nokey=1',
+      chapterPaths[0],
+    ]);
+    expect(parseInt(stdout.trim(), 10)).toBe(75);
+  }, 45_000);
 });

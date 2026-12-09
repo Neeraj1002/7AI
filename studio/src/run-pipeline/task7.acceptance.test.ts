@@ -21,6 +21,7 @@ import {
   ProductionPlanSchema,
 } from '../agents/video-generation/plan';
 import {
+  LONG_PLANNER_CONTRACT_VERSION,
   longPlanningInputHash,
   reusableLongPlanningCheckpoint,
 } from '../agents/video-generation/plan-long';
@@ -247,10 +248,16 @@ describe('Task 7 Acceptance 2: Approved/edited scripts, changed chapters, legacy
 
     const checkpoint = {
       inputHash: h1,
+      contractVersion: LONG_PLANNER_CONTRACT_VERSION,
+      scenes: { '0:0': { words: 'Alpha beta gamma delta epsilon zeta', prompt: 'A quiet room', purpose: 'context' as const } },
+    };
+    const legacyV4Checkpoint = {
+      inputHash: longPlanningInputHash({ chapters: ch1, topic: 'Test', targetSeconds: 120 }, 4),
       contractVersion: 4,
       scenes: { '0:0': { words: 'Alpha beta gamma delta epsilon zeta', prompt: 'A quiet room', purpose: 'context' as const } },
     };
     expect(reusableLongPlanningCheckpoint({ chapters: ch1, topic: 'Test', targetSeconds: 120 }, checkpoint)).toBeDefined();
+    expect(reusableLongPlanningCheckpoint({ chapters: ch1, topic: 'Test', targetSeconds: 120 }, legacyV4Checkpoint)).toBeDefined();
     expect(reusableLongPlanningCheckpoint({ chapters: ch2, topic: 'Test', targetSeconds: 120 }, checkpoint)).toBeUndefined();
 
     // Legacy plan without sceneRequirements parses cleanly without inventing critical details.

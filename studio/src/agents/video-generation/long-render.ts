@@ -9,11 +9,9 @@ import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
 import { alignSceneStarts, type SceneAlignment } from './scene-alignment';
 import type { ChapterTransition, SceneMeaning, VisualKind } from './plan';
 import {
-  buildMotionOverlayFilterGraph,
-  buildTimedOverlayFilter,
+  buildMotionCardSceneSpec,
   type MotionCardLayers,
   type MotionCardTimeline,
-  type TimedCardLayer,
 } from '../../editorial-cards';
 import { normalizeStockClipToSegment } from './stock-shotlist';
 import { renderProfileFor, type RenderProfile } from './render-profile';
@@ -35,6 +33,7 @@ import {
   type FramingMove,
   type SceneFramingHint,
 } from './framing';
+import { planSegmentTransitions, stitchSegmentsWithXfades } from './xfade';
 
 const execFileAsync = promisify(execFile);
 const FFMPEG_BUFFER = 32 * 1024 * 1024;
@@ -107,11 +106,13 @@ export function moveForScene(sceneIndex: number): KenBurnsMove {
 
 export const kenBurnsFilter = sharedKenBurnsFilter;
 
-export function videoEncodeArgs(profile: RenderProfile): string[] {
+export function videoEncodeArgs(profile: RenderProfile, options?: { intermediate?: boolean }): string[] {
+  const preset = options?.intermediate ? 'veryfast' : QUALITY_SPEC.video.preset;
+  const crf = options?.intermediate ? 16 : QUALITY_SPEC.video.crf;
   return [
     '-c:v', 'libx264',
-    '-preset', QUALITY_SPEC.video.preset,
-    '-crf', String(QUALITY_SPEC.video.crf),
+    '-preset', preset,
+    '-crf', String(crf),
     '-profile:v', 'high',
     '-pix_fmt', QUALITY_SPEC.video.pixFmt,
     ...(profile.maxrateKbps ? ['-maxrate', `${profile.maxrateKbps}k`, '-bufsize', `${profile.bufsizeKbps}k`] : []),
@@ -166,7 +167,6 @@ export type ChapterSegmentPlan = {
     visualKind?: VisualKind;
     stockClipPath?: string;
     harmonizeEditorial?: boolean;
-    animatedLayers?: TimedCardLayer[];
     motionLayers?: { layers: MotionCardLayers; timeline: MotionCardTimeline };
   }>;
 };
@@ -194,19 +194,26 @@ export function chapterSegmentSignature(chapter: ChapterSegmentPlan, profile: Re
           s.visualKind ?? 'ai-still',
           s.stockClipPath ?? null,
           s.harmonizeEditorial ?? false,
-          s.animatedLayers?.map((l) => [l.stageIndex, l.pngPath, l.startSec, l.endSec]) ?? null,
           s.motionLayers
             ? [
                 s.motionLayers.layers.compositeMode,
+                s.motionLayers.layers.cardKind ?? null,
+                s.motionLayers.layers.format ?? null,
+                s.motionLayers.layers.paletteBg ?? null,
                 s.motionLayers.layers.chromePath,
+                s.motionLayers.layers.accentPath ?? null,
+                s.motionLayers.layers.calloutPath ?? null,
                 s.motionLayers.layers.stagePaths,
                 s.motionLayers.timeline.entranceSec,
+                s.motionLayers.timeline.accentWipeSec,
+                s.motionLayers.timeline.calloutStartSec,
                 s.motionLayers.timeline.stageStartSecs,
               ]
             : null,
         ]),
       ) +
         JSON.stringify({
+          xfadeContract: 'v1',
           transitionIn: chapter.transitionIn ?? 'hard-cut',
           transitionOut: chapter.transitionOut ?? 'hard-cut',
           transitionDurationSec: chapter.transitionDurationSec ?? 0,
@@ -221,6 +228,20 @@ export function chapterSegmentPath(chapter: ChapterSegmentPlan, workDir: string,
   return path.join(workDir, `chapter-${chapter.chapterIndex}-${chapterSegmentSignature(chapter, profile)}.mp4`);
 }
 
+export function chapterBoundaryOverlapFrames(
+  chapter: ChapterSegmentPlan,
+  nextChapter: ChapterSegmentPlan | undefined,
+  fps: number,
+): number {
+  if (!nextChapter || chapter.scenes.length === 0) return 0;
+  if (chapter.transitionOut !== 'cross-dissolve' || nextChapter.transitionIn !== 'cross-dissolve') return 0;
+  const baseSec = chapter.transitionDurationSec ?? DEFAULT_CHAPTER_TRANSITION_SEC;
+  const lastFrames = chapter.scenes[chapter.scenes.length - 1].frames;
+  const d = clampTransitionDuration(baseSec, lastFrames, fps);
+  const ov = Math.round(d * fps);
+  return ov >= 2 ? Math.min(12, ov) : 0;
+}
+
 // One silent video file per chapter. A finished chapter file is kept (with a hash of what built it
 // in its name), so a crash or a retry resumes at the first chapter that is not on disk.
 export async function renderChapterSegments(params: {
@@ -232,7 +253,8 @@ export async function renderChapterSegments(params: {
 }): Promise<string[]> {
   await fs.mkdir(params.workDir, { recursive: true });
   const out: string[] = [];
-  for (const chapter of params.chapters) {
+  for (let chapterIdx = 0; chapterIdx < params.chapters.length; chapterIdx += 1) {
+    const chapter = params.chapters[chapterIdx];
     const chapterPath = chapterSegmentPath(chapter, params.workDir, params.profile);
     const signature = chapterSegmentSignature(chapter, params.profile);
     if (await exists(chapterPath)) {
@@ -243,19 +265,35 @@ export async function renderChapterSegments(params: {
     const scenePaths: string[] = [];
     let prevMove: FramingMove | undefined;
     const transitionBaseSec = chapter.transitionDurationSec ?? DEFAULT_CHAPTER_TRANSITION_SEC;
+    const trailingOverlapFrames = chapterBoundaryOverlapFrames(
+      chapter,
+      params.chapters[chapterIdx + 1],
+      params.profile.fps,
+    );
+    const nominalFrames = chapter.scenes.map((s) => s.frames);
+    const transitionPlan = planSegmentTransitions({
+      frames: nominalFrames,
+      fps: params.profile.fps,
+      trailingOverlapFrames,
+    });
+    const hasXfade = transitionPlan.overlapAfterFrames.some(
+      (ov, i) => i < chapter.scenes.length - 1 && ov > 0,
+    );
+
     for (let idx = 0; idx < chapter.scenes.length; idx += 1) {
       const scene = chapter.scenes[idx];
+      const renderFrames = transitionPlan.renderFrames[idx];
       const scenePath = path.join(params.workDir, `scene-${scene.sceneIndex}-${signature}.mp4`);
       const isFirstInChapter = idx === 0;
       const isLastInChapter = idx === chapter.scenes.length - 1;
       const fadeFilters: string[] = [];
-      if (isFirstInChapter && (chapter.transitionIn === 'dip-to-black' || chapter.transitionIn === 'cross-dissolve')) {
-        const d = clampTransitionDuration(transitionBaseSec, scene.frames, params.profile.fps);
+      if (isFirstInChapter && chapter.transitionIn === 'dip-to-black') {
+        const d = clampTransitionDuration(transitionBaseSec, renderFrames, params.profile.fps);
         if (d > 0) fadeFilters.push(`fade=t=in:st=0:d=${d.toFixed(3)}`);
       }
-      if (isLastInChapter && (chapter.transitionOut === 'dip-to-black' || chapter.transitionOut === 'cross-dissolve')) {
-        const d = clampTransitionDuration(transitionBaseSec, scene.frames, params.profile.fps);
-        const sceneDur = scene.frames / params.profile.fps;
+      if (isLastInChapter && chapter.transitionOut === 'dip-to-black') {
+        const d = clampTransitionDuration(transitionBaseSec, renderFrames, params.profile.fps);
+        const sceneDur = renderFrames / params.profile.fps;
         if (d > 0 && sceneDur > d) fadeFilters.push(`fade=t=out:st=${(sceneDur - d).toFixed(3)}:d=${d.toFixed(3)}`);
       }
       const extraFade = fadeFilters.length > 0 ? fadeFilters.join(',') : undefined;
@@ -267,9 +305,11 @@ export async function renderChapterSegments(params: {
           width: params.profile.width,
           height: params.profile.height,
           fps: params.profile.fps,
-          frames: scene.frames,
+          frames: renderFrames,
           harmonizeEditorial: scene.harmonizeEditorial,
           extraFilter: extraFade,
+          ...(scene.motionLayers && { motionLayers: scene.motionLayers }),
+          signal: params.signal,
         });
       } else {
         const isOverStillMotion = scene.motionLayers?.layers.compositeMode === 'over-still';
@@ -277,63 +317,43 @@ export async function renderChapterSegments(params: {
           ? 'hold'
           : (scene.move ?? selectFramingMove(scene.sceneIndex, scene.framingHint, prevMove));
         prevMove = move;
-        const vf = [
-          kenBurnsFilter({
-            move,
-            frames: scene.frames,
-            profile: params.profile,
-            focalBox: scene.focalBox ?? scene.framingHint?.focalBox,
-            disclosureOffsetMs: scene.framingHint?.disclosureOffsetMs,
-          }),
-          ...(extraFade ? [extraFade] : []),
-        ].join(',');
+        const kenBurns = kenBurnsFilter({
+          move,
+          frames: renderFrames,
+          profile: params.profile,
+          focalBox: scene.focalBox ?? scene.framingHint?.focalBox,
+          disclosureOffsetMs: scene.framingHint?.disclosureOffsetMs,
+        });
         if (scene.motionLayers) {
           const { layers, timeline } = scene.motionLayers;
-          const overlayChain = buildMotionOverlayFilterGraph({
+          const spec = buildMotionCardSceneSpec({
+            layers,
+            timeline,
             baseLabel: 'base',
-            chromeInputIndex: 1,
-            stageInputStartIndex: 2,
-            stageStartSecs: timeline.stageStartSecs,
-            entranceSec: timeline.entranceSec,
-            compositeMode: layers.compositeMode,
-            outLabel: 'outv',
-            durationSec: scene.frames / params.profile.fps,
-          });
-          await ffmpeg([
-            '-loop', '1', '-i', scene.imagePath,
-            '-loop', '1', '-i', layers.chromePath,
-            ...layers.stagePaths.flatMap((p) => ['-loop', '1', '-i', p]),
-            '-filter_complex', `[0:v]${vf}[base];${overlayChain}`,
-            '-map', '[outv]',
-            '-frames:v', String(scene.frames),
-            '-an',
-            ...videoEncodeArgs(params.profile),
-            scenePath,
-          ], undefined, params.signal);
-        } else if (scene.animatedLayers && scene.animatedLayers.length > 0) {
-          const overlayChain = buildTimedOverlayFilter({
-            baseLabel: 'base',
-            overlayStartIndex: 1,
-            layers: scene.animatedLayers,
+            startInputIndex: 1,
+            fps: params.profile.fps,
+            durationSec: renderFrames / params.profile.fps,
+            postFadeFilter: extraFade,
             outLabel: 'outv',
           });
           await ffmpeg([
             '-loop', '1', '-i', scene.imagePath,
-            ...scene.animatedLayers.flatMap((l) => ['-loop', '1', '-i', l.pngPath]),
-            '-filter_complex', `[0:v]${vf}[base];${overlayChain}`,
+            ...spec.inputArgs,
+            '-filter_complex', `[0:v]${kenBurns}[base];${spec.filterGraph}`,
             '-map', '[outv]',
-            '-frames:v', String(scene.frames),
+            '-frames:v', String(renderFrames),
             '-an',
-            ...videoEncodeArgs(params.profile),
+            ...videoEncodeArgs(params.profile, { intermediate: hasXfade }),
             scenePath,
           ], undefined, params.signal);
         } else {
+          const vf = extraFade ? `${kenBurns},${extraFade}` : kenBurns;
           await ffmpeg([
             '-loop', '1', '-i', scene.imagePath,
             '-vf', vf,
-            '-frames:v', String(scene.frames),
+            '-frames:v', String(renderFrames),
             '-an',
-            ...videoEncodeArgs(params.profile),
+            ...videoEncodeArgs(params.profile, { intermediate: hasXfade }),
             scenePath,
           ], undefined, params.signal);
         }
@@ -343,7 +363,17 @@ export async function renderChapterSegments(params: {
     // Written under a temp name, then renamed, so a crash never leaves a half-written chapter that
     // looks finished.
     const partial = `${chapterPath}.partial.mp4`;
-    await concatCopy(scenePaths, partial, params.signal);
+    await stitchSegmentsWithXfades({
+      segmentPaths: scenePaths,
+      frames: nominalFrames,
+      overlapAfterFrames: transitionPlan.overlapAfterFrames,
+      trailingOverlapFrames,
+      fps: params.profile.fps,
+      profile: params.profile,
+      outputPath: partial,
+      workDir: params.workDir,
+      signal: params.signal,
+    });
     await fs.rename(partial, chapterPath);
     await Promise.all(scenePaths.map((p) => fs.unlink(p).catch(() => undefined)));
     params.onChapterDone?.(chapter.chapterIndex, false);
@@ -563,13 +593,35 @@ export async function mixLongAudio(params: {
 
 export async function joinAndMux(params: {
   chapterPaths: string[];
+  chapters?: ChapterSegmentPlan[];
+  profile?: RenderProfile;
   audioPath: string;
   workDir: string;
   outputPath: string;
   signal?: AbortSignal;
 }): Promise<{ frameCount: number | null }> {
   const silentPath = path.join(params.workDir, 'video-silent.mp4');
-  await concatCopy(params.chapterPaths, silentPath, params.signal);
+  const profile = params.profile ?? LONG_PROFILE;
+  const boundaryOverlaps =
+    params.chapters && params.chapters.length === params.chapterPaths.length
+      ? params.chapters.map((c, i) => chapterBoundaryOverlapFrames(c, params.chapters![i + 1], profile.fps))
+      : undefined;
+  const hasBoundaryDissolve = Boolean(boundaryOverlaps?.some((ov) => ov > 0));
+  if (hasBoundaryDissolve && params.chapters && boundaryOverlaps) {
+    const chapterNominalFrames = params.chapters.map((c) => c.scenes.reduce((s, sc) => s + sc.frames, 0));
+    await stitchSegmentsWithXfades({
+      segmentPaths: params.chapterPaths,
+      frames: chapterNominalFrames,
+      overlapAfterFrames: boundaryOverlaps,
+      fps: profile.fps,
+      profile,
+      outputPath: silentPath,
+      workDir: params.workDir,
+      signal: params.signal,
+    });
+  } else {
+    await concatCopy(params.chapterPaths, silentPath, params.signal);
+  }
   await ffmpeg([
     '-i', silentPath, '-i', params.audioPath,
     '-map', '0:v', '-map', '1:a', '-c', 'copy',
