@@ -27,6 +27,8 @@ export const PURPOSES = [
   'story-angles',
   'story-pair-reader',
   // Sprint 6 Task 3 (Part B): the cold reader of the finished script, and its promise-match check.
+  'story-cold-reader',
+  'story-promise-match',
   // Sprint 7 Task 9: fast Gate 1 script patching from selected review findings.
   'script-patch',
 ] as const;

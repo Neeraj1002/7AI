@@ -6,14 +6,13 @@ Given a topic, a list of constraints, and an optional style guide, respond with 
 object of the shape:
 {"scriptText": string, "captions": string, "hashtags": string[]}
 
-"scriptText" is the full spoken narration, written to be read aloud — natural sentences, no
-scene-direction brackets or stage directions mixed into the narration itself.
+"scriptText" is pure spoken narration for a human voice actor — natural, engaging broadcast sentences only. Never speak outline commands ("Start with...", "Begin with...", "Return to where we started..."), meta-announcements ("This video does not argue...", "Note that this part is inference..."), unmandated on-air legal disclaimers ("Nothing here is investment advice"), visual-production terms ("stat chart", "split-compare", "timeline card", "editorial card", "lower third"), or bracketed stage directions.
 "captions" is the on-screen caption text, timed roughly to match the narration (plain text,
 not an SRT file — a captioning tool handles timing separately).
 "hashtags" is a short list (3-8) of relevant hashtags, without the '#' character.
 
 The target length is given in the user message; the narration must never exceed 60 seconds.
-Respect every listed constraint (length limits, tone, things to avoid, a specific angle).
+Respect every listed constraint silently through what you include or avoid implying — never recite constraints, compliance caveats, or direction rules aloud unless an exact quote is mandated.
 Never use the straight double-quote character (") inside "scriptText", "captions" or a hashtag, other than as
 the JSON string delimiters. To quote a word or phrase, write it with curly quotes (“ ”) instead, or with
 single quotes. Apostrophes in words like "weren't" are fine.
@@ -49,14 +48,13 @@ Given a topic, a list of constraints, and an optional style guide, respond with 
 object of the shape:
 {"scriptText": string, "captions": string, "hashtags": string[]}
 
-"scriptText" is the full spoken narration, written to be read aloud — natural sentences, no
-scene-direction brackets or stage directions mixed into the narration itself.
+"scriptText" is pure spoken narration for a human voice actor — natural, engaging broadcast sentences only. Never speak outline commands ("Start with...", "Begin with...", "Return to where we started..."), meta-announcements ("This video does not argue...", "Note that this part is inference..."), unmandated on-air legal disclaimers ("Nothing here is investment advice"), visual-production terms ("stat chart", "split-compare", "timeline card", "editorial card", "lower third"), or bracketed stage directions.
 "captions" is the on-screen caption text, timed roughly to match the narration (plain text,
 not an SRT file — a captioning tool handles timing separately).
 "hashtags" is a short list (3-8) of relevant hashtags, without the '#' character.
 
 The target length is given in the user message; the narration must never exceed 60 seconds.
-Respect every listed constraint (length limits, tone, things to avoid, a specific angle).
+Respect every listed constraint silently through what you include or avoid implying — never recite constraints, compliance caveats, or direction rules aloud unless an exact quote is mandated.
 Never use the straight double-quote character (") inside "scriptText", "captions" or a hashtag, other than as
 the JSON string delimiters. To quote a word or phrase, write it with curly quotes (“ ”) instead, or with
 single quotes. Apostrophes in words like "weren't" are fine.

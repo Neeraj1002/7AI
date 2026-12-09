@@ -19,6 +19,7 @@ import {
   AUDIO_LAYERS,
   FocalBoxSchema,
   ProductionPlanSchema,
+  resolvePlannerVisualCues,
   resolveSceneVisualKind,
   type AudioLayer,
   type FocalBoxPlan,
@@ -395,6 +396,7 @@ export async function planLongVideoProduction(params: {
   safetyNegatives?: boolean;
   scriptGuide?: string | null;
   briefVisualCues?: string;
+  visualDirectives?: string[];
   sceneRequirements?: SceneRequirementInput[];
   fixNotes?: string;
   previousPlan?: ProductionPlan;
@@ -415,6 +417,7 @@ export async function planLongVideoProduction(params: {
   const calls: LLMResponse[] = [];
   const total = longStillCount(params.targetSeconds, params.secondsPerStill);
   const counts = allocateStillsToChapters(params.chapters, total);
+  const resolvedVisualCues = resolvePlannerVisualCues(params);
   const titles = params.chapters.map((c) => c.title);
   const saved = reusableLongPlanningCheckpoint(params, params.checkpoint);
   const reusedSceneCount = saved ? Object.keys(saved.scenes).length : 0;
@@ -454,7 +457,7 @@ export async function planLongVideoProduction(params: {
           topic: params.topic, chapter: params.chapters[i], index: i,
           chapterCount: params.chapters.length, titles, count, offset,
           totalCount: counts[i], allAnchors: anchors, anchors: anchors.slice(offset, offset + count),
-          briefVisualCues: params.briefVisualCues,
+          briefVisualCues: resolvedVisualCues,
           fixNotes: params.fixNotes,
           ...(batchPreviousScenes?.length && { previousScenes: batchPreviousScenes }),
           calls, reusedSceneCount, onCall: params.onCall, beforeCall: params.beforeCall, retryGuard: params.retryGuard,

@@ -3,6 +3,7 @@ import { IntakeParsedSchema, type IntakeParsed } from '../types';
 import { NonTransientStageError } from './retry-with-backoff';
 import { llmUsageContext } from './stage-failure';
 import { INTAKE_SYSTEM_PROMPT as SYSTEM_PROMPT } from '../prompts/system-prompts';
+import { isVisualOnlyDirective, partitionBriefText } from '../intake/brief-sections';
 
 // Intake parsing — BUSINESS_LOGIC.md Section 2. Owned directly by the
 // Orchestrator, not a separate agent. A single LLM call: extraction only, no
@@ -15,6 +16,7 @@ import { INTAKE_SYSTEM_PROMPT as SYSTEM_PROMPT } from '../prompts/system-prompts
 // provider-specific error handling left to do here.
 
 export async function parseBrief(briefText: string, retryGuard?: RetryGuard): Promise<{ output: IntakeParsed; llm: LLMResponse }> {
+  const partitioned = partitionBriefText(briefText);
   const llm = await callLLM({
     purpose: 'intake-parsing',
     system: SYSTEM_PROMPT,
@@ -48,7 +50,36 @@ export async function parseBrief(briefText: string, retryGuard?: RetryGuard): Pr
     throw new NonTransientStageError(`Intake output failed schema validation: ${result.error.message}`, undefined, llmUsageContext(llm));
   }
 
-  return { output: result.data, llm };
+  // Merge deterministic visual/narrative separation with LLM freeform extraction.
+  const mergedVisuals: string[] = [];
+  const seenVisuals = new Set<string>();
+  const addVisual = (v: string) => {
+    const trimmed = v.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (seenVisuals.has(key)) return;
+    seenVisuals.add(key);
+    mergedVisuals.push(trimmed);
+  };
+  for (const v of partitioned.visualDirectives) addVisual(v);
+  for (const v of result.data.visualDirectives ?? []) addVisual(v);
+
+  const cleanConstraints: string[] = [];
+  for (const c of result.data.constraints) {
+    if (isVisualOnlyDirective(c)) addVisual(c);
+    else cleanConstraints.push(c);
+  }
+
+  return {
+    output: {
+      topic: result.data.topic,
+      constraints: cleanConstraints,
+      narrativeBrief: partitioned.narrativeBrief,
+      ...(mergedVisuals.length > 0 && { visualDirectives: mergedVisuals }),
+      exactMandates: partitioned.exactMandates,
+    },
+    llm,
+  };
 }
 
 // Fake stand-in for parseBrief with the same contract, used only by
@@ -73,9 +104,13 @@ export async function stubParseBrief(briefText: string, _retryGuard?: RetryGuard
     throw new NonTransientStageError('Brief too vague to extract a topic from (stub)');
   }
 
+  const partitioned = partitionBriefText(briefText);
   const output = IntakeParsedSchema.parse({
-    topic: briefText.slice(0, 60).trim() || 'untitled',
-    constraints: [],
+    topic: partitioned.narrativeBrief.slice(0, 60).trim() || 'untitled',
+    constraints: partitioned.explicitConstraints,
+    narrativeBrief: partitioned.narrativeBrief,
+    ...(partitioned.visualDirectives.length > 0 && { visualDirectives: partitioned.visualDirectives }),
+    exactMandates: partitioned.exactMandates,
   });
 
   const llm: LLMResponse = {

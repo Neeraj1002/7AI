@@ -47,6 +47,7 @@ import { evidenceRef, factualBaseline } from '../content-evidence/packet';
 import { fetchSourceExcerpt, type FetchedSourceResult } from '../content-evidence/fetcher';
 import { generationEvidenceSnapshot, reviewEvidenceSnapshot } from '../content-evidence/stage-snapshot';
 import { extractUrlsFromText } from './brief-preflight';
+import { resolveBriefParts } from '../intake/brief-sections';
 import { joinChapterTexts, parseChapterSheet, countWords } from '../agents/script-generation/long-form';
 import { patchScriptFromFindings } from '../agents/script-generation/patch';
 export { runScriptReviewStage } from './script-review-stage';
@@ -381,10 +382,11 @@ export async function runScriptGenerationStage(runId: string): Promise<PipelineR
     | { extractedSources?: string[]; fetchedSources?: FetchedSourceResult[] }
     | null
     | undefined;
+  const briefParts = resolveBriefParts(run);
   const evidenceSelection = generationEvidenceSnapshot({
     previousInput: previousAttempt?.input,
     previousOutput: previousAttempt?.output,
-    briefText: run.briefText,
+    briefText: briefParts.narrativeBrief,
     factPolicy: config.factPolicy,
     sources: intakeOutput?.extractedSources ?? run.creationOptions?.sources,
     fetchedSources: intakeOutput?.fetchedSources,
@@ -410,13 +412,13 @@ export async function runScriptGenerationStage(runId: string): Promise<PipelineR
     ],
   });
   const stageInput = {
-    topic: run.intakeParsed.topic,
-    constraints: constraintsWithAngle(run.intakeParsed.constraints, chosenAngle),
+    topic: briefParts.topic,
+    constraints: constraintsWithAngle(briefParts.constraints, chosenAngle),
     // Store null as well as a chosen angle: a later review must not infer a
     // selection from the current intake when this draft had none.
     chosenAngle,
     scriptContext: ScriptContextSchema.parse({ version: 1, direction: config.direction, styleGuide: config.scriptGuide,
-      requirements: run.intakeParsed.constraints, chosenAngle, factPolicy: evidenceSelection.factPolicy ?? config.factPolicy,
+      requirements: briefParts.constraints, chosenAngle, factPolicy: evidenceSelection.factPolicy ?? config.factPolicy,
       permittedInvention: null, audienceGuidance: null }),
     styleGuide: config.scriptGuide,
     direction: config.direction,
@@ -525,9 +527,9 @@ export async function runScriptGenerationStage(runId: string): Promise<PipelineR
         bannedOpeners: stageInput.bannedOpeners,
         bannedEndings: stageInput.bannedEndings,
         scriptStructure: stageInput.scriptStructure,
+        exactMandates: briefParts.exactMandates,
         ...(stageInput.evidence && { evidence: stageInput.evidence }),
         ...(stageInput.sources !== undefined && { sources: stageInput.sources }),
-        storySpine,
         ...(config.videoKind === 'long' && { videoKind: 'long' as const, wordsPerMinute: (await resolveVoicePace(run.tenantId, config.audioDefaultVoice)).wordsPerMinute }),
       });
       await bookCalls(calls.flatMap(llmUsageRows));
@@ -1000,6 +1002,10 @@ export async function runVideoGenerationStage(
           ? await findLatestCompletedAttempt(runId, 'video_generation')
           : null)?.output as VideoGenerationOutput | null)?.plan
     : undefined;
+  const plannerBriefParts = resolveBriefParts({ briefText: run.briefText, intakeParsed: run.intakeParsed });
+  const plannerVisualDirectives = plannerBriefParts.visualDirectives.length > 0 ? plannerBriefParts.visualDirectives : undefined;
+  const legacyBriefVisualCues = plannerVisualDirectives ? undefined : extractBriefVisualCues(run.briefText);
+
   const attemptPlanOnce = async (): Promise<ProductionPlan> => {
     if (repairPrepared) return repairBaselineOutput!.plan as ProductionPlan;
     if (timingRepair) return timingRepair.plan;
@@ -1019,7 +1025,8 @@ export async function runVideoGenerationStage(
         },
         chapters: sanctionedChapters as ScriptChapter[],
         topic: run.intakeParsed!.topic,
-        ...(extractBriefVisualCues(run.briefText) && { briefVisualCues: extractBriefVisualCues(run.briefText) }),
+        ...(plannerVisualDirectives && { visualDirectives: plannerVisualDirectives }),
+        ...(legacyBriefVisualCues && { briefVisualCues: legacyBriefVisualCues }),
         targetSeconds: config.targetSeconds,
         secondsPerStill: config.visualSecondsPerStill,
         audioLayerOverride: resolveAudioLayerOverride(config.audioDefaultMoodTag ?? undefined),
@@ -1061,7 +1068,8 @@ export async function runVideoGenerationStage(
         retryGuard: makeLlmRetryGuard(run),
         scriptText: sanctionedScriptText,
         topic: run.intakeParsed!.topic,
-        ...(extractBriefVisualCues(run.briefText) && { briefVisualCues: extractBriefVisualCues(run.briefText) }),
+        ...(plannerVisualDirectives && { visualDirectives: plannerVisualDirectives }),
+        ...(legacyBriefVisualCues && { briefVisualCues: legacyBriefVisualCues }),
         fixNotes: fixNotes ?? undefined,
         ...(previousPlanForRetry && { previousPlan: previousPlanForRetry }),
         visualNegativePrompt: config.visualNegativePrompt,
@@ -2391,12 +2399,13 @@ export async function runPublishingStage(runId: string): Promise<PipelineRun> {
     input: stageInput,
   });
 
+  const publishingBriefText = resolveBriefParts(run).narrativeBrief;
   const attemptMetadataOnce = async (): Promise<PublishingMetadata> => {
     try {
       const generate = async (fixNotes?: string, keepChosenTitle = true) => {
         const result = await generatePublishingMetadata({
           scriptText: sanctionedScriptText,
-          briefText: run.briefText,
+          briefText: publishingBriefText,
           hashtags,
           titleGuidance: config.titleGuidance,
           descriptionTemplate: config.descriptionTemplate,
@@ -2426,13 +2435,13 @@ export async function runPublishingStage(runId: string): Promise<PipelineRun> {
       const sanitizeAndCheck = (rawMeta: PublishingMetadata) => {
         const cleanedTags = stripClaimFailingTags({
           scriptText: sanctionedScriptText,
-          briefText: run.briefText,
+          briefText: publishingBriefText,
           tags: rawMeta.tags,
         });
         const meta = cleanedTags.length === rawMeta.tags.length ? rawMeta : { ...rawMeta, tags: cleanedTags };
         return {
           metadata: meta,
-          issues: holdingIssues(checkMetadataClaims({ scriptText: sanctionedScriptText, briefText: run.briefText, metadata: meta })),
+          issues: holdingIssues(checkMetadataClaims({ scriptText: sanctionedScriptText, briefText: publishingBriefText, metadata: meta })),
         };
       };
       let { metadata, issues: claimIssues } = sanitizeAndCheck((await generate()).metadata);

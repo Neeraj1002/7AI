@@ -1,18 +1,20 @@
 import type { Purpose } from '../llm';
 import { prisma } from '../models/prisma-client';
-import { insertUsageEvent, sumStoryAngleCostForRun } from '../models/repositories/usage-event.repository';
+import { insertUsageEvent, sumStoryAngleCostForRun, sumStoryScriptCostForRun } from '../models/repositories/usage-event.repository';
 import { findChannelById } from '../models/repositories/channel.repository';
 import { findLatestCompletedAttempt } from '../models/repositories/pipeline-stage.repository';
 import { applyAngleChoice } from '../story-tests/choice';
 import { notRunStoryTests, runAngleStep } from '../story-tests/angle-step';
+import { notRunScriptCheck, runScriptCheck } from '../story-tests/run-script-check';
 import { angleStepSkipReason } from '../story-tests/skip';
 import { readStoredStoryTests } from '../story-tests/view';
-import type { StoredStoryTests } from '../story-tests/schemas';
-import type { IntakeParsed, PipelineRun } from '../types';
+import type { StoredScriptCheck, StoredStoryTests } from '../story-tests/schemas';
+import type { Channel, IntakeParsed, PipelineRun } from '../types';
 import { composeNotificationChannel, resolveNotificationRecipients } from '../notifications';
 import { checkBudget } from './budget-gate';
 import { loadResolvedConfig } from './resolved-config';
-import { failureUsageEvents, llmUsageRows } from './stage-failure';
+import { resolveBriefParts } from '../intake/brief-sections';
+import { failureUsageEvents, llmUsageRows, type FailureUsageFields } from './stage-failure';
 
 // Sprint 6 Task 3, Part A, at the run level: the usage booking and the founder's choice. The feature is always on.
 
@@ -29,11 +31,12 @@ export async function runAngleStepForRun(params: { run: PipelineRun; stageId: st
     const config = await loadResolvedConfig(run);
     // The $0.10 cap is per run: a second intake attempt starts from what Part A already spent.
     const priorSpentUsd = await sumStoryAngleCostForRun(run.id);
+    const briefParts = resolveBriefParts({ briefText: run.briefText, intakeParsed: params.intake });
     return await runAngleStep({
       priorSpentUsd,
-      topic: params.intake.topic,
-      constraints: params.intake.constraints,
-      sourceText: [run.briefText, params.intake.topic, ...params.intake.constraints].join('\n'),
+      topic: briefParts.topic,
+      constraints: briefParts.constraints,
+      sourceText: [briefParts.narrativeBrief, briefParts.topic, ...briefParts.constraints].join('\n'),
       persona: config.readerPersona,
       format: config.videoKind,
       deps: {
@@ -54,6 +57,64 @@ export async function runAngleStepForRun(params: { run: PipelineRun; stageId: st
   } catch (error) {
     console.error(`[story-tests] run ${run.id}: angle step failed, the script follows without it - ${error instanceof Error ? error.message : String(error)}`);
     return notRunStoryTests('the angle step stopped unexpectedly');
+  }
+}
+
+export type PartBUsageRow = FailureUsageFields & { agent: string };
+
+/**
+ * Sprint 6 Task 3 / Sprint 8 Task 8.4 (Part B), at the run level: runs the blind cold reader
+ * (and promise match when an angle was chosen) and returns usage rows for atomic metering.
+ */
+export async function runScriptCheckForRun(params: {
+  run: PipelineRun;
+  channel: Pick<Channel, 'id' | 'platform'>;
+  scriptText: string;
+  format: 'short' | 'long';
+  persona: string | null;
+  promiseUsed: { title: string; promise: string } | null;
+}): Promise<{ storyTest: StoredScriptCheck; usageRows: PartBUsageRow[] }> {
+  const usageRows: PartBUsageRow[] = [];
+  const baseNotRun = (reason: string) => ({
+    storyTest: notRunScriptCheck({
+      scriptText: params.scriptText,
+      format: params.format,
+      promiseUsed: params.promiseUsed,
+      reason,
+    }),
+    usageRows,
+  });
+
+  try {
+    const budget = await checkBudget(params.run.tenantId, params.channel.id, params.channel.platform);
+    if (!budget.ok) return baseNotRun("the channel's spending limit is reached");
+
+    const priorSpentUsd = await sumStoryScriptCostForRun(params.run.id);
+    const storyTest = await runScriptCheck({
+      scriptText: params.scriptText,
+      format: params.format,
+      persona: params.persona,
+      promiseUsed: params.promiseUsed,
+      priorSpentUsd,
+      deps: {
+        meter: async (llm, purpose) => {
+          for (const row of llmUsageRows(llm)) {
+            usageRows.push({ agent: purpose, ...row });
+          }
+        },
+        bookFailure: async (error, purpose) => {
+          for (const spent of failureUsageEvents(error)) {
+            if (Number(spent.costUsd) > 0) {
+              usageRows.push({ agent: `${purpose}-failed-call`, ...spent });
+            }
+          }
+        },
+      },
+    });
+    return { storyTest, usageRows };
+  } catch (error) {
+    console.error(`[story-tests] run ${params.run.id}: Part B cold reader failed - ${error instanceof Error ? error.message : String(error)}`);
+    return baseNotRun('the reader stopped unexpectedly');
   }
 }
 

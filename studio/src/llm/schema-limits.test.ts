@@ -114,6 +114,7 @@ const ALLOWED_STRUCTURED_OUTPUT_CALL_SITES = new Set([
   'packaging/generate.ts',
   'packaging/vision.ts',
   'story-tests/angle-step.ts',
+  'story-tests/run-script-check.ts',
 ]);
 
 function sourceFiles(dir: string): string[] {

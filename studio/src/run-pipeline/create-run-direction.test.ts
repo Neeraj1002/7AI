@@ -15,6 +15,7 @@ vi.mock('../models/repositories/pipeline-run.repository', async (orig) => ({
   ...(await orig<object>()), createPipelineRun: mocks.create,
 }));
 
+import { directionPreset } from '../channel-direction/presets';
 import { createRun } from './state-machine';
 
 it('pins the selected profile version and its preset key/version on the run', async () => {
@@ -23,7 +24,7 @@ it('pins the selected profile version and its preset key/version on the run', as
   mocks.create.mockResolvedValue({ id: 'run' });
   await createRun({ tenantId: 'tenant', channelId: 'channel', briefText: 'brief', creationOptions: {} });
   expect(mocks.create).toHaveBeenCalledWith(
-    expect.objectContaining({ creationOptions: expect.objectContaining({ presetKey: 'explainer', presetVersion: 1 }) }),
+    expect.objectContaining({ creationOptions: expect.objectContaining({ presetKey: 'explainer', presetVersion: directionPreset('explainer').version }) }),
     'profile-1',
   );
 });
@@ -45,6 +46,6 @@ it.each(['puzzle-reveal', 'explainer'] as const)('records %s and version on new 
   mocks.create.mockResolvedValue({ id: 'run' });
   await createRun({ tenantId: 'tenant', channelId: 'channel', briefText: 'brief', creationOptions: {} });
   expect(mocks.create).toHaveBeenLastCalledWith(
-    expect.objectContaining({ creationOptions: expect.objectContaining({ presetKey: preset, presetVersion: 1 }) }), 'profile-new',
+    expect.objectContaining({ creationOptions: expect.objectContaining({ presetKey: preset, presetVersion: directionPreset(preset).version }) }), 'profile-new',
   );
 });

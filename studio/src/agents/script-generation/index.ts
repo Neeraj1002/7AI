@@ -25,6 +25,8 @@ import {
 import { chapterBoundsForBrief, parseBriefChapterPlan } from '../../long-form/brief-chapter-plan';
 import type { ChapterBounds } from '../../long-form/chapter-bounds';
 import { buildShortWriterSystemPrompt as buildSystemPrompt } from '../../prompts/system-prompts';
+import type { ExactMandates } from '../../types/pipeline.types';
+import { buildProseRepairMessage, lintScriptOutput } from './prose-lint';
 export { buildShortWriterSystemPrompt as buildSystemPrompt } from '../../prompts/system-prompts';
 
 // Script Generation agent — AGENT_FLEET_DESIGN.md Section 4.4. The first real
@@ -50,6 +52,7 @@ export const ScriptGenerationStoredSchema = ScriptGenerationOutputSchema.extend(
   lengthOutOfRange: z.boolean().optional(),
   evidenceRef: EvidenceRefSchema.optional(),
   storySpine: StorySpineSchema.optional(),
+  proseWarnings: z.array(z.string()).optional(),
 });
 export type ScriptGenerationOutput = z.infer<typeof ScriptGenerationStoredSchema>;
 
@@ -101,6 +104,7 @@ export type GenerateScriptParams = {
   // Sprint 5 Task 8 (R7): the narrating voice's measured pace; the word count is planned from it. Long-form only.
   wordsPerMinute?: number;
   storySpine?: StorySpine;
+  exactMandates?: ExactMandates;
 };
 
 // Sprint 6 Task 3: the founder's chosen angle reaches the writer as one constraint line in a fixed template. The title and
@@ -422,7 +426,40 @@ async function generateLongScript(params: GenerateScriptParams): Promise<ScriptG
   }
   // Only a script that is still outside +-20% is flagged for the reviewer; it still continues.
   const lengthOutOfRange = !isLengthInRange(words, targetSeconds, LONG_LENGTH_HARD_TOLERANCE, pace);
-  return { output: { ...current.output, ...(lengthOutOfRange && { lengthOutOfRange: true }) }, llm: current.llm, calls };
+  let proseIssues = lintScriptOutput(current.output, params.exactMandates);
+  if (proseIssues.length > 0) {
+    console.warn(`[script-generation] long prose lint flagged ${proseIssues.length} issue(s); attempting 1 bounded repair`);
+    try {
+      const repair = await call(
+        [
+          { role: 'user', content: userMessage },
+          { role: 'assistant', content: current.llm.text.slice(0, FEEDBACK_REPLY_CHARS * 3) },
+          { role: 'user', content: buildProseRepairMessage(proseIssues, true) },
+        ],
+        newLedger(),
+      );
+      const repaired = parseLongScriptReply(repair, bounds);
+      if (repaired.ok) {
+        const nextIssues = lintScriptOutput(repaired.output, params.exactMandates);
+        if (nextIssues.length < proseIssues.length) {
+          current = { llm: repair, output: repaired.output };
+          proseIssues = nextIssues;
+        }
+      }
+    } catch (error) {
+      console.warn(`[script-generation] long prose repair failed, keeping draft: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  const proseWarnings = proseIssues.map((i) => `${i.chapterTitle ? `[${i.chapterTitle}] ` : ''}${JSON.stringify(i.excerpt)}: ${i.guidance}`);
+  return {
+    output: {
+      ...current.output,
+      ...(lengthOutOfRange && { lengthOutOfRange: true }),
+      ...(proseWarnings.length > 0 && { proseWarnings }),
+    },
+    llm: current.llm,
+    calls,
+  };
 }
 
 export async function generateScript(params: GenerateScriptParams): Promise<ScriptGenerationResult> {
@@ -439,16 +476,54 @@ export async function generateScript(params: GenerateScriptParams): Promise<Scri
 
   const first = await call([{ role: 'user', content: userMessage }]);
   const firstParsed = parseScriptReply(first);
-  if (firstParsed.ok) return { output: firstParsed.output, llm: first, calls };
+  let current: { llm: LLMResponse; output: ScriptGenerationOutput };
+  if (firstParsed.ok) {
+    current = { llm: first, output: firstParsed.output };
+  } else {
+    // Bugs Task 11 (R5) — one more call inside the same attempt. A second failure
+    // is the existing non-transient error, so it never loops.
+    logReplyFailure(firstParsed.failure, first, 'first call, retrying once');
+    await takeRepair(firstParsed.failure, first);
+    const second = await call(buildJsonRepairMessages(userMessage, firstParsed.failure, first.text));
+    const secondParsed = parseScriptReply(second);
+    if (!secondParsed.ok) {
+      logReplyFailure(secondParsed.failure, second, 'retry call, giving up');
+      throw buildReplyError(secondParsed.failure, second, calls, { failure: firstParsed.failure, llm: first });
+    }
+    current = { llm: second, output: secondParsed.output };
+  }
 
-  // Bugs Task 11 (R5) — one more call inside the same attempt. A second failure
-  // is the existing non-transient error, so it never loops.
-  logReplyFailure(firstParsed.failure, first, 'first call, retrying once');
-  await takeRepair(firstParsed.failure, first);
-  const second = await call(buildJsonRepairMessages(userMessage, firstParsed.failure, first.text));
-  const secondParsed = parseScriptReply(second);
-  if (secondParsed.ok) return { output: secondParsed.output, llm: second, calls };
-
-  logReplyFailure(secondParsed.failure, second, 'retry call, giving up');
-  throw buildReplyError(secondParsed.failure, second, calls, { failure: firstParsed.failure, llm: first });
+  let proseIssues = lintScriptOutput(current.output, params.exactMandates);
+  if (proseIssues.length > 0) {
+    console.warn(`[script-generation] short prose lint flagged ${proseIssues.length} issue(s); attempting 1 bounded repair`);
+    try {
+      const repair = await call(
+        [
+          { role: 'user', content: userMessage },
+          { role: 'assistant', content: current.llm.text.slice(0, FEEDBACK_REPLY_CHARS) },
+          { role: 'user', content: buildProseRepairMessage(proseIssues, false) },
+        ],
+        new CallLedger({ guard: params.retryGuard }),
+      );
+      const repaired = parseScriptReply(repair);
+      if (repaired.ok) {
+        const nextIssues = lintScriptOutput(repaired.output, params.exactMandates);
+        if (nextIssues.length < proseIssues.length) {
+          current = { llm: repair, output: repaired.output };
+          proseIssues = nextIssues;
+        }
+      }
+    } catch (error) {
+      console.warn(`[script-generation] short prose repair failed, keeping draft: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  const proseWarnings = proseIssues.map((i) => `${JSON.stringify(i.excerpt)}: ${i.guidance}`);
+  return {
+    output: {
+      ...current.output,
+      ...(proseWarnings.length > 0 && { proseWarnings }),
+    },
+    llm: current.llm,
+    calls,
+  };
 }

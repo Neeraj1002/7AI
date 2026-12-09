@@ -54,18 +54,18 @@ export const DIRECTION_PRESETS: readonly DirectionPreset[] = [
   },
   {
     "key": "explainer",
-    "version": 1,
+    "version": 2,
     "label": "explainer",
     "summary": "Show how something works, how it is made, or why it behaves the way it does. Follow the steps, explain the mechanism, or combine both.",
     "parts": {
       "persona": "Explain in a clear, approachable voice. Describe actions in order when sequence matters and show how parts interact when the viewer needs to understand a result.",
       "domain": "Show how an object, process or system works, how it is made or why it behaves as it does. Make the important steps, transfers and resulting changes visible.",
-      "hookRule": "Open on a concrete action, visible result, design feature or operating limit. Show what the viewer gains by understanding this particular result.",
+      "hookRule": "Begin directly inside a concrete real-world stake, contrast, or puzzling behavior rather than announcing a lesson or telling the viewer what the video will explain.",
       "storyShape": "Choose the order that best answers the brief. For a walkthrough, follow the important steps and show what changes at each one. For a mechanism, trace what causes the result and what it depends on. Combine both when the steps help explain the cause.",
-      "endingRule": "Return to the opening and show what the steps produce or why the observed behavior occurs. If a supported change in conditions would alter the result, explain how.",
+      "endingRule": "Tie the mechanism back to the opening stake in concrete terms, showing under what real circumstance the outcome changes without using academic signposting.",
       "chapterStyle": "Give each chapter a step, change, constraint or decision to explain. Connect it to what follows or to its effect on the larger system.",
       "pacingCues": "Slow down where a viewer could lose track of what changes or why. Use a visible before-and-after when it makes the transition easier to follow.",
-      "avoid": "Avoid catalogs of parts and unsupported precision. Say when a proposed cause or design rationale is an inference. Preserve the conditions and limits that make the explanation true.",
+      "avoid": "Dry catalogs of parts, unsupported precision, legal disclaimers, and meta labels such as calling something an inference aloud; weave attribution naturally into clear journalism while preserving the conditions that make the explanation true.",
       "visualReviewTone": "Check that the action or relationship is visible when the narration explains it. Flag missing or misleading steps, reversed transfers and inconsistent states."
     }
   },

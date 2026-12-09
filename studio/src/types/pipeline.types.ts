@@ -178,9 +178,21 @@ export const IntakeInputSchema = z.object({
 });
 export type IntakeInput = z.infer<typeof IntakeInputSchema>;
 
+export const ExactMandatesSchema = z.object({
+  firstSentence: z.string().min(1).optional(),
+  lastSentence: z.string().min(1).optional(),
+  exactHedges: z.array(z.string()),
+  requiredTerms: z.array(z.string()),
+});
+export type ExactMandates = z.infer<typeof ExactMandatesSchema>;
+
 export const IntakeParsedSchema = z.object({
   topic: z.string().min(1),
   constraints: z.array(z.string()),
+  // Sprint 8: canonical separated brief parts (additive optional fields; zero SQL migration).
+  narrativeBrief: z.string().min(1).optional(),
+  visualDirectives: z.array(z.string()).optional(),
+  exactMandates: ExactMandatesSchema.optional(),
 });
 export type IntakeParsed = z.infer<typeof IntakeParsedSchema>;
 
