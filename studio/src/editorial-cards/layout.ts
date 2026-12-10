@@ -139,6 +139,88 @@ export function validateCardDwell(
   return { ok: true, wordCount, minReadableSec };
 }
 
+/**
+ * Attempts to trim optional prose / extra items from an editorialCard so its
+ * reading-rate dwell fits within `durationSeconds` without altering metric values.
+ * Returns the compacted card, or `null` if even minimal trimming still exceeds `durationSeconds`.
+ */
+export function compactCardForDwell(
+  card: EditorialCardSpec,
+  durationSeconds: number,
+): EditorialCardSpec | null {
+  if (validateCardDwell(card, durationSeconds).ok) return card;
+  const budgetWords = Math.max(0, Math.floor((durationSeconds - 1.2) * MAX_READING_WPS));
+  if (budgetWords < 2) return null;
+
+  const trimWords = (text: string, max: number): string =>
+    text.trim().split(/\s+/).filter(Boolean).slice(0, max).join(' ');
+
+  let candidate: EditorialCardSpec = card;
+  if (card.kind === 'stat-chart') {
+    const items = card.items.slice(0, Math.min(card.items.length, 3)).map((it) => ({
+      ...it,
+      label: trimWords(it.label, 2),
+    }));
+    const noExtra: EditorialCardSpec = {
+      kind: 'stat-chart',
+      ...(card.title && { title: trimWords(card.title, 3) }),
+      ...(card.compositeMode && { compositeMode: card.compositeMode }),
+      items,
+    };
+    candidate = validateCardDwell(noExtra, durationSeconds).ok
+      ? noExtra
+      : {
+          kind: 'stat-chart',
+          ...(noExtra.compositeMode && { compositeMode: noExtra.compositeMode }),
+          items: items.slice(0, 2).map((it) => ({ ...it, label: trimWords(it.label, 1) })),
+        };
+  } else if (card.kind === 'timeline') {
+    const items = card.items.slice(0, Math.min(card.items.length, 3)).map((it) => ({
+      ...it,
+      label: trimWords(it.label, 3),
+    }));
+    const trimmed: EditorialCardSpec = {
+      kind: 'timeline',
+      ...(card.title && { title: trimWords(card.title, 3) }),
+      ...(card.compositeMode && { compositeMode: card.compositeMode }),
+      items,
+    };
+    candidate = validateCardDwell(trimmed, durationSeconds).ok
+      ? trimmed
+      : { ...trimmed, items: items.slice(0, 2) };
+  } else if (card.kind === 'quote-highlight') {
+    candidate = {
+      kind: 'quote-highlight',
+      quote: card.quote,
+      ...(card.highlightSpan && { highlightSpan: card.highlightSpan }),
+      ...(card.compositeMode && { compositeMode: card.compositeMode }),
+    };
+  } else if (card.kind === 'chapter-slate') {
+    candidate = {
+      kind: 'chapter-slate',
+      title: trimWords(card.title, Math.max(2, budgetWords - 1)),
+      ...(card.chapterNumber !== undefined && { chapterNumber: card.chapterNumber }),
+      ...(card.compositeMode && { compositeMode: card.compositeMode }),
+    };
+  } else if (card.kind === 'split-compare') {
+    candidate = {
+      kind: 'split-compare',
+      left: { ...card.left, body: trimWords(card.left.body, 3) },
+      right: { ...card.right, body: trimWords(card.right.body, 3) },
+      ...(card.compositeMode && { compositeMode: card.compositeMode }),
+    };
+  } else if (card.kind === 'map-route') {
+    candidate = {
+      kind: 'map-route',
+      waypoints: card.waypoints.slice(0, Math.min(card.waypoints.length, 3)),
+      ...(card.connectRoute !== undefined && { connectRoute: card.connectRoute }),
+      ...(card.compositeMode && { compositeMode: card.compositeMode }),
+    };
+  }
+
+  return validateCardDwell(candidate, durationSeconds).ok ? candidate : null;
+}
+
 export function wrapWordsDeterministic(
   text: string,
   maxCharsPerLine: number,

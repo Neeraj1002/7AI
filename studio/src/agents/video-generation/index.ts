@@ -28,7 +28,9 @@ import type { BrandAssets } from '../../types';
 import { deriveVisualStockQuery, isStandaloneEditorialCard, planAiSceneQualities, ProductionPlanSchema, resolveSceneVisualKind, type AudioLayer, type CaptionStyle, type ProductionPlan, type VisualKind, type VisualSource } from './plan';
 import {
   buildMotionCardSceneSpec,
+  compactCardForDwell,
   LayoutValidationError,
+  minReadableSeconds,
   planMotionCardTimeline,
   renderEditorialCard,
   renderMotionCardLayers,
@@ -916,7 +918,9 @@ export async function generateVideo(params: {
           scenes: params.plan.shortScenes.map((s, i) => ({
             words: s.words,
             pacingIntent: s.pacingIntent,
-            minReadableSeconds: s.minReadableSeconds ?? (params.plan.editorialCards?.[i] ? 2.5 : undefined),
+            minReadableSeconds:
+              s.minReadableSeconds ??
+              (params.plan.editorialCards?.[i] ? minReadableSeconds(params.plan.editorialCards[i]!) : undefined),
             isCritical: Boolean(
               params.plan.editorialCards?.[i] ||
                 params.plan.sceneRequirements?.[i]?.editorialRole === 'clue' ||
@@ -934,14 +938,33 @@ export async function generateVideo(params: {
           stillCount: resolvedStillPaths.length,
           totalDurationMs: asr.audioDurationSeconds * 1000,
         });
-    if (params.plan.editorialCards?.some(Boolean)) {
+    const activeShortCards = params.plan.editorialCards ? [...params.plan.editorialCards] : undefined;
+    if (activeShortCards?.some(Boolean)) {
       for (let i = 0; i < resolvedStillPaths.length; i += 1) {
-        const card = params.plan.editorialCards[i];
+        const card = activeShortCards[i];
         if (!card) continue;
         const windowSec = Math.max(0.1, (windows[i].endMs - windows[i].startMs) / 1000);
         const dwell = validateCardDwell(card, windowSec);
         if (!dwell.ok) {
-          throw new LayoutValidationError(card.kind, dwell.reason!, { sceneIndex: i, windowSec });
+          const compacted = compactCardForDwell(card, windowSec);
+          if (compacted) {
+            activeShortCards[i] = compacted;
+            if (isStandaloneEditorialCard(compacted)) {
+              const rerendered = await renderEditorialCard({
+                card: compacted,
+                format: 'short',
+                outputDir: cardsDir,
+                palette: params.visualCardPalette ?? undefined,
+                captionsEnabled,
+              });
+              resolvedStillPaths[i] = rerendered.imagePath;
+            }
+          } else {
+            console.warn(
+              `[video_generation] dropping short editorialCard[${i}] (${card.kind}) for ${windowSec.toFixed(2)}s window: ${dwell.reason}`,
+            );
+            activeShortCards[i] = null;
+          }
         }
       }
     }
@@ -951,7 +974,7 @@ export async function generateVideo(params: {
     // scales with script length; log wall time and intermediate size so a
     // superlinear blow-up (Sprint 2 Task 2's zoompan bug) is visible at a glance.
     const kenBurnsStartedAt = Date.now();
-    const hasMotionCards = Boolean(params.plan.editorialCards?.some(Boolean));
+    const hasMotionCards = Boolean(activeShortCards?.some(Boolean));
     if (hasMotionCards) {
       const nominalFrames = resolvedStillPaths.map((_, i) =>
         Math.max(1, Math.round(Math.max(0.1, (windows[i].endMs - windows[i].startMs) / 1000) * VIDEO_FPS)),
@@ -968,7 +991,7 @@ export async function generateVideo(params: {
         const framingHint = buildSceneFramingHint({
           sceneMeaning: params.plan.sceneMeanings?.scenes[i],
           sceneRequirement: params.plan.sceneRequirements?.[i],
-          editorialCard: params.plan.editorialCards?.[i],
+          editorialCard: activeShortCards?.[i],
         });
         const move = selectFramingMove(i, framingHint, prevMove);
         prevMove = move;
@@ -988,7 +1011,7 @@ export async function generateVideo(params: {
           framingHint,
           move,
           focalBox: params.plan.focalBoxes?.[i] ?? undefined,
-          card: params.plan.editorialCards?.[i],
+          card: activeShortCards?.[i],
           cardPalette: params.visualCardPalette,
           captionsEnabled,
           windowStartMs: windows[i].startMs,
@@ -1056,7 +1079,9 @@ export async function generateVideo(params: {
           scenes: shortScenes.map((s, i) => ({
             words: s.words,
             pacingIntent: s.pacingIntent,
-            minReadableSeconds: s.minReadableSeconds ?? (params.plan.editorialCards?.[i] ? 2.5 : undefined),
+            minReadableSeconds:
+              s.minReadableSeconds ??
+              (params.plan.editorialCards?.[i] ? minReadableSeconds(params.plan.editorialCards[i]!) : undefined),
             isCritical: Boolean(
               params.plan.editorialCards?.[i] ||
                 params.plan.sceneRequirements?.[i]?.editorialRole === 'clue' ||
@@ -1262,14 +1287,33 @@ export async function generateVideo(params: {
       }
     }
 
-    if (params.plan.editorialCards?.some(Boolean)) {
+    const activeHybridCards = params.plan.editorialCards ? [...params.plan.editorialCards] : undefined;
+    if (activeHybridCards?.some(Boolean)) {
       for (let i = 0; i < shortScenes.length; i += 1) {
-        const card = params.plan.editorialCards[i];
+        const card = activeHybridCards[i];
         if (!card) continue;
         const windowSec = Math.max(0.1, (windows[i].endMs - windows[i].startMs) / 1000);
         const dwell = validateCardDwell(card, windowSec);
         if (!dwell.ok) {
-          throw new LayoutValidationError(card.kind, dwell.reason!, { sceneIndex: i, windowSec });
+          const compacted = compactCardForDwell(card, windowSec);
+          if (compacted) {
+            activeHybridCards[i] = compacted;
+            if (isStandaloneEditorialCard(compacted)) {
+              const rerendered = await renderEditorialCard({
+                card: compacted,
+                format: 'short',
+                outputDir: cardsDir,
+                palette: params.visualCardPalette ?? undefined,
+                captionsEnabled,
+              });
+              pathByScene.set(i, rerendered.imagePath);
+            }
+          } else {
+            console.warn(
+              `[video_generation] dropping hybrid editorialCard[${i}] (${card.kind}) for ${windowSec.toFixed(2)}s window: ${dwell.reason}`,
+            );
+            activeHybridCards[i] = null;
+          }
         }
       }
     }
@@ -1298,7 +1342,7 @@ export async function generateVideo(params: {
       const segPath = path.join(outputDir, `${params.attemptNumber}-hybrid-${resolvedKinds[i] === 'stock-clip' ? 'harmonized-' : ''}${i}.mp4`);
       const frames = transitions.renderFrames[i];
       const durSec = frames / VIDEO_FPS;
-      const card = params.plan.editorialCards?.[i];
+      const card = activeHybridCards?.[i];
       if (resolvedKinds[i] === 'stock-clip' && stockClips[i]) {
         let stockMotionLayers: { layers: Awaited<ReturnType<typeof renderMotionCardLayers>>; timeline: ReturnType<typeof planMotionCardTimeline> } | undefined;
         if (card) {
