@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createCanvas, GlobalFonts, loadImage, type Canvas, type SKRSContext2D } from '@napi-rs/canvas';
+import { QUALITY_SPEC } from '../agents/video-generation/quality-spec';
 import { DATA_DIR } from '../config/paths';
 import {
   CARD_DIMENSIONS,
@@ -832,10 +833,13 @@ function renderStatChart(
   }
   if (options?.accentOnly) return;
 
-  const chartBottom = box.y + box.height - (isLong ? 34 : 28);
-  const chartH = Math.max(200, chartBottom - topY);
+  const maxShortChartBottom = Math.floor(height * QUALITY_SPEC.captions.bandTopFraction) - 24;
+  const chartBottom = isLong
+    ? box.y + box.height - 34
+    : Math.min(box.y + box.height - 28, Math.max(topY + 140, maxShortChartBottom));
+  const chartH = Math.max(140, chartBottom - topY);
   const count = card.items.length;
-  const rowH = Math.floor(chartH / count);
+  const rowH = Math.min(isLong ? 140 : 112, Math.floor(chartH / count));
   const maxVal = Math.max(...card.items.map((it) => it.value), 1);
 
   const labelColW = isLong ? Math.round(innerW * 0.28) : innerW;

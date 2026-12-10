@@ -50,6 +50,26 @@ describe('editorial-cards layout validation', () => {
 
     // Extreme 1.5s window cannot fit any readable multi-item chart -> returns null cleanly
     expect(compactCardForDwell(dense, 1.5)).toBeNull();
+
+    // 15-word Long-form stat-chart at 5.08s preserves all 3 items by trimming optional metadata/title
+    const fifteenWord: EditorialCardSpec = {
+      kind: 'stat-chart',
+      title: 'Promotion Financial Breakdown',
+      subtitle: 'UK Division 1992',
+      items: [
+        { label: 'Vacuum Purchase', value: 100, displayValue: '£100' },
+        { label: 'Flight Value', value: 600, displayValue: '£600' },
+        { label: 'Total Loss', value: 48, displayValue: '£48M', highlight: true },
+      ],
+    };
+    expect(countCardWords(fifteenWord)).toBe(15);
+    expect(validateCardDwell(fifteenWord, 5.08).ok).toBe(false);
+    const fitLong = compactCardForDwell(fifteenWord, 5.08);
+    expect(fitLong).not.toBeNull();
+    expect(validateCardDwell(fitLong!, 5.08).ok).toBe(true);
+    if (fitLong?.kind === 'stat-chart') {
+      expect(fitLong.items.map((i) => i.displayValue)).toEqual(['£100', '£600', '£48M']);
+    }
   });
 
   it('rejects overflowing text instead of clipping silently', () => {

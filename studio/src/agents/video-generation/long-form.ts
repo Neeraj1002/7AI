@@ -35,11 +35,14 @@ import {
 import { deriveVisualStockQuery, isStandaloneEditorialCard, planAiSceneQualities, resolveSceneVisualKind, type ProductionPlan, type VisualKind } from './plan';
 import { applyPacingToTimedScenes } from './pacing';
 import {
+  compactCardForDwell,
   LayoutValidationError,
+  minReadableSeconds,
   planMotionCardTimeline,
   renderEditorialCard,
   renderMotionCardLayers,
   resolveCardCompositeMode,
+  validateCardDwell,
   validateCardLayout,
   type EditorialCardPalette,
   type MotionCardLayers,
@@ -205,7 +208,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
       p.longScenes!.map((s, i) => ({
         words: s.words,
         pacingIntent: s.pacingIntent,
-        minReadableSeconds: p.editorialCards?.[i] ? 3.5 : undefined,
+        minReadableSeconds: p.editorialCards?.[i] ? minReadableSeconds(p.editorialCards[i]!) : undefined,
         isCritical: isCriticalSceneRequirement(p.sceneRequirements?.[i]) || Boolean(p.editorialCards?.[i]),
       })),
       'long',
@@ -682,11 +685,29 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
     const pathByScene = new Map<number, string>();
     const currentIdxs = stills.promptIndexes ?? stills.imagePaths.map((_, k) => k);
     currentIdxs.forEach((sceneIdx, k) => pathByScene.set(sceneIdx, stills.imagePaths[k]));
+    const updatedCards = [...activePlan.editorialCards];
+    let cardsChanged = false;
 
     for (let i = 0; i < finalScenes.length; i += 1) {
-      const card = activePlan.editorialCards[i];
+      let card = updatedCards[i];
       if (!card) continue;
       const dwellSec = timeline[i].endSec - timeline[i].startSec;
+      const dwell = validateCardDwell(card, dwellSec);
+      if (!dwell.ok) {
+        const compacted = compactCardForDwell(card, dwellSec);
+        if (compacted) {
+          card = compacted;
+          updatedCards[i] = compacted;
+          cardsChanged = true;
+        } else if (!isStandaloneEditorialCard(card)) {
+          console.warn(
+            `[video_generation] dropping long over-still editorialCard[${i}] (${card.kind}) for ${dwellSec.toFixed(2)}s window: ${dwell.reason}`,
+          );
+          updatedCards[i] = null;
+          cardsChanged = true;
+          continue;
+        }
+      }
       if (isStandaloneEditorialCard(card)) {
         const rendered = await renderEditorialCard({
           card,
@@ -707,6 +728,9 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
           throw new LayoutValidationError(card.kind, layout.reason);
         }
       }
+    }
+    if (cardsChanged) {
+      activePlan = { ...activePlan, editorialCards: updatedCards };
     }
 
     const orderedEntries = Array.from(pathByScene.entries()).sort((a, b) => a[0] - b[0]);
