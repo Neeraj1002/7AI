@@ -5,6 +5,7 @@ import path from 'node:path';
 vi.hoisted(() => {
   process.env.MEDIA_STUB = '1';
   process.env.AI_VISUALS_STUB = '1';
+  process.env.STOCK_FOOTAGE_STUB = '1';
 });
 
 const callsLog = vi.hoisted(() => ({ fresh: 0, sizes: [] as string[], prompts: [] as string[] }));
@@ -25,6 +26,7 @@ vi.mock('../../ai-visuals', async () => {
 });
 
 import * as media from '../../media';
+import * as stockFootage from '../../stock-footage';
 import { resolvePairedQuoteVoice } from '../../media/voice-catalog.config';
 import { DATA_DIR } from '../../config/paths';
 import { distributeStillWindows, generateVideo } from './index';
@@ -332,6 +334,45 @@ describe('Shorts multi-voice quote narration (R2)', () => {
     expect(callsLog.prompts.some((p) => p.includes('Detailed visual description of a wooden cart crossing the river'))).toBe(true);
     expect(callsLog.prompts.some((p) => p.startsWith('The old stone bridge'))).toBe(false);
     expect(callsLog.prompts.some((p) => p.startsWith('still carries every cart'))).toBe(false);
+    expect((await fs.stat(result.output.videoPath)).size).toBeGreaterThan(1000);
+    await removeRunWorkFiles(runId);
+    await fs.rm(path.join(DATA_DIR, 'videos', runId), { recursive: true, force: true });
+  }, 120_000);
+
+  it('hybrid Short allows non-critical stock-clip B-roll with concise stockQuery (no fallback to ai-still or narration leak)', async () => {
+    const { removeRunWorkFiles } = await import('../../ai-visuals/cache');
+    const runId = `shorts-hybrid-stock-${Date.now()}`;
+    runIds.push(runId);
+    callsLog.fresh = 0;
+    const stockSpy = vi.spyOn(stockFootage, 'searchStockFootage');
+
+    const result = await generateVideo({
+      pipelineRunId: runId,
+      attemptNumber: 1,
+      voice: 'coral',
+      scriptText: 'Spoken narration words open the clip. Later the harbor dock glows under winter lamps. One crane shifts cargo.',
+      brandAssets: { captionsEnabled: false } as never,
+      plan: {
+        visualSource: 'hybrid',
+        stockFootageQuery: 'winter harbor crane',
+        shortScenes: [
+          { words: 'Spoken narration words', visualKind: 'stock-clip', stockQuery: 'harbor cranes sunrise' },
+          { words: 'Later the harbor dock', visualKind: 'stock-clip', prompt: 'Wide composition of wet cobblestone dock winter lamps' },
+          { words: 'One crane shifts cargo', visualKind: 'ai-still', prompt: 'Brass harbor logbook open on an oak desk' },
+        ],
+        captionStyle: 'phrase-grouped',
+        audioLayer: 'none',
+        pacingNotes: 'steady',
+        rationale: 'hybrid stock b-roll test',
+      },
+    });
+
+    expect(stockSpy).toHaveBeenCalledTimes(2);
+    expect(stockSpy.mock.calls[0][0].query).toBe('harbor cranes sunrise');
+    expect(stockSpy.mock.calls[1][0].query).toBe('wet cobblestone dock winter');
+    expect(stockSpy.mock.calls.every((c) => !c[0].query.includes('Later the harbor'))).toBe(true);
+    expect(callsLog.fresh).toBe(1);
+    expect(result.usage.metadata.stockFootageSourceId).toBeTruthy();
     expect((await fs.stat(result.output.videoPath)).size).toBeGreaterThan(1000);
     await removeRunWorkFiles(runId);
     await fs.rm(path.join(DATA_DIR, 'videos', runId), { recursive: true, force: true });

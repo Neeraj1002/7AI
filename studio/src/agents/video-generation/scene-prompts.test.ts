@@ -32,6 +32,13 @@ describe('buildStyledScenePrompts', () => {
     expect(out[0]).toBe(`x. Avoid: neon; ${SAFETY_NEGATIVE_CLAUSE}; ${NO_MARKS_CLAUSE}`);
     expect(buildStyledScenePrompts(['x'], { safetyNegatives: true })[0]).toBe(`x. Avoid: ${SAFETY_NEGATIVE_CLAUSE}; ${NO_MARKS_CLAUSE}`);
   });
+
+  it('NO_MARKS_CLAUSE guards against logos/numbers/text without commanding blank or out-of-focus slabs', () => {
+    expect(NO_MARKS_CLAUSE.toLowerCase()).toContain('logos');
+    expect(NO_MARKS_CLAUSE.toLowerCase()).toContain('authentic surfaces');
+    expect(NO_MARKS_CLAUSE.toLowerCase()).not.toContain('show them as blank');
+    expect(NO_MARKS_CLAUSE.toLowerCase()).not.toContain('out of focus');
+  });
 });
 
 describe('computeDesiredStillCount', () => {

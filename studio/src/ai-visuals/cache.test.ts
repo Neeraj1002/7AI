@@ -102,12 +102,36 @@ describe('stills disk cache (Sprint 4 Task 9, R5.4)', () => {
       stillCacheKey(base),
       stillCacheKey({ ...base, model: 'm2' }),
       stillCacheKey({ ...base, size: STILL_SIZE_PORTRAIT }),
+      stillCacheKey({ ...base, quality: 'medium' }),
       stillCacheKey({ ...base, quality: 'high' }),
       stillCacheKey({ ...base, prompt: 'q' }),
       stillCacheKey({ ...base, referenceImageSha256: 'abc123' }),
       stillCacheKey({ ...base, referenceImageSha256: 'def456' }),
     ]);
-    expect(keys.size).toBe(7);
+    expect(keys.size).toBe(8);
+  });
+
+  it('caches per-scene low vs medium quality separately under cacheDir', async () => {
+    imagesGenerateMock.mockResolvedValue({ data: [{ b64_json: Buffer.from('png').toString('base64') }] });
+    await generateStillsViaProvider({
+      scenePrompts: ['a', 'b'],
+      model: 'gpt-image-1.5',
+      size: STILL_SIZE_LANDSCAPE,
+      perSceneQuality: ['medium', 'low'],
+      cacheDir: dir,
+    });
+    expect(imagesGenerateMock).toHaveBeenCalledTimes(2);
+
+    // Same prompt with different quality misses cache; unchanged quality hits cache
+    const res = await generateStillsViaProvider({
+      scenePrompts: ['a', 'b'],
+      model: 'gpt-image-1.5',
+      size: STILL_SIZE_LANDSCAPE,
+      perSceneQuality: ['low', 'low'],
+      cacheDir: dir,
+    });
+    expect(imagesGenerateMock).toHaveBeenCalledTimes(3);
+    expect(res.cachedCount).toBe(1);
   });
 
   it('without a cacheDir nothing changes: portrait by default, no cache fields', async () => {

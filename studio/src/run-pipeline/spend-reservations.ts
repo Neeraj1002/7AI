@@ -836,6 +836,7 @@ export function createStillDispatchHooks(params: {
   operationKind: 'still_generation' | 'still_repair';
   sceneKeys: string[];
   model?: string;
+  perSceneReservedUsd?: number[];
 }) {
   const { ctx } = params;
   const idempotencyKeys = params.sceneKeys.map((sceneKey) =>
@@ -852,6 +853,7 @@ export function createStillDispatchHooks(params: {
   const onBeforeStillDispatch = async (info: { index: number; idempotencyKey?: string }) => {
     const key = info.idempotencyKey ?? idempotencyKeys[info.index];
     if (!key) return;
+    const reservedUsd = params.perSceneReservedUsd?.[info.index] ?? ctx.stillPriceUsd;
     const res = await ctx.store.reserveAtomic(
       [
         {
@@ -863,7 +865,7 @@ export function createStillDispatchHooks(params: {
           operationKind: params.operationKind,
           sceneKey: params.sceneKeys[info.index] ?? String(info.index),
           authorizedAttempt: ctx.authorizedAttempt,
-          reservedUsd: ctx.stillPriceUsd,
+          reservedUsd,
           provider: 'openai',
           model: params.model ?? null,
           initialStatus: 'dispatched',

@@ -20,12 +20,26 @@ export const ChannelProfileScriptSchema = z
   })
   .strict();
 
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+
+export const CardPaletteOverrideSchema = z
+  .object({
+    bg: z.string().regex(HEX_COLOR, 'hex color #RRGGBB required').optional(),
+    surface: z.string().regex(HEX_COLOR, 'hex color #RRGGBB required').optional(),
+    text: z.string().regex(HEX_COLOR, 'hex color #RRGGBB required').optional(),
+    muted: z.string().regex(HEX_COLOR, 'hex color #RRGGBB required').optional(),
+    accent: z.string().regex(HEX_COLOR, 'hex color #RRGGBB required').optional(),
+    border: z.string().regex(HEX_COLOR, 'hex color #RRGGBB required').optional(),
+  })
+  .strict();
+
 export const ChannelProfileVisualSchema = z
   .object({
     defaultSource: z.enum(VISUAL_SOURCES).optional(),
     stylePrompt: z.string().optional(),
     negativePrompt: z.string().optional(),
     secondsPerStill: z.number().min(1).max(10).optional(),
+    cardPalette: CardPaletteOverrideSchema.optional(),
   })
   .strict();
 

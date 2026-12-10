@@ -2,7 +2,7 @@
 // underlying provider's. Mirrors studio/src/media/types.ts's shape, per
 // Sprint 2 Task 2's instruction to replicate that boundary pattern.
 
-import type { StillSize } from './sizes';
+import type { StillQuality, StillSize } from './sizes';
 
 export const AI_VISUALS_PURPOSES = ['still-generation'] as const;
 export type AiVisualsPurpose = (typeof AI_VISUALS_PURPOSES)[number];
@@ -18,6 +18,9 @@ export type GenerateStillsParams = {
   scenePrompts: string[];
   // Sprint 4 Task 9 (R5.1): defaults to portrait, today's value. Long-form passes landscape.
   size?: StillSize;
+  // Sprint 9: optional batch default or per-scene quality tier ('low' default, 'medium' for hero frames).
+  quality?: StillQuality;
+  perSceneQuality?: StillQuality[];
   // Sprint 4 Task 9 (R5.4): when set, a still whose (model, size, quality, prompt) hash is already
   // in this folder is reused at no cost, and each new still is written here as it is paid for.
   cacheDir?: string;

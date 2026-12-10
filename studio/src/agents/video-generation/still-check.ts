@@ -35,6 +35,9 @@ export type StillToCheck = {
   imagePath: string;
   // The narration this picture illustrates.
   narration: string;
+  // Optional scene context for grounded relevance assessment without penalizing environmental detail.
+  chapterTitle?: string;
+  purpose?: string;
   // Sprint 6 Task 7: optional resolved scene requirements passed to the checker and cache key.
   requirement?: SceneRequirement;
 };
@@ -134,7 +137,13 @@ export async function checkStills(params: {
     await params.beforeCall?.();
     const images = await Promise.all(batch.map((s) => deps.thumbnail(s.imagePath)));
     const formatReq = (s: StillToCheck, k: number) => {
-      const base = `Image ${k + 1} narration: ${s.narration}`;
+      const ctxParts = [
+        ...(s.chapterTitle ? [`chapter="${s.chapterTitle}"`] : []),
+        ...(s.purpose ? [`purpose=${s.purpose}`] : []),
+      ];
+      const base = ctxParts.length > 0
+        ? `Image ${k + 1} [${ctxParts.join(', ')}] narration: ${s.narration}`
+        : `Image ${k + 1} narration: ${s.narration}`;
       if (!s.requirement) return base;
       const req = s.requirement;
       const parts = [base, `textMode=${req.textMode}`];
@@ -190,5 +199,5 @@ export function strongerPrompt(prompt: string, issues: StillIssue[], requirement
       : '';
     return `${prompt} DEFECT-SCOPED REPAIR (${problems}). Keep a clean text-free background with calm space for deterministic overlay composition.${critical} No baked-in text, letters, numbers, signs, logos or brand names anywhere.`;
   }
-  return `${prompt} STRICT REWRITE after a failed check (${problems}). Remove every sign, label, screen, document, banner and product marking from the picture, or show them as blank or out of focus. No letters, no numbers, no logos, no brand names anywhere. Show only what the story states, or a neutral scene; no ruins, decay, closure or mourning imagery.`;
+  return `${prompt} STRICT REWRITE after a failed check (${problems}). Remove the offending logo, readable text, or fabricated figures while preserving rich unbranded environmental details, authentic materials, and atmospheric texture (render props, screens, and paper with clean non-readable geometry or natural depth rather than empty blank slabs). No letters, no numbers, no logos, no brand names anywhere. Show only what the story states, or a neutral scene; no ruins, decay, closure or mourning imagery.`;
 }

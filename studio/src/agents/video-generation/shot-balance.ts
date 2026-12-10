@@ -1,5 +1,5 @@
 import { chapterSceneSlots } from './plan-long';
-import type { ProductionPlan } from './plan';
+import { deriveVisualStockQuery, type ProductionPlan } from './plan';
 import type { TimedScene } from './long-render';
 import { extractSceneFramingHint, isCriticalFramingScene } from './framing';
 
@@ -136,13 +136,22 @@ export function addScenesToChapters(
         : critical
           ? CRITICAL_CONTINUATION_PROMPT
           : `${base.prompt}${VARIANT_SUFFIX}`;
+      const nextVisualKind = base.visualKind ? (reuse ? base.visualKind : critical ? 'ai-still' : base.visualKind) : undefined;
+      const preservedStockQuery =
+        nextVisualKind === 'stock-clip'
+          ? deriveVisualStockQuery({
+              stockQuery: base.stockQuery,
+              prompt: nextPrompt,
+              fallbackTopic: plan.stockFootageQuery,
+            })
+          : undefined;
       nextScenes.push({
         chapterIndex: ci,
         words: slot.anchor,
         prompt: nextPrompt,
         pacingIntent: reuse ? base.pacingIntent : isHookFast || critical ? 'standard' : base.pacingIntent,
-        ...(base.visualKind ? { visualKind: reuse ? base.visualKind : critical ? 'ai-still' : base.visualKind } : {}),
-        ...(reuse && base.stockQuery ? { stockQuery: base.stockQuery } : {}),
+        ...(nextVisualKind ? { visualKind: nextVisualKind } : {}),
+        ...(preservedStockQuery ? { stockQuery: preservedStockQuery } : {}),
       });
       if (plan.editorialCards) nextEditorialCards.push(reuse ? (plan.editorialCards[srcIdx] ?? null) : null);
       if (plan.continuityGroups) nextContinuityGroups.push(plan.continuityGroups[srcIdx] ?? null);

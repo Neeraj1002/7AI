@@ -45,11 +45,12 @@ describe('Ken Burns', () => {
     expect(f.match(/zoompan=/g)).toHaveLength(1);
   });
 
-  it('pans use a constant zoom and eased x across the frame in either direction', () => {
+  it('pans use a constant zoom and blended linear-cosine eased x across the frame in either direction', () => {
     const right = kenBurnsFilter({ move: 'pan-right', frames: 100, profile: renderProfileFor('long') });
     const left = kenBurnsFilter({ move: 'pan-left', frames: 100, profile: renderProfileFor('long') });
-    expect(right).toContain("x='(iw-iw/zoom)*(0.5-0.5*cos(PI*on/100))'");
-    expect(left).toContain("x='(iw-iw/zoom)*(1-(0.5-0.5*cos(PI*on/100)))'");
+    expect(right).toContain("x='(iw-iw/zoom)*(0.35*(on/100)+0.65*(0.5-0.5*cos(PI*(on/100))))'");
+    expect(left).toContain("x='(iw-iw/zoom)*(1-(0.35*(on/100)+0.65*(0.5-0.5*cos(PI*(on/100)))))'");
+    expect(right).toContain('format=rgb24,scale=5760:3240');
   });
 
   it('hold emits non-cropping scale+crop without zoompan and changes chapterSegmentSignature when move changes', async () => {

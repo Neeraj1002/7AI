@@ -211,7 +211,7 @@ it('carries a validated legacy checkpoint before a cancelled call and preserves 
   mocks.callLLM.mockClear();
   await expect(planLongVideoProduction({...params,checkpoint:legacy,onCheckpoint,beforeCall:async()=>{throw cancelled;}})).rejects.toBe(cancelled);
   expect(mocks.callLLM).not.toHaveBeenCalled();
-  expect(onCheckpoint.mock.calls[0][0]).toMatchObject({contractVersion:4,scenes:legacy.scenes});
+  expect(onCheckpoint.mock.calls[0][0]).toMatchObject({contractVersion:5,scenes:legacy.scenes});
   expect(reusableLongPlanningCheckpoint({...params,visualStyle:'changed'},legacy)).toBeUndefined();
 });
 
@@ -398,17 +398,36 @@ it('drops an unknown editorialCard.kind on a single scene instead of failing the
 });
 
 it('threads full untruncated visualDirectives (>800 chars) into chapter planner batches', async () => {
-  const singleChapter = [{ title: 'Two Numbers That Don\'t Match', text: Array.from({ length: 220 }, (_, i) => `word${i}`).join(' ') }];
+  const chaptersForDirectives = [
+    { title: 'Chapter 1', text: Array.from({ length: 220 }, (_, i) => `ch1_${i}`).join(' ') },
+    { title: 'Chapter 2', text: Array.from({ length: 220 }, (_, i) => `ch2_${i}`).join(' ') },
+    { title: 'Chapter 3', text: Array.from({ length: 220 }, (_, i) => `ch3_${i}`).join(' ') },
+  ];
   const visualDirectives = [
     'Visuals:',
     `- Ch.1 stat-chart card comparing initial pass price ($250,000) vs annual flight cost ($1M+): ${'X'.repeat(450)}`,
     `- Ch.2 split-compare card contrasting 1981 unlimited contract vs 2007 audit notice: ${'Y'.repeat(450)}`,
     '- Ch.3 timeline card marking 1981 launch, 1994 companion pass, and 2007 termination.',
   ];
+  mocks.callLLM.mockImplementation((req) => {
+    const slots = JSON.parse(req.messages[0].content.match(/Required scene slots: (\[[^\n]*\])/)![1]) as Array<{ id: string }>;
+    const isCh1 = req.messages[0].content.includes('This is chapter 1');
+    const isCh2 = req.messages[0].content.includes('This is chapter 2');
+    const card = isCh1
+      ? { kind: 'stat-chart', items: [{ label: 'Pass', value: 250, displayValue: '$250k' }, { label: 'Burn', value: 1000, displayValue: '$1M+' }] }
+      : isCh2
+        ? { kind: 'split-compare', left: { badge: '1981', heading: 'Flat Fee', body: 'Unlimited flights.' }, right: { badge: '2007', heading: 'Audit', body: 'Accounts closed.' } }
+        : { kind: 'timeline', items: [{ marker: '1981', label: 'Launch' }, { marker: '2007', label: 'Audit' }] };
+    const scenes = Object.fromEntries(slots.map((s, idx) => [
+      s.id,
+      idx === 0 ? { prompt: `Card scene ${idx}`, purpose: 'explanation', editorialCard: card } : { prompt: `Still ${idx}`, purpose: 'illustration' },
+    ]));
+    return llm(JSON.stringify({ scenes, audioLayer: 'tense' }));
+  });
   await planLongVideoProduction({
-    chapters: singleChapter,
+    chapters: chaptersForDirectives,
     topic: 'Lifetime pass',
-    targetSeconds: 60,
+    targetSeconds: 180,
     visualDirectives,
     briefVisualCues: 'fallback cue should be overridden',
   });
@@ -416,4 +435,86 @@ it('threads full untruncated visualDirectives (>800 chars) into chapter planner 
   expect(firstUserMsg).toContain('<brief-visual-cues>');
   expect(firstUserMsg).toContain('1994 companion pass, and 2007 termination.');
   expect(firstUserMsg).not.toContain('fallback cue should be overridden');
+});
+
+it('recovers a malformed brief-mandated stat-chart inside planChapter attempt 2 instead of silently wiping it', async () => {
+  const ch = [{ title: 'Audit', text: Array.from({ length: 220 }, (_, i) => `word${i}`).join(' ') }];
+  let callsInChapter = 0;
+  mocks.callLLM.mockImplementation((req) => {
+    callsInChapter += 1;
+    const slots = JSON.parse(req.messages[0].content.match(/Required scene slots: (\[[^\n]*\])/)![1]) as Array<{ id: string }>;
+    const card = callsInChapter === 1
+      ? { kind: 'stat-chart', items: [{ label: 'Fee', value: 0, displayValue: '$250k' }, { label: 'Loss', value: 1000, displayValue: '$1M' }] }
+      : { kind: 'stat-chart', items: [{ label: 'Fee', value: 250, displayValue: '$250k' }, { label: 'Loss', value: 1000, displayValue: '$1M' }] };
+    const scenes = Object.fromEntries(slots.map((s, idx) => [
+      s.id,
+      idx === 0 ? { prompt: `Scene ${idx}`, purpose: 'explanation', editorialCard: card, visualKind: 'editorial-card' } : { prompt: `Scene ${idx}`, purpose: 'illustration' },
+    ]));
+    return llm(JSON.stringify({ scenes, audioLayer: 'calm' }));
+  });
+
+  const { plan } = await planLongVideoProduction({
+    chapters: ch,
+    topic: 'Test',
+    targetSeconds: 60,
+    visualDirectives: ['Visuals: Ch. 1 use stat-chart cards comparing fee vs annual loss.'],
+  });
+  expect(callsInChapter).toBe(2);
+  expect(plan.editorialCards?.[0]?.kind).toBe('stat-chart');
+  expect(plan.longScenes?.[0]?.visualKind).toBe('editorial-card');
+});
+
+it('fails loudly when a brief-mandated card directive cannot compile across correction retries', async () => {
+  const ch = [{ title: 'Audit', text: Array.from({ length: 220 }, (_, i) => `word${i}`).join(' ') }];
+  mocks.callLLM.mockImplementation((req) => {
+    const slots = JSON.parse(req.messages[0].content.match(/Required scene slots: (\[[^\n]*\])/)![1]) as Array<{ id: string }>;
+    const scenes = Object.fromEntries(slots.map((s) => [
+      s.id,
+      { prompt: 'Plain room', purpose: 'illustration', editorialCard: { kind: 'bogus-card', title: 'Bad' }, visualKind: 'editorial-card' },
+    ]));
+    return llm(JSON.stringify({ scenes, audioLayer: 'calm' }));
+  });
+
+  await expect(
+    planLongVideoProduction({
+      chapters: ch,
+      topic: 'Test',
+      targetSeconds: 60,
+      visualDirectives: ['Visuals: Ch. 1 use a stat-chart card comparing numbers.'],
+    }),
+  ).rejects.toThrow();
+});
+
+it('threads hybrid visualSource and visual stockQuery end-to-end without leaking narration fragments, separating v5 inputHash', async () => {
+  const ch = [{ title: 'Harbor', text: Array.from({ length: 220 }, (_, i) => `harborword${i}`).join(' ') }];
+  expect(longPlanningInputHash({ chapters: ch, topic: 'Port trade', targetSeconds: 60, visualSource: 'hybrid' }, 5))
+    .not.toBe(longPlanningInputHash({ chapters: ch, topic: 'Port trade', targetSeconds: 60, visualSource: 'ai-stills' }, 5));
+
+  mocks.callLLM.mockImplementation((req) => {
+    expect(req.system).toContain('hybrid mode');
+    expect(req.system).toContain('stockQuery');
+    const slots = JSON.parse(req.messages[0].content.match(/Required scene slots: (\[[^\n]*\])/)![1]) as Array<{ id: string }>;
+    const scenes = Object.fromEntries(slots.map((s, idx) => [
+      s.id,
+      idx === 0
+        ? { prompt: 'Wide aerial view of shipping containers at a coastal port at sunrise', purpose: 'illustration', visualKind: 'stock-clip', stockQuery: 'container port aerial sunrise' }
+        : idx === 1
+          ? { prompt: 'Cargo cranes unloading steel crates onto a wet dock', purpose: 'context', visualKind: 'stock-clip' }
+          : { prompt: `Dockworker inspecting manifest ${idx}`, purpose: 'illustration', visualKind: 'ai-still' },
+    ]));
+    return llm(JSON.stringify({ scenes, audioLayer: 'calm' }));
+  });
+
+  const { plan } = await planLongVideoProduction({
+    chapters: ch,
+    topic: 'Port trade',
+    targetSeconds: 60,
+    visualSource: 'hybrid',
+  });
+  expect(plan.visualSource).toBe('hybrid');
+  expect(plan.longScenes?.[0]).toMatchObject({ visualKind: 'stock-clip', stockQuery: 'container port aerial sunrise' });
+  // When stockQuery is omitted by LLM, fallback derives visual terms from prompt — NEVER raw spoken narration "harborword..."
+  expect(plan.longScenes?.[1]?.visualKind).toBe('stock-clip');
+  expect(plan.longScenes?.[1]?.stockQuery).not.toContain('harborword');
+  expect(plan.longScenes?.[1]?.stockQuery?.toLowerCase()).toContain('cargo');
 });

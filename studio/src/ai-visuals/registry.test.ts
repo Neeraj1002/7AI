@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { priceStill, resolveImagePricing } from './registry';
+import { priceStill, resolveImagePricing, resolvePlanningStillUsd } from './registry';
 
 // Sprint 4 Task 11 (R3): usage figures below are the real response from
 // gpt-image-2.5-flare, 1024x1536 'low', measured 2026-10-11.
@@ -41,5 +41,25 @@ describe('priceStill', () => {
 describe('resolveImagePricing', () => {
   it('still throws for an unknown model — a missing price stays loud', () => {
     expect(() => resolveImagePricing('gpt-image-9')).toThrow(/No image pricing entry/);
+  });
+});
+
+describe('resolvePlanningStillUsd', () => {
+  it('prices medium and low portrait/landscape/edit rates and blends heroFraction linearly', () => {
+    const pricing = resolveImagePricing('gpt-image-2.5-flare');
+    expect(resolvePlanningStillUsd(pricing, { landscape: false, quality: 'low' })).toBeCloseTo(0.005, 6);
+    expect(resolvePlanningStillUsd(pricing, { landscape: false, quality: 'medium' })).toBeCloseTo(0.019, 6);
+    expect(resolvePlanningStillUsd(pricing, { landscape: true, quality: 'low' })).toBeCloseTo(0.013, 6);
+    expect(resolvePlanningStillUsd(pricing, { landscape: true, quality: 'medium' })).toBeCloseTo(0.050, 6);
+
+    const lowBlend = 0.75 * 0.013 + 0.25 * 0.016;
+    const medBlend = 0.75 * 0.050 + 0.25 * 0.054;
+    expect(
+      resolvePlanningStillUsd(pricing, {
+        landscape: true,
+        continuityEditFraction: 0.25,
+        heroFraction: 0.1,
+      }),
+    ).toBeCloseTo(0.9 * lowBlend + 0.1 * medBlend, 6);
   });
 });

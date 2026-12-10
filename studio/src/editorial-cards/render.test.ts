@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { loadImage } from '@napi-rs/canvas';
+import { createCanvas, loadImage } from '@napi-rs/canvas';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CARD_DIMENSIONS } from './layout';
 import { renderEditorialCard, renderMotionCardLayers } from './render';
@@ -164,5 +164,83 @@ describe('editorial-cards @napi-rs/canvas renderer', () => {
     const wideShort = await renderEditorialCard({ card: wideValueChart, format: 'short', outputDir: tmpDir });
     expect((await fs.readFile(wideLong.imagePath)).length).toBeGreaterThan(2000);
     expect((await fs.readFile(wideShort.imagePath)).length).toBeGreaterThan(2000);
+    expect(statLayers.accentPath).toBeTruthy();
+    expect(statLayers.calloutPath).toBeTruthy();
+    expect(splitLayers.accentPath).toBeTruthy();
   }, 20_000);
+
+  it('preserves over-still RGBA alpha transparency across all 8 card kinds, isolates layers cleanly, and applies per-channel palette', async () => {
+    const allOverStillCards: EditorialCardSpec[] = [
+      { kind: 'chapter-slate', chapterNumber: 1, title: 'The Vault', subtitle: 'Opening record', compositeMode: 'over-still' },
+      { kind: 'place-date-lower-third', place: 'Bremen Dock', date: '1931' },
+      { kind: 'quote-highlight', quote: 'Every logbook disagreed.', attribution: 'Port Master', highlightSpan: 'disagreed', compositeMode: 'over-still' },
+      { kind: 'prompt-output', title: 'Draft', labelA: 'Raw', textA: 'Short note', labelB: 'Edited', textB: 'Clearer field note', compositeMode: 'over-still' },
+      { kind: 'timeline', title: 'Steps', compositeMode: 'over-still', items: [{ marker: 'T0', label: 'Start' }, { marker: 'T1', label: 'Switch', highlight: true }] },
+      { kind: 'map-route', title: 'Route', compositeMode: 'over-still', waypoints: [{ label: 'Lisbon', lat: 38.72, lon: -9.14 }, { label: 'Cape Town', lat: -33.92, lon: 18.42 }] },
+      { kind: 'stat-chart', title: 'Share', compositeMode: 'over-still', items: [{ label: 'One', value: 25, displayValue: '25%' }, { label: 'Two', value: 75, displayValue: '75%', highlight: true }] },
+      { kind: 'split-compare', title: 'Compare', compositeMode: 'over-still', left: { badge: 'Old', heading: 'Before', body: 'Static stills' }, right: { badge: 'New', heading: 'After', body: 'Layered motion', tone: 'accent' } },
+    ];
+
+    const readCornerAlphas = async (pngPath: string) => {
+      const img = await loadImage(pngPath);
+      const c = createCanvas(img.width, img.height);
+      const cx = c.getContext('2d');
+      cx.drawImage(img, 0, 0);
+      return [
+        cx.getImageData(0, 0, 1, 1).data[3],
+        cx.getImageData(img.width - 1, 0, 1, 1).data[3],
+        cx.getImageData(0, img.height - 1, 1, 1).data[3],
+        cx.getImageData(img.width - 1, img.height - 1, 1, 1).data[3],
+      ];
+    };
+
+    for (const card of allOverStillCards) {
+      const rendered = await renderEditorialCard({ card, format: 'long', compositeMode: 'over-still', outputDir: tmpDir });
+      const cardCorners = await readCornerAlphas(rendered.imagePath);
+      expect(cardCorners, `${card.kind} full over-still corners must be transparent`).toEqual([0, 0, 0, 0]);
+
+      const layers = await renderMotionCardLayers({ card, format: 'long', compositeMode: 'over-still', cacheDir: tmpDir });
+      const chromeCorners = await readCornerAlphas(layers.chromePath);
+      expect(chromeCorners, `${card.kind} chrome over-still corners must be transparent`).toEqual([0, 0, 0, 0]);
+      for (const sp of layers.stagePaths) {
+        const spCorners = await readCornerAlphas(sp);
+        expect(spCorners, `${card.kind} stage corners must be transparent`).toEqual([0, 0, 0, 0]);
+      }
+
+      if (card.kind !== 'place-date-lower-third') {
+        const img = await loadImage(layers.chromePath);
+        const c = createCanvas(img.width, img.height);
+        const cx = c.getContext('2d');
+        cx.drawImage(img, 0, 0);
+        // Interior frosted glass margin pixel (inside 16px top pad above mainBox, clear of all text/shapes)
+        const glassSample = cx.getImageData(
+          Math.round(layers.mainBox.x + layers.mainBox.width - 30),
+          Math.max(10, layers.mainBox.y - 6),
+          1,
+          1,
+        ).data;
+        expect(glassSample[3], `${card.kind} glass backdrop should be translucent`).toBeGreaterThan(0);
+        expect(glassSample[3], `${card.kind} glass backdrop must not be opaque 255`).toBeLessThan(235);
+      }
+    }
+
+    // Custom channel palette produces distinct chrome/accent/paletteBg output
+    const defaultLayers = await renderMotionCardLayers({
+      card: { kind: 'chapter-slate', chapterNumber: 2, title: 'Custom Look', subtitle: 'Palette check' },
+      format: 'long',
+      compositeMode: 'standalone',
+      cacheDir: tmpDir,
+    });
+    const customLayers = await renderMotionCardLayers({
+      card: { kind: 'chapter-slate', chapterNumber: 2, title: 'Custom Look', subtitle: 'Palette check' },
+      format: 'long',
+      compositeMode: 'standalone',
+      palette: { bg: '#102030', accent: '#FF6600' },
+      cacheDir: tmpDir,
+    });
+    expect(defaultLayers.paletteBg).toBe('#0E1117');
+    expect(customLayers.paletteBg).toBe('#102030');
+    expect(customLayers.chromePath).not.toBe(defaultLayers.chromePath);
+    expect(customLayers.accentPath).not.toBe(defaultLayers.accentPath);
+  }, 25_000);
 });

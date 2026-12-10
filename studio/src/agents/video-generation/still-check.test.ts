@@ -90,6 +90,21 @@ describe('picture check (R6)', () => {
     expect(p).toContain('a factory');
     expect(p).toContain('logo: LEGO sign');
     expect(p).toMatch(/No letters, no numbers, no logos/);
+    expect(p).toContain('unbranded');
+    expect(p.toLowerCase()).not.toContain('blank or out of focus');
+  });
+
+  it('forwards optional chapterTitle and purpose context per still without leaking blank-slab rules', async () => {
+    const d = deps(() => JSON.stringify({ results: [{ image: 1, issues: [] }] }));
+    const base = await stills(1);
+    await checkStills({
+      topic: 'Aviation',
+      stills: [{ ...base[0], chapterTitle: 'Night Approach', purpose: 'reveal' }],
+      cacheDir: dir,
+      deps: d,
+    });
+    expect(d.ask.mock.calls[0][1]).toContain('[chapter="Night Approach", purpose=reveal]');
+    expect(d.ask.mock.calls[0][0].toLowerCase()).not.toContain('blank or out of focus');
   });
 });
 

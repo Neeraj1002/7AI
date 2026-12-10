@@ -11,7 +11,7 @@ export const PROMPT_INDEX: Record<Purpose, string[]> = {
   'script-review': [SYSTEM_PROMPTS, 'agents/script-review/index.ts', 'run-pipeline/script-review-stage.ts', 'content-evidence/script-context.ts', 'channel-direction/presets.ts'],
   'video-intelligence-own-draft': [SYSTEM_PROMPTS, 'agents/video-intelligence/index.ts', 'channel-direction/presets.ts'],
   'still-check': [SYSTEM_PROMPTS, 'agents/video-generation/still-check.ts', 'channel-direction/presets.ts'],
-  'video-production-planning': [SYSTEM_PROMPTS, 'agents/video-generation/plan.ts', 'agents/video-generation/plan-long.ts', 'channel-direction/presets.ts'],
+  'video-production-planning': [SYSTEM_PROMPTS, 'agents/video-generation/plan.ts', 'agents/video-generation/plan-long.ts', 'editorial-cards/schema-prompt.ts', 'channel-direction/presets.ts'],
   'metadata-generation': [SYSTEM_PROMPTS, 'agents/publishing/index.ts'],
   'packaging-brief': [SYSTEM_PROMPTS, 'packaging/generate.ts'],
   'packaging-concepts': [SYSTEM_PROMPTS, 'packaging/generate.ts'],

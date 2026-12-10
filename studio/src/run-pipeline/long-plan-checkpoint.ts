@@ -13,6 +13,12 @@ export function reusableLongPlan(stage: Pick<PipelineStage, 'status' | 'output'>
   const saved = (stage?.output as { recoveryPlan?: { inputHash?: unknown; plan?: unknown } } | null)?.recoveryPlan;
   if (saved?.inputHash !== inputHash) return undefined;
   const parsed = ProductionPlanSchema.safeParse(saved.plan);
-  if (!parsed.success || parsed.data.visualSource !== 'ai-stills' || !parsed.data.longScenes?.length) return undefined;
+  if (
+    !parsed.success ||
+    (parsed.data.visualSource !== 'ai-stills' && parsed.data.visualSource !== 'hybrid') ||
+    !parsed.data.longScenes?.length
+  ) {
+    return undefined;
+  }
   return parsed.data;
 }

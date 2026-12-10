@@ -7,10 +7,23 @@ import { promisify } from 'node:util';
 
 const mocks = vi.hoisted(() => ({ search: vi.fn() }));
 vi.mock('../../stock-footage', () => ({ searchStockFootage: mocks.search }));
-vi.mock('./quality-spec', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  QUALITY_SPEC: { video: { width: 360, height: 640, fps: 30, trackTimescale: 15360, pixFmt: 'yuv420p' } },
-}));
+vi.mock('./quality-spec', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('./quality-spec')>();
+  return {
+    ...orig,
+    QUALITY_SPEC: {
+      ...orig.QUALITY_SPEC,
+      video: {
+        ...orig.QUALITY_SPEC.video,
+        width: 360,
+        height: 640,
+        fps: 30,
+        trackTimescale: 15360,
+        pixFmt: 'yuv420p',
+      },
+    },
+  };
+});
 
 import { env } from '../../config/env';
 import { buildStockShotList } from './stock-shotlist';

@@ -16,7 +16,7 @@ export const SAFETY_NEGATIVE_CLAUSE_GENERATED_TEXT =
 // when a topic is a brand (run 7a90cd6e: about 12 of 24 stills for a brief about Lego), and shows decay for
 // a sentence about selling a site. Switched off only when the brief itself asks for logos or text on screen.
 export const NO_MARKS_CLAUSE =
-  'no text, letters, numbers, signs, logos, brand names, trademarks, watermarks or readable writing anywhere in the image (show signs, screens, documents and labels blank or out of focus); no recognisable branded packaging or products; no ruins, decay, closure or mourning imagery unless the story states it';
+  'no brand logos, trademarks, watermarks, slogans, invented charts/figures, or readable text/numbers in the image — depict authentic surfaces, documents, screens, and environmental detail using clean visual shapes, non-readable abstract texture, or subtle bokeh rather than empty blank rectangles; no recognisable branded packaging or products; no ruins, decay, closure or mourning imagery unless the story states it';
 
 export const NO_UNRELATED_MARKS_CLAUSE =
   'no unrelated text, letters, numbers, signs, logos, brand names, trademarks, watermarks or unrequested readable writing anywhere in the image; no recognisable branded packaging or products; no ruins, decay, closure or mourning imagery unless the story states it';

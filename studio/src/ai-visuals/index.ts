@@ -16,6 +16,22 @@ export type {
   GenerateStillsParams,
   GeneratedStillsResult,
 } from './types';
+export {
+  resolveAiVisualsPurpose,
+  resolveImagePricing,
+  resolvePlanningStillUsd,
+  type ImagePricingEntry,
+} from './registry';
+export {
+  MAX_HERO_STILLS_LONG,
+  MAX_HERO_STILLS_SHORT,
+  STILL_QUALITY,
+  STILL_QUALITY_DEFAULT,
+  STILL_QUALITY_HERO,
+  resolveSceneQualities,
+  type SceneQualityReason,
+  type StillQuality,
+} from './sizes';
 
 // AI_VISUALS_STUB=1 swaps the real OpenAI call for the stub in ./stub.ts —
 // same pattern MEDIA_STUB/STOCK_FOOTAGE_STUB use, applied at this layer's

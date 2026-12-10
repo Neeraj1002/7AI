@@ -962,10 +962,18 @@ export async function runVideoGenerationStage(
     });
   }
 
+  const resolvedVisualSourceOverride =
+    config.visualDefaultSource === 'hybrid' ||
+    config.visualDefaultSource === 'stock-footage' ||
+    config.visualDefaultSource === 'ai-stills'
+      ? config.visualDefaultSource
+      : undefined;
+
   const carriedCheckpoint = isLong ? reusableLongPlanningCheckpoint({
     chapters: sanctionedChapters as ScriptChapter[], topic: run.intakeParsed.topic,
     targetSeconds: config.targetSeconds, secondsPerStill: config.visualSecondsPerStill,
     audioLayerOverride: resolveAudioLayerOverride(config.audioDefaultMoodTag ?? undefined),
+    ...(resolvedVisualSourceOverride && { visualSource: resolvedVisualSourceOverride }),
     direction: config.direction, visualStyle: config.visualStylePrompt,
     visualNegativePrompt: config.visualNegativePrompt,
     safetyNegatives: env.AI_VISUALS_SAFETY_NEGATIVES_ENABLED === '1',
@@ -1030,6 +1038,7 @@ export async function runVideoGenerationStage(
         targetSeconds: config.targetSeconds,
         secondsPerStill: config.visualSecondsPerStill,
         audioLayerOverride: resolveAudioLayerOverride(config.audioDefaultMoodTag ?? undefined),
+        ...(resolvedVisualSourceOverride && { visualSource: resolvedVisualSourceOverride }),
         direction: config.direction,
         visualStyle: config.visualStylePrompt,
         visualNegativePrompt: config.visualNegativePrompt,
@@ -1063,7 +1072,7 @@ export async function runVideoGenerationStage(
       return plan;
     }
     try {
-      const { plan, llm } = await planVideoProduction({
+      const { plan, llm, calls } = await planVideoProduction({
         direction: config.direction,
         retryGuard: makeLlmRetryGuard(run),
         scriptText: sanctionedScriptText,
@@ -1086,12 +1095,7 @@ export async function runVideoGenerationStage(
         // so an unrecognized value is treated as "no override" rather than
         // trusted blindly.
         // Sprint 4 Task 3: run override, else the profile's visual.defaultSource.
-        visualSourceOverride:
-          config.visualDefaultSource === 'hybrid' ||
-          config.visualDefaultSource === 'stock-footage' ||
-          config.visualDefaultSource === 'ai-stills'
-            ? config.visualDefaultSource
-            : undefined,
+        visualSourceOverride: resolvedVisualSourceOverride,
         // Sprint 2 Task 3 (F1) — same narrowing posture as visualSource
         // above: creationOptions.audioLayer is a plain string (validated at
         // the API edge before it gets here), narrowed against the real
@@ -1101,7 +1105,7 @@ export async function runVideoGenerationStage(
         // Sprint 4 Task 3 (R10): only when the profile sets secondsPerStill.
         desiredStillCount: computeDesiredStillCount(config.targetSeconds, config.visualSecondsPerStill),
       });
-      for (const call of llmUsageRows(llm)) {
+      for (const call of (calls ?? [llm]).flatMap(llmUsageRows)) {
         await insertUsageEvent({
           tenantId: run.tenantId,
           channelId: run.channelId,
@@ -1211,6 +1215,7 @@ export async function runVideoGenerationStage(
       const { output, usage, artifacts } = repairPrepared
         ? await executeVisualRepair({ prepared: repairPrepared,
             baselineOutput: repairBaselineOutput!, sceneStyle,
+            visualCardPalette: config.visualCardPalette,
             repairRecordStore: prismaVisualRepairRecordStore,
             briefRevision: approvedInputRevision,
             presetKey: config.direction?.presetKey ?? null,
@@ -1220,7 +1225,10 @@ export async function runVideoGenerationStage(
               tenantId: run.tenantId,
               channelId: run.channelId,
               limits: spendReservationCtx.limits,
-              repairUpperBoundUsd: stillPriceUsd,
+              repairUpperBoundUsd: resolvePlanningStillUsd(
+                resolveImagePricing(resolveAiVisualsPurpose('still-generation').model),
+                { landscape: isLong, quality: 'medium' },
+              ),
               verificationUpperBoundUsd: 0.02,
             },
             guard: async () => {
@@ -1260,6 +1268,7 @@ export async function runVideoGenerationStage(
             voice: resolvedVoice,
             presetKey: config.direction?.presetKey,
             sceneStyle,
+            visualCardPalette: config.visualCardPalette,
             spend,
             spendReservation: spendReservationCtx,
             repairRecordStore: prismaVisualRepairRecordStore,
@@ -1316,6 +1325,7 @@ export async function runVideoGenerationStage(
             voice: resolvedVoice,
             presetKey: config.direction?.presetKey,
             sceneStyle,
+            visualCardPalette: config.visualCardPalette,
             excludeStockSourceIds: await listStockSourceIdsUsedByRun(runId),
             spend,
             spendReservation: spendReservationCtx,
