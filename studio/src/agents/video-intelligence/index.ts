@@ -22,7 +22,8 @@ import { type LLMResponse, type RetryGuard } from "../../llm";
 import { callLLMJson, type CallLLMJsonResult, type JsonAttemptFailure } from "../../llm/json";
 import type { ChapterTiming } from "../../long-form/chapters";
 import { withRetryAndCircuitBreaker } from "../../run-pipeline/retry-with-backoff";
-import type { VisualSource } from "../video-generation/plan";
+import type { ProductionPlan, VisualSource } from "../video-generation/plan";
+import { summarizeEditorialCard } from "../video-generation/scene-mapping";
 import {
   qualityProfileFor,
   FRAME_REVIEW_SAMPLE_FRACTIONS,
@@ -332,6 +333,101 @@ export type VideoIntelligenceOutcome = {
   reasonCode?: HardFailureCode;
 };
 
+export type SampledFrameExpectation = {
+  frame: number;
+  timestampSec: number;
+  sceneId?: string;
+  spokenLine?: string;
+  plannedVisual?: string;
+};
+
+/**
+ * Aligns each sampled review image (1-based) to its rendered scene's spoken narration line
+ * and planned prompt / editorial card summary so Video Review can catch visual mismatches
+ * (e.g. a blank slab or unrelated still shown during a timeline/stat-chart cue).
+ */
+export function buildSampledFrameExpectations(params: {
+  sampleTimestamps: number[];
+  sceneMapping?: EvidenceSceneMapping;
+  sampledSceneMap?: Array<{ sceneId: string; startSec: number; endSec: number }>;
+  captionCues?: Array<{ startMs: number; endMs: number; text: string }>;
+  plan?: Pick<ProductionPlan, 'visualSource' | 'stillScenePrompts' | 'longScenes' | 'shortScenes' | 'editorialCards' | 'stockFootageQueries'>;
+}): SampledFrameExpectation[] {
+  const { sampleTimestamps, sceneMapping, sampledSceneMap, captionCues, plan } = params;
+  return sampleTimestamps.map((rawTs, idx) => {
+    const ts = Number(rawTs.toFixed(2));
+    const scenes = sceneMapping?.scenes ?? [];
+    const mappedIdx = scenes.findIndex((s) => s.startSec <= rawTs && rawTs < s.endSec);
+    const mapped = mappedIdx >= 0 ? scenes[mappedIdx] : undefined;
+    const fallbackScene = sampledSceneMap?.find((s) => s.startSec <= rawTs && rawTs < s.endSec);
+    const sceneId = mapped?.sceneId ?? fallbackScene?.sceneId;
+    const startSec = mapped?.startSec ?? fallbackScene?.startSec ?? Math.max(0, rawTs - 2);
+    const endSec = mapped?.endSec ?? fallbackScene?.endSec ?? rawTs + 2;
+
+    let spokenLine: string | undefined;
+    if (captionCues?.length) {
+      const winStartMs = Math.max(startSec * 1000, (rawTs - 2.0) * 1000);
+      const winEndMs = Math.min(endSec * 1000, (rawTs + 2.0) * 1000);
+      const nearWords = captionCues
+        .filter((c) => c.endMs > winStartMs && c.startMs < winEndMs)
+        .map((c) => c.text.trim())
+        .filter(Boolean);
+      const sceneWords =
+        nearWords.length > 0
+          ? nearWords
+          : captionCues
+              .filter((c) => c.endMs > startSec * 1000 && c.startMs < endSec * 1000)
+              .map((c) => c.text.trim())
+              .filter(Boolean);
+      if (sceneWords.length > 0) {
+        const joined = sceneWords.join(' ').replace(/\s+/g, ' ').trim();
+        spokenLine = joined.length > 220 ? `${joined.slice(0, 217)}...` : joined;
+      }
+    }
+    if (!spokenLine) {
+      const planWords =
+        mappedIdx >= 0
+          ? (plan?.longScenes?.[mappedIdx]?.words ?? plan?.shortScenes?.[mappedIdx]?.words)
+          : undefined;
+      const anchor = mapped?.anchor ?? planWords;
+      if (anchor) spokenLine = anchor.length > 220 ? `${anchor.slice(0, 217)}...` : anchor;
+    }
+
+    const card =
+      mapped?.editorialCard ??
+      (mappedIdx >= 0 && plan?.editorialCards?.[mappedIdx]
+        ? summarizeEditorialCard(plan.editorialCards[mappedIdx]!)
+        : undefined);
+    const prompt =
+      mapped?.plannedPrompt ??
+      (mappedIdx >= 0
+        ? (plan?.longScenes?.[mappedIdx]?.prompt ??
+           plan?.shortScenes?.[mappedIdx]?.prompt ??
+           plan?.stillScenePrompts?.[mappedIdx] ??
+           plan?.stockFootageQueries?.[mappedIdx])
+        : undefined);
+    const visualKind = mapped?.visualKind;
+
+    let plannedVisual: string | undefined;
+    if (card) {
+      const cardDesc = `[EDITORIAL CARD: ${card.kind}] ${card.summary}`;
+      plannedVisual = prompt ? `${cardDesc} (scene prompt: ${prompt})` : cardDesc;
+    } else if (visualKind === 'stock-clip' && prompt) {
+      plannedVisual = `[STOCK B-ROLL] ${prompt}`;
+    } else if (prompt) {
+      plannedVisual = prompt;
+    }
+
+    return {
+      frame: idx + 1,
+      timestampSec: ts,
+      ...(sceneId && { sceneId }),
+      ...(spokenLine && { spokenLine }),
+      ...(plannedVisual && { plannedVisual }),
+    };
+  });
+}
+
 export async function reviewVideo(params: {
   direction?: ResolvedDirection;
   visualStyle?: string | null;
@@ -362,6 +458,7 @@ export async function reviewVideo(params: {
   narrationSeconds?: number;
   sceneMap?: Array<{ sceneId: string; startSec: number; endSec: number }>;
   sceneMapping?: EvidenceSceneMapping;
+  plan?: Pick<ProductionPlan, 'visualSource' | 'stillScenePrompts' | 'longScenes' | 'shortScenes' | 'editorialCards' | 'stockFootageQueries'>;
   captionCues?: Array<{ startMs: number; endMs: number; text: string }>;
   overlayBoxes?: Array<{ sceneId: string; box: Box }>;
   audioDurationSeconds?: number;
@@ -447,6 +544,13 @@ export async function reviewVideo(params: {
   const sampledSceneMap = effectiveSceneMap?.filter((s) =>
     sampleTimestamps.some((t) => s.startSec <= t && t < s.endSec),
   );
+  const frameExpectations = buildSampledFrameExpectations({
+    sampleTimestamps,
+    sceneMapping: params.sceneMapping,
+    sampledSceneMap,
+    captionCues: params.captionCues,
+    plan: params.plan,
+  });
 
   // B3 fix (KNOWN_ISSUES_AND_BLOCKERS.md §2): only this one call is wrapped,
   // not the whole function — runDeterministicChecks above returns a result
@@ -476,7 +580,8 @@ export async function reviewVideo(params: {
 Script: ${params.scriptText}${params.flaggedStills?.length ? `
 Pictures flagged before the render and not fixed (mention them in your notes if a sampled frame shows one): ${JSON.stringify(params.flaggedStills)}` : ''}${sampledSceneMap ? `
 Scene map for sampled frames (actual rendered seconds): ${JSON.stringify(sampledSceneMap)}
-Sampled frame timestamps: ${JSON.stringify(sampleTimestamps)}` : ''}`,
+Sampled frame timestamps: ${JSON.stringify(sampleTimestamps)}` : ''}${frameExpectations.some((f) => f.spokenLine || f.plannedVisual) ? `
+Sampled frame expectations (verify Image i depicts its plannedVisual / editorialCard for the spokenLine at timestampSec): ${JSON.stringify(frameExpectations)}` : ''}`,
           attachments: framesBase64.map((dataBase64) => ({
             mediaType: "image/jpeg",
             dataBase64,

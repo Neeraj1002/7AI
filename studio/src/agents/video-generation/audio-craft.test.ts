@@ -64,19 +64,49 @@ describe('Sprint 7 Task 2: multi-voice pairing, cue-sheet SFX & audio QA', () =>
     expect(kNarrator).not.toBe(kQuote);
   });
 
-  it('builds deterministic audio cue sheet enforcing cooldowns and AudioSilenceWindow suppression', () => {
+  it('builds event-synced audio cue sheet without room-tone or pink-noise whoosh', async () => {
+    const { AUDIO_BED_MANIFEST } = await import('../../audio-bed/manifest');
+    expect(AUDIO_BED_MANIFEST.some((t) => t.label.includes('7AI Studio'))).toBe(false);
+    expect(SFX_MANIFEST.some((a) => a.lavfiSource.includes('anoisesrc=color=pink'))).toBe(false);
+    for (const a of SFX_MANIFEST) {
+      expect(a.defaultGainDb).toBeLessThanOrEqual(-14);
+    }
+
     const cues = buildAudioCueSheet({
-      totalDurationSec: 40,
-      chapterTimings: [
-        { startSec: 0, endSec: 15, title: 'Ch1' },
-        { startSec: 15, endSec: 28, title: 'Ch2' },
-        { startSec: 28, endSec: 40, title: 'Ch3' },
+      totalDurationSec: 60,
+      chapterTransitions: [
+        { startSec: 0, transitionIn: 'hard-cut' },
+        { startSec: 15, transitionIn: 'dip-to-black' },
+        { startSec: 28, transitionIn: 'hard-cut', hasChapterSlateCard: false },
+        { startSec: 36, transitionIn: 'cross-dissolve' },
       ],
       scenes: [
-        { startSec: 2, endSec: 6, visualKind: 'editorial-card' },
-        { startSec: 4, endSec: 8, visualKind: 'editorial-card' }, // < 6s cooldown: suppressed
-        { startSec: 20, endSec: 25, pacingIntent: 'reveal-hold' }, // inside silenceWindow: suppressed
-        { startSec: 35, endSec: 39, purpose: 'transition' }, // triggers transition-whoosh outside cooldown
+        {
+          startSec: 2,
+          endSec: 6,
+          motionTimeline: {
+            entranceSec: 0.25,
+            accentWipeSec: 0.9,
+            calloutStartSec: 1.4,
+            stageStartSecs: [],
+            holdBufferSec: 0.3,
+            durationSec: 4,
+          },
+        },
+        {
+          startSec: 6,
+          endSec: 10,
+          motionTimeline: {
+            entranceSec: 0.2,
+            accentWipeSec: 0.5,
+            calloutStartSec: 1.0,
+            stageStartSecs: [],
+            holdBufferSec: 0.2,
+            durationSec: 4,
+          },
+        }, // 6.5 - 2.9 = 3.6s (< 6s cooldown): suppressed
+        { startSec: 20, endSec: 25, hasRevealEvent: true, revealOffsetSec: 0.5 }, // 20.5 inside silenceWindow: suppressed
+        { startSec: 26, endSec: 32, hasRevealEvent: true, revealOffsetSec: 1.2 }, // 27.2 passes (>= 6s after 15.0 & outside silenceWindow)
       ],
       silenceWindows: [
         { startSec: 13.6, endSec: 15 }, // pause ending right at Ch2 start: must NOT drop chapter-slate at 15!
@@ -84,28 +114,17 @@ describe('Sprint 7 Task 2: multi-voice pairing, cue-sheet SFX & audio QA', () =>
       ],
     });
 
-    expect(cues.some((c) => c.timestampSec === 2 && c.kind === 'card-tick')).toBe(true);
-    expect(cues.some((c) => c.timestampSec === 4)).toBe(false);
-    expect(cues.some((c) => c.timestampSec === 20)).toBe(false);
+    // card-tick fires at scene start (2) + accentWipeSec (0.9) = 2.9s, not scene start (2.0s)
+    expect(cues.some((c) => c.timestampSec === 2.9 && c.kind === 'card-tick')).toBe(true);
+    expect(cues.some((c) => c.timestampSec === 6.5)).toBe(false);
+    // chapter-slate fires on dip-to-black (15) and cross-dissolve (36), NOT hard-cut Ch3 (28)
     expect(cues.some((c) => c.timestampSec === 15 && c.kind === 'chapter-slate')).toBe(true);
-    expect(cues.some((c) => c.timestampSec === 35 && c.kind === 'transition-whoosh')).toBe(true);
-    expect(cues.some((c) => c.timestampSec === 0 && c.kind === 'room-tone')).toBe(true);
-    expect(findSfxAsset('chapter-slate')!.defaultGainDb).toBeGreaterThanOrEqual(-8);
-    expect(findSfxAsset('room-tone')!.defaultGainDb).toBeGreaterThanOrEqual(-20);
+    expect(cues.some((c) => c.timestampSec === 28 && c.kind === 'chapter-slate')).toBe(false);
+    expect(cues.some((c) => c.timestampSec === 36 && c.kind === 'chapter-slate')).toBe(true);
+    // reveal-swell suppressed inside silenceWindow (20.5), allowed at 27.2 synced to revealOffsetSec
+    expect(cues.some((c) => c.timestampSec === 20.5)).toBe(false);
+    expect(cues.some((c) => c.timestampSec === 27.2 && c.kind === 'reveal-swell')).toBe(true);
     expect(creditLinesForSfx(SFX_MANIFEST)).toEqual([]);
-
-    const noRoomTone = buildAudioCueSheet({
-      totalDurationSec: 40,
-      includeRoomTone: false,
-      silenceWindows: [{ startSec: 0, endSec: 2 }],
-    });
-    expect(noRoomTone.some((c) => c.kind === 'room-tone')).toBe(false);
-
-    const suppressedRoomTone = buildAudioCueSheet({
-      totalDurationSec: 15,
-      silenceWindows: [{ startSec: 0, endSec: 2 }],
-    });
-    expect(suppressedRoomTone.some((c) => c.timestampSec === 0 && c.kind === 'room-tone')).toBe(false);
   });
 
   it('generates all procedural SFX stems with hash-keyed filenames and mixes voice + SFX in FFmpeg', async () => {

@@ -23,6 +23,10 @@ export type MappedScene = {
   };
   substituted?: boolean;
   purpose?: string;
+  anchor?: string;
+  plannedPrompt?: string;
+  visualKind?: string;
+  editorialCard?: { kind: string; summary: string };
 };
 
 export type EvidenceSceneMapping = {

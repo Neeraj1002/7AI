@@ -179,8 +179,9 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
     `[video_generation] run ${params.pipelineRunId} attempt ${params.attemptNumber}: narration pace ${pace} words per minute (${scriptWordCount} words in ${narration.durationSeconds.toFixed(1)} s; script planned at ${LONG_WORDS_PER_MINUTE})`,
   );
 
-  // 2. The mixed audio, before any picture work. A music license that cannot be confirmed fails here,
-  //    before the stills are paid for.
+  // 2. Early license + file validation for the music bed BEFORE paying for any images.
+  //    (Actual SFX cue placement and audio mixing happen in Step 5b after shot
+  //     rebalancing, card motion timelines, and chapter transitions are finalized.)
   const bedTracks = plan.audioLayer !== 'none' ? pickAudioBedTracks(plan.audioLayer, { seed: params.pipelineRunId }) : undefined;
   const silenceWindows: AudioSilenceWindow[] = [];
   for (let ci = 1; ci < narration.chapterTimings.length; ci += 1) {
@@ -210,53 +211,6 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
       'long',
     );
   };
-  const cueTimeline = timelineFor(plan, narration.durationSeconds + END_TAIL_SECONDS);
-  const audioCues = buildAudioCueSheet({
-    chapterTimings: narration.chapterTimings,
-    scenes: cueTimeline.map((t, i) => ({
-      startSec: t.startSec,
-      endSec: t.endSec,
-      visualKind: plan.editorialCards?.[i]
-        ? 'editorial-card'
-        : resolveSceneVisualKind({
-            visualSource: plan.visualSource,
-            plannedKind: plan.longScenes?.[i]?.visualKind,
-            isCritical: isCriticalSceneRequirement(plan.sceneRequirements?.[i]),
-            hasEditorialCard: false,
-            allowStockBroll: !isCriticalSceneRequirement(plan.sceneRequirements?.[i]),
-            purpose: plan.sceneMeanings?.scenes[i]?.purpose,
-          }),
-      purpose: plan.sceneMeanings?.scenes[i]?.purpose,
-      pacingIntent: plan.longScenes?.[i]?.pacingIntent,
-    })),
-    silenceWindows,
-    totalDurationSec: narration.durationSeconds,
-  });
-  const sfxDir = path.join(workDir, 'sfx');
-  const resolvedSfxCues: Array<{ filePath: string; delayMs: number; gainDb: number }> = [];
-  const usedSfxAssets: SfxAsset[] = [];
-  for (const cue of audioCues) {
-    const asset = findSfxAsset(cue.kind);
-    if (!asset) continue;
-    try {
-      const filePath = await ensureSfxAssetFile(asset, sfxDir);
-      resolvedSfxCues.push({ filePath, delayMs: Math.round(cue.timestampSec * 1000), gainDb: cue.gainDb });
-      usedSfxAssets.push(asset);
-    } catch (err) {
-      console.warn(`[video_generation] optional SFX cue ${cue.assetId} omitted: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-  const mixed = await mixLongAudio({
-    voicePath: narration.audioPath,
-    voiceDurationSeconds: narration.durationSeconds,
-    tailSeconds: END_TAIL_SECONDS,
-    bedTracks,
-    ...(silenceWindows.length > 0 && { silenceWindows }),
-    ...(resolvedSfxCues.length > 0 && { sfxCues: resolvedSfxCues }),
-    workDir,
-    outputPath: path.join(workDir, `mixed-${params.attemptNumber}.m4a`),
-    signal: params.signal,
-  });
 
   // 3. Subtitles from the exact script text. Fails the run loudly if they cannot be built.
   const { srt } = buildSrtFromScript(scriptText, narration.words);
@@ -266,7 +220,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
   // 3b. The scene timeline is known now (plan + narration timing), before any picture is paid for.
   //     A scene over the shot-length limit is fixed here: first by moving scene starts (free), and only
   //     if a chapter has too few scenes by adding scenes, which are the only new pictures needed.
-  const totalSec = mixed.durationSeconds;
+  const totalSec = narration.durationSeconds + END_TAIL_SECONDS;
   let activePlan: ProductionPlan = plan;
   let timeline = timelineFor(activePlan, totalSec);
   let shotPlan: { longestBefore: number; longestAfter: number; adjustedChapters: number[]; addedScenes: number } | undefined;
@@ -799,7 +753,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
     }),
     ...(overlayBoxes.length > 0 && { overlayBoxes }),
     ...(silenceWindows.length > 0 && { silenceWindows: silenceWindows.map((w) => ({ startSec: w.startSec, endSec: w.endSec })) }),
-    audioDurationSeconds: mixed.durationSeconds,
+    audioDurationSeconds: totalSec,
   };
   const sceneMappingPath = path.join(outputDir, `${params.attemptNumber}.scene-mapping.json`);
   await fs.writeFile(sceneMappingPath, JSON.stringify(sceneMapping, null, 2), 'utf-8');
@@ -868,6 +822,72 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
         };
       }),
   }));
+
+  // 5b. Event-synced SFX cues & audio mix (computed strictly AFTER rebalanceShotLengths,
+  //     addScenesToChapters, motionByScene card timelines, and chapter transition plans).
+  const chapterTransitions = params.chapters.map((_, ci) => {
+    const firstScene = timeline.find((t) => t.chapterIndex === ci);
+    const startSec = firstScene?.startSec ?? narration.chapterTimings[ci]?.startSec ?? 0;
+    return {
+      startSec,
+      transitionIn: chapterPlans[ci]?.transitionIn,
+      hasChapterSlateCard: Boolean(
+        firstScene && activePlan.editorialCards?.[firstScene.sceneIndex]?.kind === 'chapter-slate',
+      ),
+    };
+  });
+  const audioCues = buildAudioCueSheet({
+    chapterTransitions,
+    scenes: timeline.map((t) => {
+      const chPlan = chapterPlans[t.chapterIndex];
+      const renderedScene = chPlan?.scenes.find((s) => s.sceneIndex === t.sceneIndex);
+      const hasRevealEvent =
+        renderedScene?.move === 'reveal-punch' ||
+        renderedScene?.framingHint?.role === 'reveal' ||
+        activePlan.longScenes?.[t.sceneIndex]?.pacingIntent === 'reveal-hold';
+      const revealOffsetSec =
+        renderedScene?.framingHint?.disclosureOffsetMs !== undefined
+          ? renderedScene.framingHint.disclosureOffsetMs / 1000
+          : 0;
+      return {
+        startSec: t.startSec,
+        endSec: t.endSec,
+        motionTimeline: motionByScene.get(t.sceneIndex)?.timeline,
+        hasRevealEvent,
+        revealOffsetSec,
+      };
+    }),
+    silenceWindows,
+    totalDurationSec: narration.durationSeconds,
+  });
+  const sfxDir = path.join(workDir, 'sfx');
+  const resolvedSfxCues: Array<{ filePath: string; delayMs: number; gainDb: number }> = [];
+  const usedSfxAssets: SfxAsset[] = [];
+  for (const cue of audioCues) {
+    const asset = findSfxAsset(cue.kind);
+    if (!asset) continue;
+    try {
+      const filePath = await ensureSfxAssetFile(asset, sfxDir);
+      resolvedSfxCues.push({ filePath, delayMs: Math.round(cue.timestampSec * 1000), gainDb: cue.gainDb });
+      usedSfxAssets.push(asset);
+    } catch (err) {
+      console.warn(
+        `[video_generation] optional SFX cue ${cue.assetId} omitted: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+  const mixed = await mixLongAudio({
+    voicePath: narration.audioPath,
+    voiceDurationSeconds: narration.durationSeconds,
+    tailSeconds: END_TAIL_SECONDS,
+    bedTracks,
+    ...(silenceWindows.length > 0 && { silenceWindows }),
+    ...(resolvedSfxCues.length > 0 && { sfxCues: resolvedSfxCues }),
+    workDir,
+    outputPath: path.join(workDir, `mixed-${params.attemptNumber}.m4a`),
+    signal: params.signal,
+  });
+
   const renderStartedAt = Date.now();
   const chapterPaths = await renderChapterSegments({
     chapters: chapterPlans,

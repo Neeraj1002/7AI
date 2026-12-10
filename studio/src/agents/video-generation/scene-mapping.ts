@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
 import { chapterSceneSlots } from './plan-long';
 import { ProductionPlanSchema, validateEditorialPlanCards, type ProductionPlan, type VisualKind, type VisualSource } from './plan';
+import type { EditorialCardSpec } from '../../editorial-cards';
 import { isCriticalSceneRequirement, requirementFingerprint, type SceneRequirement } from './text-policy';
 import type { TimedScene } from './long-render';
 
@@ -320,6 +321,51 @@ function deriveSceneKeyMoments(params: {
   return { keyMoments: moments, contentEndSec, contentEndFrameExclusive };
 }
 
+export function summarizeEditorialCard(card: EditorialCardSpec): { kind: string; summary: string } {
+  switch (card.kind) {
+    case 'chapter-slate':
+      return {
+        kind: card.kind,
+        summary: `Ch ${card.chapterNumber ?? ''} ${card.title}${card.subtitle ? ` (${card.subtitle})` : ''}`.trim(),
+      };
+    case 'place-date-lower-third':
+      return {
+        kind: card.kind,
+        summary: [card.place, card.date].filter(Boolean).join(' — '),
+      };
+    case 'quote-highlight':
+      return {
+        kind: card.kind,
+        summary: `"${card.quote}"${card.attribution ? ` — ${card.attribution}` : ''}`,
+      };
+    case 'stat-chart':
+      return {
+        kind: card.kind,
+        summary: `${card.title}: ${card.items.map((x) => `${x.label}=${x.displayValue}`).join(', ')}`,
+      };
+    case 'timeline':
+      return {
+        kind: card.kind,
+        summary: `${card.title}: ${card.items.map((x) => `${x.marker}: ${x.label}`).join(' -> ')}`,
+      };
+    case 'map-route':
+      return {
+        kind: card.kind,
+        summary: `${card.title}: ${card.waypoints.map((w) => w.label).join(' -> ')}`,
+      };
+    case 'split-compare':
+      return {
+        kind: card.kind,
+        summary: `${card.title}: ${card.left.heading} vs ${card.right.heading}`,
+      };
+    case 'prompt-output':
+      return {
+        kind: card.kind,
+        summary: `${card.title ?? card.labelA}: ${card.textA} -> ${card.textB}`,
+      };
+  }
+}
+
 export function createSceneMapping(params: {
   plan: ProductionPlan;
   timeline: TimedScene[];
@@ -336,12 +382,16 @@ export function createSceneMapping(params: {
     const asset = params.assets[i];
     const frameEndExclusive = frameStart + params.frames[i];
     const req = params.plan.sceneRequirements?.[i];
+    const card = params.plan.editorialCards?.[i];
     const row = {
       sceneId: scene.sceneId,
       chapterIndex: scene.chapterIndex,
       narrationSpan: params.plan.sceneMeanings?.scenes[i]?.narrationSpan ?? null,
       purpose: params.plan.sceneMeanings?.scenes[i]?.purpose ?? 'unspecified',
       anchor: planScene.words,
+      plannedPrompt: planScene.prompt,
+      ...(asset.visualKind && { visualKind: asset.visualKind }),
+      ...(card && { editorialCard: summarizeEditorialCard(card) }),
       promptSha256: sha256(planScene.prompt),
       styledPromptSha256: sha256(params.styledPrompts[i]),
       textMode: req?.textMode ?? 'none',
@@ -409,13 +459,23 @@ export function createShortSceneMapping(params: {
     const frameEndExclusive = frameStart + frameCount;
     const req = params.plan.sceneRequirements?.[i];
     const asset = params.assets?.[i];
-    const promptText = params.plan.stillScenePrompts?.[i] ?? params.plan.stockFootageQueries?.[i] ?? `short:${i}`;
+    const promptText =
+      params.plan.shortScenes?.[i]?.prompt ??
+      params.plan.stillScenePrompts?.[i] ??
+      params.plan.stockFootageQueries?.[i] ??
+      `short:${i}`;
+    const card = params.plan.editorialCards?.[i];
     const row = {
       sceneId: req?.sceneId ?? asset?.sceneId ?? `short:${i}`,
       chapterIndex: 0,
       narrationSpan: null,
       purpose: params.plan.sceneMeanings?.scenes[i]?.purpose ?? 'unspecified',
-      anchor: promptText.slice(0, 120),
+      anchor: (params.plan.shortScenes?.[i]?.words ?? promptText).slice(0, 120),
+      plannedPrompt: promptText,
+      ...((asset?.visualKind ?? params.plan.shortScenes?.[i]?.visualKind) && {
+        visualKind: asset?.visualKind ?? params.plan.shortScenes?.[i]?.visualKind,
+      }),
+      ...(card && { editorialCard: summarizeEditorialCard(card) }),
       promptSha256: sha256(promptText),
       styledPromptSha256: sha256(params.styledPrompts?.[i] ?? promptText),
       textMode: req?.textMode ?? 'none',
