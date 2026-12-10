@@ -20,7 +20,7 @@ export function buildEditorialCardPromptSpec(format: CardFormat): string {
   const quoteLines = isLong ? 6 : 8;
 
   return [
-    `Exact editorialCard schemas for ${format} (${dims.width}x${dims.height}; reading budget <= ${MAX_READING_WPS} words/sec; match exact field names):`,
+    `Exact editorialCard schemas for ${format} (${dims.width}x${dims.height}; reading budget <= ${MAX_READING_WPS} words/sec${isLong ? '' : '; FOR SHORTS keep each card ultra-compact: <= 10 words total, <= 3 items, short 1-2 word labels, omit optional subtitle/unit so it fits a 2.5-4s scene'}; match exact field names):`,
     `- "chapter-slate": {"kind": "chapter-slate", "title": string (required, <=${isLong ? 26 : 18}x3 lines), "chapterNumber"?: number|string, "label"?: string, "subtitle"?: string, "compositeMode"?: "standalone"|"over-still"}`,
     `- "place-date-lower-third": {"kind": "place-date-lower-third", "place"?: string (1 line <=${isLong ? 34 : 26} chars), "date"?: string (1 line <=${isLong ? 38 : 30} chars), "position"?: "top"|"bottom"} — requires at least "place" or "date"; NO "compositeMode" field.`,
     `- "quote-highlight": {"kind": "quote-highlight", "quote": string (required, <=${quoteChars} chars/line x ${quoteLines} lines), "attribution"?: string, "highlightSpan"?: string (exact substring of quote), "compositeMode"?: "standalone"|"over-still"}`,

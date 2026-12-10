@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   boxesOverlap,
+  compactCardForDwell,
   countCardWords,
   getCardSafeZones,
   minReadableSeconds,
@@ -22,6 +23,33 @@ describe('editorial-cards layout validation', () => {
 
     const layout = validateCardLayout(card, { format: 'long', durationSeconds: 1.0 });
     expect(layout.ok).toBe(false);
+  });
+
+  it('compacts dense stat-chart cards to fit Short dwell windows without altering numbers, or returns null when un-fittable', () => {
+    const dense: EditorialCardSpec = {
+      kind: 'stat-chart',
+      title: 'Treasury Tax Collection Across Provinces',
+      subtitle: 'Measured across imperial trade routes in silver coinage',
+      unit: 'silver coins',
+      items: [
+        { label: 'Northern Province Grain', value: 42, displayValue: '42M' },
+        { label: 'Eastern Harbor Customs', value: 89, displayValue: '89M', highlight: true },
+        { label: 'Southern Caravan Tolls', value: 31, displayValue: '31M' },
+        { label: 'Western Mines Tribute', value: 19, displayValue: '19M' },
+      ],
+    };
+    expect(countCardWords(dense)).toBeGreaterThan(20);
+    expect(validateCardDwell(dense, 3.2).ok).toBe(false);
+
+    const compacted = compactCardForDwell(dense, 3.2);
+    expect(compacted).not.toBeNull();
+    expect(validateCardDwell(compacted!, 3.2).ok).toBe(true);
+    if (compacted?.kind === 'stat-chart') {
+      expect(compacted.items.map((i) => i.displayValue)).toEqual(['42M', '89M']);
+    }
+
+    // Extreme 1.5s window cannot fit any readable multi-item chart -> returns null cleanly
+    expect(compactCardForDwell(dense, 1.5)).toBeNull();
   });
 
   it('rejects overflowing text instead of clipping silently', () => {
