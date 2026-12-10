@@ -157,23 +157,51 @@ export function compactCardForDwell(
 
   let candidate: EditorialCardSpec = card;
   if (card.kind === 'stat-chart') {
-    const items = card.items.slice(0, Math.min(card.items.length, 3)).map((it) => ({
-      ...it,
-      label: trimWords(it.label, 2),
-    }));
-    const noExtra: EditorialCardSpec = {
-      kind: 'stat-chart',
-      ...(card.title && { title: trimWords(card.title, 3) }),
-      ...(card.compositeMode && { compositeMode: card.compositeMode }),
-      items,
-    };
-    candidate = validateCardDwell(noExtra, durationSeconds).ok
-      ? noExtra
-      : {
-          kind: 'stat-chart',
-          ...(noExtra.compositeMode && { compositeMode: noExtra.compositeMode }),
-          items: items.slice(0, 2).map((it) => ({ ...it, label: trimWords(it.label, 1) })),
-        };
+    const candidates: EditorialCardSpec[] = [
+      // Preserve all items first by dropping optional subtitle/unit, then trimming title/labels
+      {
+        kind: 'stat-chart',
+        ...(card.title && { title: card.title }),
+        ...(card.compositeMode && { compositeMode: card.compositeMode }),
+        items: card.items,
+      },
+      {
+        kind: 'stat-chart',
+        ...(card.title && { title: trimWords(card.title, 3) }),
+        ...(card.compositeMode && { compositeMode: card.compositeMode }),
+        items: card.items.map((it) => ({ ...it, label: trimWords(it.label, 2) })),
+      },
+      {
+        kind: 'stat-chart',
+        ...(card.compositeMode && { compositeMode: card.compositeMode }),
+        items: card.items.map((it) => ({ ...it, label: trimWords(it.label, 2) })),
+      },
+      {
+        kind: 'stat-chart',
+        ...(card.compositeMode && { compositeMode: card.compositeMode }),
+        items: card.items.map((it) => ({ ...it, label: trimWords(it.label, 1) })),
+      },
+      ...(card.items.length > 3
+        ? [
+            {
+              kind: 'stat-chart' as const,
+              ...(card.compositeMode && { compositeMode: card.compositeMode }),
+              items: card.items.slice(0, 3).map((it) => ({ ...it, label: trimWords(it.label, 2) })),
+            },
+          ]
+        : []),
+      ...(card.items.length > 2
+        ? [
+            {
+              kind: 'stat-chart' as const,
+              ...(card.compositeMode && { compositeMode: card.compositeMode }),
+              items: card.items.slice(0, 2).map((it) => ({ ...it, label: trimWords(it.label, 1) })),
+            },
+          ]
+        : []),
+    ];
+    const match = candidates.find((c) => validateCardDwell(c, durationSeconds).ok);
+    candidate = match ?? candidates[candidates.length - 1];
   } else if (card.kind === 'timeline') {
     const items = card.items.slice(0, Math.min(card.items.length, 3)).map((it) => ({
       ...it,
