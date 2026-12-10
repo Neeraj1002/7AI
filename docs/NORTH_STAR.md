@@ -8,9 +8,9 @@
 
 ## 1. The Locked Test Identity
 - **Category:** English Visual / Infrastructure & Systems Explainer
-- **Format & Length:** `chaptered-explainer` (`600s` / 8–10 min, `16:9`)
+- **Execution Mode (Path B):** Headless CLI benchmark loop first (bypassing `state-machine.ts` & `app/` gates). Prove quality at **3 minutes (`180s`)** first for 3–4× faster/cheaper iteration, then scale to **8–10 minutes (`600s`, `chaptered-explainer`, `16:9`)**.
 - **Direction Preset:** `explainer`
-- **Visual Strategy:** `hybrid` — editorial engineering/architectural diagrams on warm ivory & slate tones + `editorial-cards` (`map-route`, `stat-chart`, `split-compare`, `timeline`) + real motion/video for physical mechanisms where static frames fail.
+- **Visual Strategy:** Commodity rendering (Remotion) + Asset Router mixing **selective generative video (Veo/Kling)** for physical mechanisms, editorial diagrams/cards (`map-route`, `stat-chart`, `split-compare`, `timeline`), and stylized stills.
 - **Origin:** Combines the global megaproject demand of `docs/channel_bibles/INFRASTRUCTURE_ENGINEERING_CONTENT_PLAN.md` with the illustrated-diagram discipline of `docs/channel_bibles/CURB_TO_CREEK_CHANNEL_CONFIG.md`.
 
 ### Locked `ChannelProfileData` JSON
