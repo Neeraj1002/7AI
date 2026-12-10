@@ -1,6 +1,7 @@
 # 7AI North Star — Single Active Long-Form Benchmark
 
 **Status:** `MORATORIUM ACTIVE` · **Owner:** Founder (Neeraj)  
+**Roadmap:** [`docs/ROADMAP_TASKS.md`](./ROADMAP_TASKS.md)  
 **Rule:** Only the founder updates the Benchmark Briefs, Quality Scorecard, or Moratorium Status. Every agent session starts here and works strictly on resolving the top blocker for this single testbed.
 
 ---
