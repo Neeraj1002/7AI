@@ -1,3 +1,5 @@
+> **[FROZEN — DO NOT RUN OR EDIT UNTIL `docs/NORTH_STAR.md` MORATORIUM LIFTS]**
+
 # Not In Your Textbook: Channel Playbook (single source of truth)
 
 > **Update 2026-10-18:** the channel identity is now defined in `NIYT_CHANNEL_CONFIG.md`, which wins wherever it disagrees with this playbook (the money method is now an optional series, not a channel rule). Gate checklists and brief lessons (§11, §12) here still apply.

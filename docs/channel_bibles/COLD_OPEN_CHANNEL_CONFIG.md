@@ -1,3 +1,5 @@
+> **[FROZEN — DO NOT RUN OR EDIT UNTIL `docs/NORTH_STAR.md` MORATORIUM LIFTS]**
+
 # Cold Open: Channel Production Spec
 
 **Version 1.1 (draft for founder review) · 2026-10-30 · Owner: Neeraj · written by the architect chat; section 8 and the notes marked "30 Oct" revised by the Cold Open manager session at the founder's request.**

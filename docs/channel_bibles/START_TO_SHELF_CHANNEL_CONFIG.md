@@ -1,3 +1,5 @@
+> **[FROZEN — DO NOT RUN OR EDIT UNTIL `docs/NORTH_STAR.md` MORATORIUM LIFTS]**
+
 # Start to Shelf: Channel Spec
 
 **Version 0.2 (draft for founder review) · 2026-11-01 · Owner: Neeraj · written by the Start to Shelf channel owner session.**
