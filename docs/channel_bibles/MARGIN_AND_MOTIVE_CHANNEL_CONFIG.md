@@ -1,3 +1,5 @@
+> **[FROZEN — DO NOT RUN OR EDIT UNTIL `docs/NORTH_STAR.md` MORATORIUM LIFTS]**
+
 # `Margin & Motive` — Channel Bible & Run Config
 
 > **Portable Cartridge:** Any new chat window (Antigravity, Claude, ChatGPT, Gemini) can manage this channel by reading this file alongside `.agents/skills/youtube-channel-manager/SKILL.md`.

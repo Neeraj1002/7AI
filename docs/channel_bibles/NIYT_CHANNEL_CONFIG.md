@@ -1,3 +1,5 @@
+> **[FROZEN — DO NOT RUN OR EDIT UNTIL `docs/NORTH_STAR.md` MORATORIUM LIFTS]** *(Retained on disk for `studio/src/llm/canary.ts` fixtures only.)*
+
 # Channel Production Spec (working name: Not In Your Textbook)
 
 **Version 2.1 · 2026-10-18 · Owner: Neeraj · written by the architect chat.**

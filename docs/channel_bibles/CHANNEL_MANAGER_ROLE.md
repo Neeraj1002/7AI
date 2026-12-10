@@ -1,5 +1,8 @@
 # Channel Manager Role
 
+> **[MORATORIUM ACTIVE — READ `../../AGENTS.md` AND `../NORTH_STAR.md` FIRST]**
+> The 7-channel portfolio workflow below is **FROZEN** until the founder lifts the moratorium in `docs/NORTH_STAR.md`. Do NOT spin up new channels or work on frozen channel specs. Work strictly on the single active Infrastructure & Systems Explainer long-form testbed.
+
 Version 1.2, 2026-12-03. Owner: Neeraj.
 > **Note (Dec 2026):** The generic, cross-session manager playbook now lives in [`.agents/skills/youtube-channel-manager/SKILL.md`](../../.agents/skills/youtube-channel-manager/SKILL.md) and new per-channel configs use [`CHANNEL_CONFIG_TEMPLATE.md`](./CHANNEL_CONFIG_TEMPLATE.md). Section 10 below serves as the lightweight **Portfolio Registry** for advisory clone checks across the 7-channel cap.
 
