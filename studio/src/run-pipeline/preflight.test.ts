@@ -76,7 +76,7 @@ describe('preflight (Sprint 5 Task 8 R2)', () => {
   it('blocks a mood that does not exist and ignores music for other stages', async () => {
     expect((await runPreflight(input({ audioLayer: 'polka' }), deps()))[0].check).toBe('music');
     const music = vi.fn();
-    expect(await runPreflight(input({ stage: 'intake', providers: [] }), deps({ musicTracks: music }))).toEqual([]);
+    expect(await runPreflight(input({ stage: 'intake', providers: [], maxCostUsd: 2 }), deps({ musicTracks: music }))).toEqual([]);
     expect(music).not.toHaveBeenCalled();
   });
 

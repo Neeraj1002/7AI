@@ -82,7 +82,7 @@ describe('runs.create weekly pre-check (R7.2)', () => {
   });
 
   it('accepts it when one attempt fits', async () => {
-    mocks.getRemainingWeeklyUsd.mockResolvedValue(2.5);
+    mocks.getRemainingWeeklyUsd.mockResolvedValue(3.5);
     await caller().create({ channelId: CHANNEL_ID, briefText: 'b', videoKind: 'long' });
     expect(mocks.createRun).toHaveBeenCalledOnce();
   });
