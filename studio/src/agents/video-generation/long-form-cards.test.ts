@@ -152,8 +152,9 @@ describe('generateLongVideo editorial cards accounting (Sprint 6 Task 10)', () =
       expect(res.usage.metadata.aiVisualsStillCount).toBe(2);
       const mixArgs = vi.mocked(mixLongAudio).mock.calls[0]?.[0];
       expect(mixArgs?.silenceWindows).toEqual([{ startSec: 8.6, endSec: 10, fadeSec: 0.35 }]);
-      expect(mixArgs?.sfxCues?.some((c) => c.filePath.includes('sfx-card-tick-') && c.delayMs === 0)).toBe(true);
+      expect(mixArgs?.sfxCues?.some((c) => c.filePath.includes('sfx-card-tick-') && c.delayMs > 0 && c.delayMs < 10000)).toBe(true);
       expect(mixArgs?.sfxCues?.some((c) => c.filePath.includes('sfx-chapter-slate-') && c.delayMs === 10000)).toBe(true);
+      expect(mixArgs?.sfxCues?.some((c) => c.filePath.includes('amb-room-tone'))).toBe(false);
     } finally {
       await fs.rm(path.join(DATA_DIR, 'videos', runId), { recursive: true, force: true });
     }

@@ -1,5 +1,7 @@
 import type { AudioSilenceWindow } from './audio-mix';
 import { findSfxAsset, type SfxCueKind } from '../../audio-bed/sfx-manifest';
+import type { ChapterTransition } from './plan';
+import type { MotionCardTimeline } from '../../editorial-cards';
 
 export type AudioCueEvent = {
   assetId: string;
@@ -9,8 +11,22 @@ export type AudioCueEvent = {
   reason: string;
 };
 
+export type CueSceneInput = {
+  startSec: number;
+  endSec: number;
+  motionTimeline?: MotionCardTimeline;
+  hasRevealEvent?: boolean;
+  revealOffsetSec?: number;
+};
+
+export type CueChapterTransitionInput = {
+  startSec: number;
+  transitionIn?: ChapterTransition;
+  hasChapterSlateCard?: boolean;
+};
+
 const DEFAULT_MIN_COOLDOWN_SEC = 6;
-const DEFAULT_MAX_CUES_PER_MINUTE = 6;
+const DEFAULT_MAX_CUES_PER_MINUTE = 4;
 
 function isInsideSilenceWindow(tSec: number, windows?: AudioSilenceWindow[]): boolean {
   if (!windows || windows.length === 0) return false;
@@ -28,36 +44,41 @@ function isSuppressedBySilenceWindow(tSec: number, kind: SfxCueKind, windows?: A
 }
 
 /**
- * Sprint 7 Task 2 (P27) — Deterministic Audio Cue Sheet planner.
- * Places restrained SFX cues at chapter slates, editorial card appearances,
- * and reveal beats while enforcing:
- * - minimum cooldown spacing (>= 6 s between transient SFX),
- * - per-minute density cap, and
- * - complete suppression inside pre-reveal AudioSilenceWindow intervals.
+ * Clean Audio Cue Sheet planner (Sprint 10):
+ * Emits restrained tonal SFX synced strictly to rendered visual events:
+ * - `chapter-slate` only at chapter transitions that actually fade/dissolve or render a chapter-slate card,
+ * - `card-tick` only for scenes with rendered MotionCardTimeline, timed to card accent/callout entrance,
+ * - `reveal-swell` only for scenes with an actual rendered reveal event, synced to reveal offset,
+ * while enforcing cooldown spacing, density cap, and silence-window suppression.
  */
 export function buildAudioCueSheet(params: {
-  chapterTimings?: Array<{ startSec: number; endSec: number; title?: string }>;
-  scenes?: Array<{ startSec: number; endSec: number; visualKind?: string; purpose?: string; pacingIntent?: string }>;
+  chapterTransitions?: CueChapterTransitionInput[];
+  scenes?: CueSceneInput[];
   silenceWindows?: AudioSilenceWindow[];
   totalDurationSec: number;
   minCooldownSec?: number;
   maxCuesPerMinute?: number;
-  includeRoomTone?: boolean;
 }): AudioCueEvent[] {
   const minCooldown = params.minCooldownSec ?? DEFAULT_MIN_COOLDOWN_SEC;
   const maxCues = Math.max(
     1,
-    Math.floor((Math.max(1, params.totalDurationSec) / 60) * (params.maxCuesPerMinute ?? DEFAULT_MAX_CUES_PER_MINUTE)),
+    Math.ceil((Math.max(1, params.totalDurationSec) / 60) * (params.maxCuesPerMinute ?? DEFAULT_MAX_CUES_PER_MINUTE)),
   );
 
   const candidates: Array<{ kind: SfxCueKind; timestampSec: number; reason: string; priority: number }> = [];
 
-  if (params.chapterTimings) {
-    for (let ci = 1; ci < params.chapterTimings.length; ci += 1) {
+  if (params.chapterTransitions) {
+    for (let ci = 1; ci < params.chapterTransitions.length; ci += 1) {
+      const ch = params.chapterTransitions[ci];
+      const hasVisualTransition =
+        ch.transitionIn === 'dip-to-black' ||
+        ch.transitionIn === 'cross-dissolve' ||
+        ch.hasChapterSlateCard === true;
+      if (!hasVisualTransition) continue;
       candidates.push({
         kind: 'chapter-slate',
-        timestampSec: params.chapterTimings[ci].startSec,
-        reason: `chapter ${ci + 1} slate`,
+        timestampSec: ch.startSec,
+        reason: `chapter ${ci + 1} ${ch.hasChapterSlateCard ? 'slate' : ch.transitionIn}`,
         priority: 3,
       });
     }
@@ -66,27 +87,31 @@ export function buildAudioCueSheet(params: {
   if (params.scenes) {
     for (let si = 0; si < params.scenes.length; si += 1) {
       const s = params.scenes[si];
-      if (s.visualKind === 'editorial-card') {
-        candidates.push({
-          kind: 'card-tick',
-          timestampSec: s.startSec,
-          reason: `editorial-card scene ${si + 1}`,
-          priority: 2,
-        });
-      } else if (s.pacingIntent === 'reveal-hold' || s.purpose === 'emphasis') {
-        candidates.push({
-          kind: 'reveal-swell',
-          timestampSec: s.startSec,
-          reason: `reveal beat scene ${si + 1}`,
-          priority: 1,
-        });
-      } else if (s.purpose === 'transition') {
-        candidates.push({
-          kind: 'transition-whoosh',
-          timestampSec: s.startSec,
-          reason: `transition scene ${si + 1}`,
-          priority: 0,
-        });
+      if (s.motionTimeline) {
+        const animOffset =
+          s.motionTimeline.accentWipeSec ??
+          s.motionTimeline.calloutStartSec ??
+          s.motionTimeline.entranceSec;
+        const eventSec = s.startSec + Math.max(0, animOffset);
+        if (eventSec < s.endSec - 0.15) {
+          candidates.push({
+            kind: 'card-tick',
+            timestampSec: eventSec,
+            reason: `editorial-card animation scene ${si + 1}`,
+            priority: 2,
+          });
+        }
+      } else if (s.hasRevealEvent) {
+        const offsetSec = Math.max(0, s.revealOffsetSec ?? 0);
+        const eventSec = Math.min(s.endSec - 0.25, s.startSec + offsetSec);
+        if (eventSec >= s.startSec) {
+          candidates.push({
+            kind: 'reveal-swell',
+            timestampSec: eventSec,
+            reason: `reveal beat scene ${si + 1}`,
+            priority: 1,
+          });
+        }
       }
     }
   }
@@ -113,24 +138,6 @@ export function buildAudioCueSheet(params: {
       reason: c.reason,
     });
     lastAcceptedSec = c.timestampSec;
-  }
-
-  if (params.includeRoomTone !== false && params.totalDurationSec >= 3) {
-    const roomTone = findSfxAsset('room-tone');
-    if (roomTone) {
-      const intervalSec = Math.max(2, roomTone.durationSec - 1);
-      for (let t = 0; t < params.totalDurationSec - 2.2; t += intervalSec) {
-        if (isInsideSilenceWindow(t, params.silenceWindows)) continue;
-        accepted.push({
-          assetId: roomTone.id,
-          kind: 'room-tone',
-          timestampSec: Number(t.toFixed(3)),
-          gainDb: roomTone.defaultGainDb,
-          reason: t === 0 ? 'opening room tone ambience' : 'periodic room tone ambience',
-        });
-      }
-      accepted.sort((a, b) => a.timestampSec - b.timestampSec);
-    }
   }
 
   return accepted;

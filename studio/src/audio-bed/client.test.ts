@@ -101,20 +101,27 @@ describe('pickTrackByMood', () => {
     expect(creditLinesForBeds(used)).toEqual(['Music: Calm Track B by Artist B']);
   });
 
-  it('AUDIO_BED_MANIFEST has >= 2 tracks per mood and rotates away from excludeTrackIds / excludeLabels for every mood', () => {
+  it('AUDIO_BED_MANIFEST has real non-procedural tracks per mood and rotates away from excludeTrackIds / excludeLabels', () => {
     for (const mood of MOOD_TAGS) {
       const tracks = AUDIO_BED_MANIFEST.filter((t) => t.moodTag === mood);
-      expect(tracks.length, `mood '${mood}' should have at least 2 tracks`).toBeGreaterThanOrEqual(2);
+      expect(tracks.length, `mood '${mood}' should have at least 1 real track`).toBeGreaterThanOrEqual(1);
+      for (const t of tracks) {
+        expect(t.label).not.toContain('7AI Studio');
+      }
 
-      const first = pickTrackByMood(AUDIO_BED_MANIFEST, mood, { seed: `rotate-${mood}` });
-      const rotatedById = pickTrackByMood(AUDIO_BED_MANIFEST, mood, {
+      const synth: AudioBedTrack[] = [
+        tracks[0],
+        { ...tracks[0], id: `${mood}-alt`, label: `Alt ${mood} Track` },
+      ];
+      const first = pickTrackByMood(synth, mood, { seed: `rotate-${mood}` });
+      const rotatedById = pickTrackByMood(synth, mood, {
         seed: `rotate-${mood}`,
         excludeTrackIds: first.id ? [first.id] : [],
         excludeLabels: first.id ? undefined : [first.label],
       });
       expect(rotatedById.label).not.toBe(first.label);
 
-      const rotatedByLabel = pickTrackByMood(AUDIO_BED_MANIFEST, mood, {
+      const rotatedByLabel = pickTrackByMood(synth, mood, {
         seed: `rotate-${mood}`,
         excludeLabels: [first.label],
       });

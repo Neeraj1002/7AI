@@ -26,6 +26,9 @@ const execFileAsync = promisify(execFile);
 // never pays for a finished chunk twice.
 
 export const TTS_CHUNK_MAX_CHARS = 4_000;
+export const TTS_TARGET_LUFS = -16;
+export const TTS_TRUE_PEAK_DB = -1.5;
+export const TTS_LRA = 11;
 export const CHAPTER_GAP_SECONDS = 0.5;
 export const CLUE_REVEAL_GAP_SECONDS = 1.1;
 export const CHUNK_GAP_SECONDS = 0.08;
@@ -239,17 +242,42 @@ async function silenceFile(dir: string, seconds: number): Promise<string> {
 }
 
 // Joins the pieces in order into one mp3 at a common format (so a stub or a differently-encoded
-// chunk cannot desync the concat).
+// chunk cannot desync the concat), normalizing non-silence narration to -16 LUFS.
 async function joinAudio(inputs: string[], outputPath: string, signal?: AbortSignal, normalizeSegments = false): Promise<void> {
   const labels = inputs.map((p, i) => {
     const isSilence = path.basename(p).startsWith('silence-');
-    const norm = normalizeSegments && !isSilence ? 'loudnorm=I=-16:TP=-1.5:LRA=11,' : '';
+    const norm = normalizeSegments && !isSilence ? `loudnorm=I=${TTS_TARGET_LUFS}:TP=${TTS_TRUE_PEAK_DB}:LRA=${TTS_LRA},` : '';
     return `[${i}:a]${norm}aresample=24000,aformat=sample_fmts=fltp:channel_layouts=mono[a${i}]`;
   });
   const filter = `${labels.join(';')};${inputs.map((_, i) => `[a${i}]`).join('')}concat=n=${inputs.length}:v=0:a=1[out]`;
   await execFileWithAbort(env.FFMPEG_PATH, [
     '-y', ...inputs.flatMap((p) => ['-i', p]), '-filter_complex', filter, '-map', '[out]', '-c:a', 'libmp3lame', '-b:a', '128k', outputPath,
   ], { maxBuffer: 16 * 1024 * 1024, signal });
+}
+
+export async function normalizeSpeechAudio(inputPath: string, outputPath: string, signal?: AbortSignal): Promise<void> {
+  await fs.mkdir(path.dirname(outputPath), { recursive: true });
+  const inPlace = path.resolve(inputPath) === path.resolve(outputPath);
+  const target = inPlace ? `${outputPath}.norm.mp3` : outputPath;
+  await execFileWithAbort(
+    env.FFMPEG_PATH,
+    [
+      '-y',
+      '-i',
+      inputPath,
+      '-af',
+      `loudnorm=I=${TTS_TARGET_LUFS}:TP=${TTS_TRUE_PEAK_DB}:LRA=${TTS_LRA},aresample=24000,aformat=sample_fmts=fltp:channel_layouts=mono`,
+      '-c:a',
+      'libmp3lame',
+      '-b:a',
+      '128k',
+      target,
+    ],
+    { maxBuffer: 16 * 1024 * 1024, signal },
+  );
+  if (inPlace) {
+    await fs.rename(target, outputPath);
+  }
 }
 
 export type ChapterSceneRoleSummary = {
@@ -349,8 +377,16 @@ export async function synthesizeSegmentedNarration(params: {
       voice: params.voice,
       ...(params.direction ? { direction: params.direction } : {}),
     });
+    const hasFile = await fs.access(tts.audioPath).then(() => true, () => false);
+    const outPath = hasFile ? params.outputPath : tts.audioPath;
+    if (hasFile) {
+      await normalizeSpeechAudio(tts.audioPath, params.outputPath, params.signal);
+      if (env.MEDIA_STUB === '1') {
+        await fs.writeFile(`${params.outputPath}.stub-text.txt`, params.text, 'utf-8');
+      }
+    }
     return {
-      audioPath: tts.audioPath,
+      audioPath: outPath,
       characterCount: tts.characterCount,
       costUsd: tts.costUsd,
       primaryVoice: params.voice,
@@ -361,7 +397,7 @@ export async function synthesizeSegmentedNarration(params: {
           speakerRole: 'narrator',
           text: params.text,
           voice: params.voice,
-          audioPath: tts.audioPath,
+          audioPath: outPath,
           characterCount: tts.characterCount,
           ttsCostUsd: Number(tts.costUsd),
         },
@@ -572,8 +608,7 @@ export async function narrateChapters(params: {
     chapterTimings.push({ title: chapter.title, startSec: chapterStart, endSec: cursor });
   }
 
-  const usedQuoteVoice = chunks.some((c) => c.speakerRole === 'quote');
-  await joinAudio(pieces, params.outputPath, params.signal, Boolean(params.multiVoice && usedQuoteVoice));
+  await joinAudio(pieces, params.outputPath, params.signal, true);
   const durationSeconds = await probeAudioDurationSeconds(params.outputPath);
   return { audioPath: params.outputPath, durationSeconds, chapterTimings, chunks, words, ...totals };
 }

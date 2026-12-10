@@ -109,7 +109,7 @@ describe('Shorts render command', () => {
     await fs.rm(path.join(DATA_DIR, 'videos', runId), { recursive: true, force: true });
   }, 120_000);
 
-  it('mixes SFX cues and room-tone into Shorts audio at -14 LUFS / <= -1.0 dBTP with separate filtergraphs', async () => {
+  it('mixes event-synced SFX cues (without room-tone) into Shorts audio at -14 LUFS / <= -1.0 dBTP with separate filtergraphs', async () => {
     const runId = `shorts-sfx-${Date.now()}`;
     const result = await generateVideo({
       pipelineRunId: runId,
@@ -155,7 +155,9 @@ describe('Shorts render command', () => {
     expect(notes.filterGraphs.video).not.toContain('[outa]');
     expect(notes.filterGraphs.audio).toContain('[outa]');
     expect(notes.filterGraphs.audio).toContain('amix=inputs=');
-    expect(result.output.sfxCueCount).toBeGreaterThanOrEqual(2);
+    expect(notes.args.some((a) => a.includes('amb-room-tone'))).toBe(false);
+    expect(notes.args.some((a) => a.includes('sfx-transition-whoosh'))).toBe(false);
+    expect(result.output.sfxCueCount).toBeGreaterThanOrEqual(1);
     expect(result.usage.metadata.sfxCueCount).toBe(result.output.sfxCueCount);
 
     const { stderr } = await execFileAsync(env.FFMPEG_PATH, [

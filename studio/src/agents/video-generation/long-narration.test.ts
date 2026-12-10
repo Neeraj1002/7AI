@@ -9,6 +9,8 @@ vi.hoisted(() => {
 
 import {
   narrateChapters,
+  normalizeSpeechAudio,
+  TTS_TARGET_LUFS,
   CHAPTER_GAP_SECONDS,
   CLUE_REVEAL_GAP_SECONDS,
   CHUNK_GAP_SECONDS,
@@ -16,6 +18,12 @@ import {
   chunkKey,
   splitIntoChunks,
 } from './long-narration';
+import { measureIntegratedLufs } from './audio-mix';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { env } from '../../config/env';
+
+const execFileAsync = promisify(execFile);
 
 // Real ffmpeg, stubbed TTS/Whisper (MEDIA_STUB): checks the chunking, the gaps, the timings and the
 // per-chunk cache without spending anything.
@@ -132,4 +140,28 @@ describe('narrateChapters (Sprint 4 Task 9, R3)', () => {
     expect(maleQuoteChunk?.voice).toBe('ash');
     expect(femaleQuoteChunk?.voice).toBe('sage');
   }, 120_000);
+
+  it('normalizes quiet raw speech audio consistently to -16 LUFS via normalizeSpeechAudio', async () => {
+    const rawPath = path.join(dir, 'quiet-raw.mp3');
+    const normPath = path.join(dir, 'norm-speech.mp3');
+    await execFileAsync(env.FFMPEG_PATH, [
+      '-y',
+      '-f',
+      'lavfi',
+      '-i',
+      'sine=frequency=240:duration=2.0',
+      '-af',
+      'volume=-28dB',
+      '-c:a',
+      'libmp3lame',
+      '-b:a',
+      '128k',
+      rawPath,
+    ]);
+    await normalizeSpeechAudio(rawPath, normPath);
+    const lufs = await measureIntegratedLufs(normPath);
+    expect(lufs).not.toBeNull();
+    expect(lufs!).toBeGreaterThanOrEqual(TTS_TARGET_LUFS - 1.5);
+    expect(lufs!).toBeLessThanOrEqual(TTS_TARGET_LUFS + 1.5);
+  }, 30_000);
 });

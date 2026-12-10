@@ -36,6 +36,7 @@ import {
   validateCardDwell,
   validateCardLayout,
   type EditorialCardPalette,
+  type MotionCardTimeline,
 } from '../../editorial-cards';
 import { DATA_DIR } from '../../config/paths';
 import { QUALITY_SPEC, END_TAIL_SECONDS } from './quality-spec';
@@ -469,7 +470,7 @@ export async function renderShortStillOrCardSegment(params: {
   windowEndMs: number;
   timedWords: TimedWord[];
   signal?: AbortSignal;
-}): Promise<void> {
+}): Promise<MotionCardTimeline | undefined> {
   await buildKenBurnsVideo({
     stills: [{
       imagePath: params.imagePath,
@@ -534,6 +535,7 @@ export async function renderShortStillOrCardSegment(params: {
         '-video_track_timescale', String(QUALITY_SPEC.video.trackTimescale),
         params.segPath,
       ], { signal: params.signal });
+      return timelinePlan;
     } else {
       await normalizeStockClipToSegment({
         clipPath: params.tempStillVideoPath,
@@ -545,6 +547,7 @@ export async function renderShortStillOrCardSegment(params: {
         signal: params.signal,
       });
     }
+    return undefined;
   } finally {
     await fs.unlink(params.tempStillVideoPath).catch(() => undefined);
   }
@@ -729,6 +732,8 @@ export async function generateVideo(params: {
   let shortAssets: BoundSceneAsset[] | undefined;
   let shortStyledPrompts: string[] | undefined;
   const shortOverlayBoxes: Array<{ sceneId: string; box: { x: number; y: number; width: number; height: number } }> = [];
+  const shortMotionTimelines = new Map<number, MotionCardTimeline>();
+  const shortRevealInfo = new Map<number, { isReveal: boolean; revealOffsetSec?: number }>();
 
   if (params.plan.visualSource === 'ai-stills') {
     // R7: frame zero is the brief's one thing to look at, when the script names it; every other still is the planner's.
@@ -967,7 +972,13 @@ export async function generateVideo(params: {
         });
         const move = selectFramingMove(i, framingHint, prevMove);
         prevMove = move;
-        await renderShortStillOrCardSegment({
+        if (move === 'reveal-punch' || framingHint?.role === 'reveal') {
+          shortRevealInfo.set(i, {
+            isReveal: true,
+            ...(framingHint?.disclosureOffsetMs !== undefined && { revealOffsetSec: framingHint.disclosureOffsetMs / 1000 }),
+          });
+        }
+        const renderedTimeline = await renderShortStillOrCardSegment({
           imagePath: resolvedStillPaths[i],
           segPath,
           tempStillVideoPath: tempStillPath,
@@ -985,6 +996,7 @@ export async function generateVideo(params: {
           timedWords,
           signal: params.signal,
         });
+        if (renderedTimeline) shortMotionTimelines.set(i, renderedTimeline);
         segmentPaths.push(segPath);
       }
       await stitchSegmentsWithXfades({
@@ -1314,6 +1326,7 @@ export async function generateVideo(params: {
             sceneStartSec: 0,
             wordTimestamps: sceneWords,
           });
+          shortMotionTimelines.set(i, timelinePlan);
           stockMotionLayers = { layers, timeline: timelinePlan };
         }
         await normalizeStockClipToSegment({
@@ -1336,7 +1349,13 @@ export async function generateVideo(params: {
         });
         const move = selectFramingMove(i, framingHint, prevMove);
         prevMove = move;
-        await renderShortStillOrCardSegment({
+        if (move === 'reveal-punch' || framingHint?.role === 'reveal') {
+          shortRevealInfo.set(i, {
+            isReveal: true,
+            ...(framingHint?.disclosureOffsetMs !== undefined && { revealOffsetSec: framingHint.disclosureOffsetMs / 1000 }),
+          });
+        }
+        const renderedTimeline = await renderShortStillOrCardSegment({
           imagePath: boundShortAssets[i].imagePath,
           segPath,
           tempStillVideoPath: singlePath,
@@ -1354,6 +1373,7 @@ export async function generateVideo(params: {
           timedWords,
           signal: params.signal,
         });
+        if (renderedTimeline) shortMotionTimelines.set(i, renderedTimeline);
       }
       segmentPaths.push(segPath);
     }
@@ -1457,18 +1477,19 @@ export async function generateVideo(params: {
   const audioBedInputIndex = hasLocalWatermark ? 3 : 2;
   const sfxStartInputIndex = (hasLocalWatermark ? 3 : 2) + (audioBedTrack ? 1 : 0);
 
-  const shortScenesForCues = (shortWindows ?? []).map((w, i) => ({
-    startSec: w.startMs / 1000,
-    endSec: w.endMs / 1000,
-    visualKind: params.plan.editorialCards?.[i]
-      ? 'editorial-card'
-      : params.plan.shortScenes?.[i]?.visualKind,
-    purpose: params.plan.sceneMeanings?.scenes[i]?.purpose,
-    pacingIntent: params.plan.shortScenes?.[i]?.pacingIntent,
-  }));
+  const shortScenesForCues = (shortWindows ?? []).map((w, i) => {
+    const rev = shortRevealInfo.get(i);
+    return {
+      startSec: w.startMs / 1000,
+      endSec: w.endMs / 1000,
+      motionTimeline: shortMotionTimelines.get(i),
+      hasRevealEvent: Boolean(rev?.isReveal || params.plan.shortScenes?.[i]?.pacingIntent === 'reveal-hold'),
+      revealOffsetSec: rev?.revealOffsetSec ?? 0,
+    };
+  });
   const silenceWindows: AudioSilenceWindow[] = [];
   for (let i = 1; i < shortScenesForCues.length; i += 1) {
-    if (shortScenesForCues[i].pacingIntent === 'reveal-hold') {
+    if (params.plan.shortScenes?.[i]?.pacingIntent === 'reveal-hold') {
       const nextStart = shortScenesForCues[i].startSec;
       silenceWindows.push({ startSec: Math.max(0, nextStart - 0.8), endSec: nextStart, fadeSec: 0.25 });
     }
@@ -1477,9 +1498,6 @@ export async function generateVideo(params: {
     scenes: shortScenesForCues,
     silenceWindows: silenceWindows.length > 0 ? silenceWindows : undefined,
     totalDurationSec: asr.audioDurationSeconds,
-    includeRoomTone:
-      params.plan.audioLayer !== 'none' ||
-      Boolean(params.plan.shortScenes?.length || params.plan.editorialCards?.length),
   });
   const sfxDir = path.join(outputDir, 'sfx');
   const resolvedSfxCues: Array<{ filePath: string; delayMs: number; gainDb: number }> = [];
