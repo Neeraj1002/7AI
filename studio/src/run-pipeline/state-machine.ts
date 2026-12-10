@@ -1680,6 +1680,7 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
       ...(!isLongForm && typeof videoOutput.narrationSeconds === 'number' && { narrationSeconds: videoOutput.narrationSeconds }),
       ...(sceneMap && { sceneMap }),
       ...(fullSceneMapping && { sceneMapping: fullSceneMapping as never }),
+      ...((videoOutput as { plan?: unknown }).plan ? { plan: (videoOutput as { plan?: unknown }).plan as never } : {}),
       ...(transcriptCaptionCues?.length && { captionCues: transcriptCaptionCues }),
       ...(fullSceneMapping?.overlayBoxes?.length && { overlayBoxes: fullSceneMapping.overlayBoxes }),
       ...(fullSceneMapping?.silenceWindows?.length && { silenceWindows: fullSceneMapping.silenceWindows }),
