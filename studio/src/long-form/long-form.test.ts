@@ -157,6 +157,17 @@ describe('runs.get long-form fields', () => {
     expect(out).toMatchObject({ previewUrl: '/runs/r/preview', subtitlesUrl: '/runs/r/subtitles', videoUrl: '/runs/r/video' });
   });
 
+  it('falls back previewUrl to videoUrl when video_review failed without generating a preview copy', async () => {
+    const noPreviewStages = [
+      stages[0],
+      stages[1],
+      { stageName: 'video_review', status: 'completed', attemptNumber: 1, output: { verdict: 'fail' } },
+    ];
+    const out = await deriveLongFormRunFields({ runId: 'r', stages: noPreviewStages, scriptChapters });
+    expect(out.previewUrl).toBe('/runs/r/video');
+    expect(out.videoUrl).toBe('/runs/r/video');
+  });
+
   it('reports the subtitle upload result from publishing', async () => {
     const withPublishing = (output: Record<string, unknown>) => [
       ...stages,

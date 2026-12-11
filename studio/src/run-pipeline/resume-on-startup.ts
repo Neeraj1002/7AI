@@ -8,11 +8,10 @@ import {
   runVideoGenerationStage,
   runVideoReviewStage,
   runGate2Stage,
-  runPublishingStage,
   runAnalyticsStage,
 } from './state-machine';
 import { env } from '../config/env';
-import { continuePipelineInBackground } from './pipeline-runner';
+import { continuePipelineInBackground, runPublishingStageWithStallGuard } from './pipeline-runner';
 import type { PipelineRun, PipelineStage, StageName } from '../types';
 
 // Idempotent resume — BUSINESS_LOGIC.md Section 1. On process start, for every
@@ -44,7 +43,7 @@ const STAGE_RESUMERS: Partial<Record<StageName, (runId: string) => Promise<Pipel
   gate2: runGate2Stage,
   // The publishing resumer enters the same durable run-level claim and
   // existing-session reconciliation path as a manual Retry.
-  publishing: runPublishingStage,
+  publishing: runPublishingStageWithStallGuard,
   analytics: runAnalyticsStage,
 };
 

@@ -81,7 +81,7 @@ export async function uploadResumableVideo(
           'Content-Range': 'bytes ' + offset + '-' + (total - 1) + '/' + total },
         data: createReadStream(params.videoPath, { start: offset }), signal: hooks.signal,
         validateStatus: (status: number) => status === 308 || (status >= 200 && status < 300),
-        timeout: 20 * 60_000, retry: false,
+        timeout: 10 * 60_000, retry: false,
       }) as Reply;
     } catch {
       try { reply = await query(); }

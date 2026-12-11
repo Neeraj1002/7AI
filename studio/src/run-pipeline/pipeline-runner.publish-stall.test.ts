@@ -32,8 +32,11 @@ describe('publishing stall status', () => {
   ])('describes the receipt state truthfully', async (receipt, phrase) => {
     mocks.receipt.mockResolvedValue(receipt);
     const pending = runPublishingStageWithStallGuard('run');
+    const opts = mocks.publish.mock.calls[0]?.[1] as { stallSignal?: AbortSignal } | undefined;
+    expect(opts?.stallSignal?.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     const result = await pending;
+    expect(opts?.stallSignal?.aborted).toBe(true);
     expect(result.lastError).toContain(phrase);
     expect(result.lastError).not.toContain('Safe to retry');
   });
