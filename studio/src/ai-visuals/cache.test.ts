@@ -140,4 +140,35 @@ describe('stills disk cache (Sprint 4 Task 9, R5.4)', () => {
     expect(res.cachedCount).toBeUndefined();
     expect(res.promptIndexes).toBeUndefined();
   });
+
+  it('counts cached stills and detects cached narration on disk for both long and short forms', async () => {
+    const { countCachedStills, hasCachedNarration, stillsCacheDir } = await import('./cache');
+    const { DATA_DIR } = await import('../config/paths');
+    const runId = `cache-probe-${Date.now()}`;
+    const stillDir = stillsCacheDir(runId);
+    const longNarrDir = path.join(DATA_DIR, 'videos', runId, 'work', 'narration');
+    const shortNarrDir = path.join(DATA_DIR, 'videos', runId, 'narration');
+    try {
+      expect(await countCachedStills(runId)).toBe(0);
+      expect(await hasCachedNarration(runId, 'long')).toBe(false);
+      expect(await hasCachedNarration(runId, 'short')).toBe(false);
+
+      await fs.mkdir(stillDir, { recursive: true });
+      await fs.writeFile(path.join(stillDir, 'a.png'), 'png-bytes');
+      await fs.writeFile(path.join(stillDir, 'empty.png'), '');
+      await fs.writeFile(path.join(stillDir, 'note.txt'), 'ignore');
+      expect(await countCachedStills(runId)).toBe(1);
+
+      await fs.mkdir(longNarrDir, { recursive: true });
+      await fs.writeFile(path.join(longNarrDir, 'chunk.json'), '{"ok":true}');
+      expect(await hasCachedNarration(runId, 'long')).toBe(true);
+
+      await fs.mkdir(shortNarrDir, { recursive: true });
+      await fs.writeFile(path.join(shortNarrDir, 'seg.mp3'), 'mp3-bytes');
+      expect(await hasCachedNarration(runId, 'short')).toBe(true);
+    } finally {
+      await fs.rm(stillDir, { recursive: true, force: true });
+      await fs.rm(path.join(DATA_DIR, 'videos', runId), { recursive: true, force: true });
+    }
+  });
 });

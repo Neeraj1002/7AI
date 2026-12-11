@@ -102,4 +102,35 @@ describe('preflight (Sprint 5 Task 8 R2)', () => {
     const issues = await runPreflight(input({ voice: 'robot' }), deps());
     expect(describePreflightIssues(issues)).toMatch(/^Stopped before spending anything:/);
   });
+
+  it('prices only uncached remaining assets on retry after a failed attempt (Curb To Creek scenario)', async () => {
+    // 101 of 101 planned stills cached + narration cached + reusable plan saved -> $0.00 remaining, fits $2.79 / $4.00.
+    expect(
+      await runPreflight(
+        input({
+          targetSeconds: 600,
+          maxCostUsd: 4.0,
+          cachedStills: 101,
+          plannedStillCount: 101,
+          hasCachedNarration: true,
+          hasReusablePlan: true,
+        }),
+        deps({ spentUsd: vi.fn().mockResolvedValue(2.79) }),
+      ),
+    ).toEqual([]);
+
+    // Partial cache (40 of 101 stills cached, narration cached, plan saved) still blocks if remaining stills exceed limit.
+    const partial = await runPreflight(
+      input({
+        targetSeconds: 600,
+        maxCostUsd: 3.1,
+        cachedStills: 40,
+        plannedStillCount: 101,
+        hasCachedNarration: true,
+        hasReusablePlan: true,
+      }),
+      deps({ spentUsd: vi.fn().mockResolvedValue(2.79) }),
+    );
+    expect(partial[0]).toMatchObject({ check: 'budget', setting: 'Spend limit' });
+  });
 });
