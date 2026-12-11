@@ -1,0 +1,17 @@
+Topic: Why the French effort to cut a sea-level canal across Panama failed in 1889, and how US engineers solved landslides, disease, and elevation by switching to a lock-and-lake system.
+Facts:
+- Buoyed by completing the flat, sandy, sea-level Suez Canal in 1869, French diplomat and promoter Ferdinand de Lesseps launched an effort in 1880-1881 through the Universal Interoceanic Canal Company to dig a sea-level canal across the Isthmus of Panama without locks.
+- Unlike Suez, Panama crossed mountainous jungle terrain with torrential tropical rain and unstable clay-shale geology along the continental divide at the Culebra Cut.
+- Deep sea-level trenching at the Culebra Cut triggered massive, recurring landslides during rainy seasons that slid mud and rock back into excavations, erasing months of digging.
+- Mosquito-borne yellow fever and malaria devastated the workforce; historical estimates place deaths during the French campaign at over 20,000 workers, before the mosquito vector of yellow fever was widely understood and controlled.
+- Spiraling costs, landslides, and disease drove the French company into bankruptcy and liquidation in 1889, wiping out hundreds of thousands of investors in the Panama Scandal.
+- In 1904, the United States took over the abandoned French excavations and assets (paying 40 million dollars to the French liquidators after Panama's 1903 independence).
+- Under Chief Sanitary Officer William Gorgas, intensive mosquito eradication—draining swamps, oiling standing water, and fumigating buildings—curbed yellow fever and sharply reduced malaria.
+- Under Chief Engineer John Frank Stevens and later George Washington Goethals, US engineers abandoned the sea-level cut and built a lock-and-lake canal: damming the Chagres River to create Gatun Lake roughly 26 meters (85 feet) above sea level, using flight locks to lift and lower ships over the divide and opening the canal in August 1914.
+Constraint: Use only facts explicitly provided in this brief and fetched source excerpts. Keep dates, elevations, and payment figures tied to their explicit context. Contrast the physics of sea-level trenching against lock-and-lake elevation without inventing quotes or unverified totals.
+Visuals:
+Use a map-route card tracing the Isthmus of Panama crossing, Gatun Lake, and the Culebra Cut, and a split-compare card contrasting the French sea-level cut (deep unstable trench) against the US lock-and-lake design (Gatun Lake at 26 meters elevation).
+Use a timeline card marking 1881 French start, 1889 bankruptcy, 1904 US takeover, and August 1914 opening.
+Sources:
+https://en.wikipedia.org/wiki/History_of_the_Panama_Canal
+https://en.wikipedia.org/wiki/Panama_Canal

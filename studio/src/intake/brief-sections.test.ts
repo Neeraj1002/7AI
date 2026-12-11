@@ -112,4 +112,55 @@ describe('partitionBriefText', () => {
       constraints: [],
     });
   });
+
+  it('preserves visual mode across blank lines in multi-paragraph Visuals blocks until a narrative or constraint header', () => {
+    const raw = [
+      'Topic: Tidal barrier gates.',
+      'Facts: Two steel arms close across a 400-meter estuary mouth.',
+      '',
+      'Visuals:',
+      'Open with a side-elevation diagram showing high tide outside the gate.',
+      '',
+      'Then add a stat-chart comparing 1953 surge height vs 1997 barrier crest.',
+      '',
+      'Sources: https://example.com/estuary-report',
+      'Constraint: Cite meters and years explicitly.',
+    ].join('\n');
+
+    const out = partitionBriefText(raw);
+    expect(out.narrativeBrief).toContain('Topic: Tidal barrier gates.');
+    expect(out.narrativeBrief).toContain('Facts: Two steel arms close');
+    expect(out.narrativeBrief).toContain('Sources: https://example.com/estuary-report');
+    expect(out.narrativeBrief).toContain('Constraint: Cite meters and years explicitly.');
+    expect(out.narrativeBrief).not.toContain('side-elevation diagram');
+    expect(out.narrativeBrief).not.toContain('stat-chart');
+    expect(out.narrativeBrief).not.toContain('1953 surge height');
+    expect(out.visualDirectives).toEqual([
+      'Open with a side-elevation diagram showing high tide outside the gate.',
+      'Then add a stat-chart comparing 1953 surge height vs 1997 barrier crest.',
+    ]);
+    expect(out.explicitConstraints).toEqual(['Cite meters and years explicitly.']);
+  });
+
+  it('strips inline Visuals headers from Topic, Facts, and Constraint lines without leaking directives', () => {
+    const raw = [
+      'Topic: Concrete arch dam cooling pipes. Visuals: Show a cross-section with cold-water coils.',
+      'Constraint: Keep figures in degrees Celsius; Editorial cards: timeline from 1931 to 1936.',
+      'Facts: Embedded 1-inch steel pipes carried chilled water through curing blocks.',
+    ].join('\n');
+
+    const out = partitionBriefText(raw);
+    expect(out.narrativeBrief).toContain('Topic: Concrete arch dam cooling pipes.');
+    expect(out.narrativeBrief).toContain('Constraint: Keep figures in degrees Celsius');
+    expect(out.narrativeBrief).toContain('Facts: Embedded 1-inch steel pipes');
+    expect(out.narrativeBrief).not.toContain('Visuals:');
+    expect(out.narrativeBrief).not.toContain('cross-section');
+    expect(out.narrativeBrief).not.toContain('Editorial cards:');
+    expect(out.narrativeBrief).not.toContain('timeline from 1931');
+    expect(out.visualDirectives).toEqual([
+      'Visuals: Show a cross-section with cold-water coils.',
+      'Editorial cards: timeline from 1931 to 1936.',
+    ]);
+    expect(out.explicitConstraints).toEqual(['Keep figures in degrees Celsius']);
+  });
 });

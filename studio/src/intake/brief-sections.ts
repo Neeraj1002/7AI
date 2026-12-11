@@ -9,8 +9,10 @@ export type PartitionedBrief = {
 };
 
 const LIST_PREFIX_RE = /^(?:[-*\u2022]|\d+[.)])\s+/;
-const VISUAL_HEADER_RE =
-  /^(?:Visuals?|Visual\s+cues?|Visual\s+directions?|Pictures?|Editorial\s+cards?|B-roll|Scene\s+props)\s*:\s*(.*)$/i;
+const VISUAL_HEADER_KEYWORDS =
+  '(?:Visuals?|Visual\\s+cues?|Visual\\s+directions?|Pictures?|Editorial\\s+cards?|B-roll|Scene\\s+props)';
+const VISUAL_HEADER_RE = new RegExp(`^${VISUAL_HEADER_KEYWORDS}\\s*:\\s*(.*)$`, 'i');
+const INLINE_VISUAL_HEADER_RE = new RegExp(`^(.*?)[\\s;]+(${VISUAL_HEADER_KEYWORDS}\\s*:\\s*.*)$`, 'i');
 const NARRATIVE_HEADER_RE =
   /^(?:Topic|Facts?|Background|Record|Context|Sources?|Constraint|Constraints|Angle|Rules?|Format|Chapters?|DOCUMENTED|INFERRED|IMAGINED|COMMENTARY-ONLY)\s*:/i;
 const CONSTRAINT_HEADER_RE = /^(?:Constraint|Constraints|Rules?)\s*:\s*(.*)$/i;
@@ -85,13 +87,40 @@ export function partitionBriefText(rawBrief?: string | null): PartitionedBrief {
   const visualDirectives: string[] = [];
   const explicitConstraints: string[] = [];
 
-  let mode: 'narrative' | 'visual' | 'constraint' = 'narrative';
+  type Mode = 'narrative' | 'visual' | 'constraint';
+  let mode: Mode = 'narrative';
+
+  const pushNonVisualLine = (currentMode: Mode, rawLine: string, withoutBullet: string): Mode => {
+    const constraintMatch = withoutBullet.match(CONSTRAINT_HEADER_RE);
+    if (constraintMatch) {
+      const body = constraintMatch[1].trim();
+      if (body) explicitConstraints.push(body);
+      narrativeLines.push(rawLine);
+      return 'constraint';
+    }
+
+    if (NARRATIVE_HEADER_RE.test(withoutBullet)) {
+      narrativeLines.push(rawLine);
+      return 'narrative';
+    }
+
+    if (currentMode === 'constraint') {
+      explicitConstraints.push(withoutBullet);
+      narrativeLines.push(rawLine);
+      return 'constraint';
+    }
+
+    narrativeLines.push(rawLine);
+    return currentMode;
+  };
 
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
     if (!trimmed) {
-      if (mode === 'visual' || mode === 'constraint') mode = 'narrative';
-      narrativeLines.push('');
+      // Preserve mode === 'visual' across blank lines in multi-paragraph Visuals blocks
+      // until an explicit narrative or constraint header appears.
+      if (mode === 'constraint') mode = 'narrative';
+      if (mode !== 'visual') narrativeLines.push('');
       continue;
     }
 
@@ -104,32 +133,29 @@ export function partitionBriefText(rawBrief?: string | null): PartitionedBrief {
       continue;
     }
 
-    const constraintMatch = withoutBullet.match(CONSTRAINT_HEADER_RE);
-    if (constraintMatch) {
-      mode = 'constraint';
-      const body = constraintMatch[1].trim();
-      if (body) explicitConstraints.push(body);
-      narrativeLines.push(rawLine);
-      continue;
-    }
+    const isExplicitNonVisualHeader =
+      CONSTRAINT_HEADER_RE.test(withoutBullet) || NARRATIVE_HEADER_RE.test(withoutBullet);
 
-    if (NARRATIVE_HEADER_RE.test(withoutBullet)) {
-      mode = 'narrative';
-      narrativeLines.push(rawLine);
-      continue;
-    }
-
-    if (mode === 'visual') {
+    if (mode === 'visual' && !isExplicitNonVisualHeader) {
       visualDirectives.push(withoutBullet);
       continue;
     }
-    if (mode === 'constraint') {
-      explicitConstraints.push(withoutBullet);
-      narrativeLines.push(rawLine);
+
+    const inlineVisualMatch = rawLine.match(INLINE_VISUAL_HEADER_RE);
+    if (inlineVisualMatch && inlineVisualMatch[1].trim()) {
+      const prefixRaw = inlineVisualMatch[1].trimEnd();
+      const prefixWithoutBullet = prefixRaw.trim().replace(LIST_PREFIX_RE, '');
+      pushNonVisualLine(mode, prefixRaw, prefixWithoutBullet);
+      mode = 'visual';
+      const visualSegment = inlineVisualMatch[2].trim();
+      const visualSegmentMatch = visualSegment.match(VISUAL_HEADER_RE);
+      if (visualSegmentMatch?.[1]?.trim()) {
+        visualDirectives.push(visualSegment);
+      }
       continue;
     }
 
-    narrativeLines.push(rawLine);
+    mode = pushNonVisualLine(mode, rawLine, withoutBullet);
   }
 
   const collapsedNarrative = narrativeLines
