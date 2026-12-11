@@ -27,7 +27,7 @@ async function videoAttemptCacheState(runId: string, videoKind: VideoKind): Prom
   hasCachedNarration: boolean;
   hasReusablePlan: boolean;
 }> {
-  let completed = false;
+  let completed: boolean;
   try {
     completed = Boolean(await findLatestCompletedAttempt(runId, 'video_generation'));
   } catch {
