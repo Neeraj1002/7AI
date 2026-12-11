@@ -1163,9 +1163,9 @@ export default function RunDetailScreen() {
         ) : tab === 'script' ? (
           <ScriptVersionsCard versions={scriptVersions} isLong={isLong} reviewLabel={data.scriptReview?.badge} />
         ) : (
-          isLong && (isGate2 || data.previewUrl) ? (
+          isLong && (isGate2 || Boolean(data.previewUrl) || hasVideoDraft) ? (
             <>
-              <LongPreview previewUrl={data.previewUrl} apiUrl={apiUrl} token={token ?? ''} chapters={approvedChapters ?? chapters} lengthLabel={lengthLabel} seekTo={seekTo} />
+              <LongPreview previewUrl={data.previewUrl ?? data.videoUrl} apiUrl={apiUrl} token={token ?? ''} chapters={approvedChapters ?? chapters} lengthLabel={lengthLabel} seekTo={seekTo} />
               {videoPassed === false ? (
                 <View style={styles.videoInfo}>
                   <StatusChip kind="failed" label="Review failed" />

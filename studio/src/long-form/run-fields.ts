@@ -67,13 +67,13 @@ export async function deriveLongFormRunFields(params: {
     return localPath ? `/runs/${runId}/${route}` : undefined;
   };
 
-  const previewUrl = await link(review?.r2PreviewKey, review?.previewPath, 'preview');
-  if (previewUrl) out.previewUrl = previewUrl;
-  const subtitlesUrl = await link(review?.r2SrtKey ?? genSrtKey, review?.srtPath ?? (videoGen?.output as { subtitlesPath?: string } | undefined)?.subtitlesPath, 'subtitles');
-  if (subtitlesUrl) out.subtitlesUrl = subtitlesUrl;
   const videoKey = publishing?.r2FinalKey ?? draft;
   const videoUrl = await link(videoKey, (videoGen?.output as { videoPath?: string } | undefined)?.videoPath, 'video');
   if (videoUrl) out.videoUrl = videoUrl;
+  const previewUrl = await link(review?.r2PreviewKey, review?.previewPath, 'preview');
+  if (previewUrl ?? videoUrl) out.previewUrl = previewUrl ?? videoUrl;
+  const subtitlesUrl = await link(review?.r2SrtKey ?? genSrtKey, review?.srtPath ?? (videoGen?.output as { subtitlesPath?: string } | undefined)?.subtitlesPath, 'subtitles');
+  if (subtitlesUrl) out.subtitlesUrl = subtitlesUrl;
 
   if (review?.chapterWarning) out.chapterWarning = review.chapterWarning;
   if (publishing && typeof publishing.subtitlesUploaded === 'boolean') {
