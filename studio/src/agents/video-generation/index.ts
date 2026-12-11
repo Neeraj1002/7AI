@@ -644,22 +644,27 @@ export async function generateVideo(params: {
       params.spend.ttsCharacters = (params.spend.ttsCharacters ?? 0) + (tts.paidCharacters ?? tts.characterCount);
       params.spend.ttsCostUsd = (params.spend.ttsCostUsd ?? 0) + (tts.paidCostUsd ?? Number(tts.costUsd));
     }
+    const hasAudioFile = await fs.access(tts.audioPath).then(() => true, () => false);
     const asrCachePath = path.join(outputDir, 'narration', `asr-${narrationKey}.json`);
     let asr: Awaited<ReturnType<typeof transcribe>> | undefined;
     let asrCached = false;
-    try {
-      const cachedAsr = JSON.parse(await fs.readFile(asrCachePath, 'utf-8')) as Awaited<ReturnType<typeof transcribe>>;
-      if (Array.isArray(cachedAsr?.segments) && typeof cachedAsr?.audioDurationSeconds === 'number') {
-        asr = { ...cachedAsr, costUsd: '0.000000' };
-        asrCached = true;
+    if (hasAudioFile) {
+      try {
+        const cachedAsr = JSON.parse(await fs.readFile(asrCachePath, 'utf-8')) as Awaited<ReturnType<typeof transcribe>>;
+        if (Array.isArray(cachedAsr?.segments) && typeof cachedAsr?.audioDurationSeconds === 'number') {
+          asr = { ...cachedAsr, costUsd: '0.000000' };
+          asrCached = true;
+        }
+      } catch {
+        asr = undefined;
       }
-    } catch {
-      asr = undefined;
     }
     if (!asr) {
       asr = await transcribe(tts.audioPath);
-      await fs.mkdir(path.dirname(asrCachePath), { recursive: true }).catch(() => undefined);
-      await fs.writeFile(asrCachePath, JSON.stringify(asr), 'utf-8').catch(() => undefined);
+      if (hasAudioFile) {
+        await fs.mkdir(path.dirname(asrCachePath), { recursive: true }).catch(() => undefined);
+        await fs.writeFile(asrCachePath, JSON.stringify(asr), 'utf-8').catch(() => undefined);
+      }
     }
     if (params.spend) {
       params.spend.transcriptionModel = resolveMediaPurpose('transcription').model;
