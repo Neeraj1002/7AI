@@ -50,10 +50,14 @@ export type PreflightInput = {
   youtube: { connected: boolean; needsReconnect: boolean };
   // Providers this stage will call.
   providers: ProviderName[];
-  // A video attempt already finished, so a new one reuses the run's cached narration and pictures and only pays for
-  // planning and whatever changed. Without this the check priced a regeneration as a whole new video and stopped a
-  // run at $0.36 of a $0.50 limit that needed about $0.05 more (real run, 19 Oct).
+  // A video attempt already finished, so a new one reuses the run's cache and only pays for
+  // planning and whatever changed.
   videoAttempted?: boolean;
+  // Actual cached assets on disk for this run (from any earlier attempt, completed or failed).
+  cachedStills?: number;
+  plannedStillCount?: number;
+  hasCachedNarration?: boolean;
+  hasReusablePlan?: boolean;
 };
 
 const PROVIDER_LABEL: Record<ProviderName, string> = { anthropic: 'Anthropic', openai: 'OpenAI' };
@@ -161,9 +165,29 @@ export async function runPreflight(input: PreflightInput, deps: PreflightDeps): 
       ...(input.visualSource && { visualSource: input.visualSource as import('../agents/video-generation/plan').VisualSource }),
     });
     const spent = await deps.spentUsd();
-    const stillToSpend = input.stage === 'video_generation'
-      ? input.videoAttempted ? estimate.breakdown.llmUsd : estimate.breakdown.stillsUsd + estimate.breakdown.narrationUsd + estimate.breakdown.transcriptionUsd
-      : estimate.estimateUsd;
+    let stillToSpend: number;
+    if (input.stage === 'video_generation') {
+      const cachedStills = Math.max(0, input.cachedStills ?? 0);
+      const hasCachedAssets = Boolean(input.videoAttempted || cachedStills > 0 || input.hasCachedNarration || input.hasReusablePlan);
+      if (input.videoAttempted && cachedStills === 0 && !input.hasCachedNarration && !input.hasReusablePlan) {
+        stillToSpend = estimate.breakdown.llmUsd;
+      } else if (hasCachedAssets) {
+        const expectedStills = input.plannedStillCount ?? estimate.breakdown.stillCount;
+        const remainingStillRatio = expectedStills > 0
+          ? Math.max(0, expectedStills - cachedStills) / expectedStills
+          : 0;
+        const remainingStillsUsd = estimate.breakdown.stillsUsd * remainingStillRatio;
+        const remainingNarrationUsd = (input.videoAttempted || input.hasCachedNarration)
+          ? 0
+          : estimate.breakdown.narrationUsd + estimate.breakdown.transcriptionUsd;
+        const remainingLlmUsd = input.hasReusablePlan ? 0 : estimate.breakdown.llmUsd;
+        stillToSpend = remainingStillsUsd + remainingNarrationUsd + remainingLlmUsd;
+      } else {
+        stillToSpend = estimate.breakdown.stillsUsd + estimate.breakdown.narrationUsd + estimate.breakdown.transcriptionUsd;
+      }
+    } else {
+      stillToSpend = estimate.estimateUsd;
+    }
     if (spent + stillToSpend > input.maxCostUsd) {
       issues.push({
         check: 'budget',

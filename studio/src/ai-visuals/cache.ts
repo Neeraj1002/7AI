@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DATA_DIR } from '../config/paths';
+import type { VideoKind } from '../formats/manifest';
 
 // Sprint 4 Task 9 (R5.4): a per-run disk cache of generated stills, keyed by a hash of
 // (model, size, quality, final prompt text). A retry or a restart reads it and generates only
@@ -41,6 +42,38 @@ export function stillCachePath(cacheDir: string, key: string): string {
 export async function cachedStillExists(filePath: string): Promise<boolean> {
   try {
     return (await fs.stat(filePath)).size > 0;
+  } catch {
+    return false;
+  }
+}
+
+export async function countCachedStills(runId: string): Promise<number> {
+  const dir = stillsCacheDir(runId);
+  try {
+    const entries = await fs.readdir(dir);
+    let count = 0;
+    for (const entry of entries) {
+      if (!entry.endsWith('.png')) continue;
+      if (await cachedStillExists(path.join(dir, entry))) count += 1;
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
+export async function hasCachedNarration(runId: string, videoKind: VideoKind): Promise<boolean> {
+  const dir = videoKind === 'long'
+    ? path.join(DATA_DIR, 'videos', runId, 'work', 'narration')
+    : path.join(DATA_DIR, 'videos', runId, 'narration');
+  const ext = videoKind === 'long' ? '.json' : '.mp3';
+  try {
+    const entries = await fs.readdir(dir);
+    for (const entry of entries) {
+      if (!entry.endsWith(ext)) continue;
+      if (await cachedStillExists(path.join(dir, entry))) return true;
+    }
+    return false;
   } catch {
     return false;
   }

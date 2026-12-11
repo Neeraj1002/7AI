@@ -6,13 +6,23 @@ const mocks = vi.hoisted(() => ({
   updatePipelineRun: vi.fn(),
   sumUsageCostForRun: vi.fn(),
   loadResolvedConfig: vi.fn(),
+  findLatestAttempt: vi.fn(),
   findLatestCompletedAttempt: vi.fn(),
+  countCachedStills: vi.fn(),
+  hasCachedNarration: vi.fn(),
 }));
 vi.mock('../models/repositories/channel.repository', () => ({ findChannelById: mocks.findChannelById }));
 vi.mock('../models/repositories/agent-credential.repository', () => ({ findByChannel: mocks.findByChannel }));
 vi.mock('../models/repositories/pipeline-run.repository', () => ({ updatePipelineRun: mocks.updatePipelineRun }));
 vi.mock('../models/repositories/usage-event.repository', () => ({ sumUsageCostForRun: mocks.sumUsageCostForRun }));
-vi.mock('../models/repositories/pipeline-stage.repository', () => ({ findLatestCompletedAttempt: mocks.findLatestCompletedAttempt }));
+vi.mock('../models/repositories/pipeline-stage.repository', () => ({
+  findLatestAttempt: mocks.findLatestAttempt,
+  findLatestCompletedAttempt: mocks.findLatestCompletedAttempt,
+}));
+vi.mock('../ai-visuals/cache', () => ({
+  countCachedStills: mocks.countCachedStills,
+  hasCachedNarration: mocks.hasCachedNarration,
+}));
 vi.mock('./resolved-config', () => ({ loadResolvedConfig: mocks.loadResolvedConfig }));
 
 import { preflightGate } from './preflight-gate';
@@ -26,7 +36,10 @@ beforeEach(() => {
   mocks.findChannelById.mockResolvedValue({ id: 'c1', brandAssets: {} });
   mocks.findByChannel.mockResolvedValue({ id: 'cred' });
   mocks.loadResolvedConfig.mockResolvedValue(baseConfig);
+  mocks.findLatestAttempt.mockResolvedValue(null);
   mocks.findLatestCompletedAttempt.mockResolvedValue(null);
+  mocks.countCachedStills.mockResolvedValue(0);
+  mocks.hasCachedNarration.mockResolvedValue(false);
   mocks.updatePipelineRun.mockImplementation(async (_id, patch) => ({ id: 'r1', ...patch }));
 });
 
@@ -79,5 +92,26 @@ describe('a regeneration is not priced as a new video (real run, 19 Oct)', () =>
   it('still blocks a regeneration that has really used up the limit', async () => {
     mocks.findLatestCompletedAttempt.mockResolvedValue({ attemptNumber: 1, status: 'completed' });
     expect(await preflightGate(run({ maxCostUsd: 0.5 }), 'video_generation', tight(0.499), false)).toMatchObject({ status: 'needs_attention' });
+  });
+
+  it('lets a failed attempt retry through when its stills, narration, and plan are already cached on disk', async () => {
+    mocks.loadResolvedConfig.mockResolvedValue({ ...baseConfig, targetSeconds: 600 });
+    mocks.findLatestCompletedAttempt.mockResolvedValue(null);
+    mocks.findLatestAttempt.mockResolvedValue({
+      attemptNumber: 1,
+      status: 'failed',
+      output: {
+        recoveryPlan: {
+          plan: {
+            visualSource: 'ai-stills',
+            longScenes: Array.from({ length: 101 }, () => ({ visualKind: 'ai-still' })),
+          },
+        },
+      },
+    });
+    mocks.countCachedStills.mockResolvedValue(101);
+    mocks.hasCachedNarration.mockResolvedValue(true);
+
+    expect(await preflightGate(run({ maxCostUsd: 4.0 }), 'video_generation', tight(2.79), false)).toBeNull();
   });
 });

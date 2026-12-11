@@ -8,13 +8,14 @@ vi.hoisted(() => {
   process.env.STOCK_FOOTAGE_STUB = '1';
 });
 
-const callsLog = vi.hoisted(() => ({ fresh: 0, sizes: [] as string[], prompts: [] as string[] }));
+const callsLog = vi.hoisted(() => ({ fresh: 0, sizes: [] as string[], prompts: [] as string[], cacheDirs: [] as Array<string | undefined> }));
 vi.mock('../../ai-visuals', async () => {
   const stub = await import('../../ai-visuals/stub');
   return {
-    generateStills: async (params: { scenePrompts: string[]; size?: string; onStillGenerated?: (info: { index: number; costUsd: number; model: string }) => Promise<void> | void } & Record<string, unknown>) => {
+    generateStills: async (params: { scenePrompts: string[]; size?: string; cacheDir?: string; onStillGenerated?: (info: { index: number; costUsd: number; model: string }) => Promise<void> | void } & Record<string, unknown>) => {
       const result = await stub.stubGenerateStills(params as never);
       callsLog.prompts.push(...params.scenePrompts);
+      callsLog.cacheDirs.push(params.cacheDir);
       for (const [i] of params.scenePrompts.entries()) {
         callsLog.fresh += 1;
         if (params.size) callsLog.sizes.push(params.size);
@@ -374,6 +375,46 @@ describe('Shorts multi-voice quote narration (R2)', () => {
     expect(callsLog.fresh).toBe(1);
     expect(result.usage.metadata.stockFootageSourceId).toBeTruthy();
     expect((await fs.stat(result.output.videoPath)).size).toBeGreaterThan(1000);
+    await removeRunWorkFiles(runId);
+    await fs.rm(path.join(DATA_DIR, 'videos', runId), { recursive: true, force: true });
+  }, 120_000);
+
+  it('Short-form passes stillsCacheDir and reuses cached TTS + ASR on retry with $0 narration spend', async () => {
+    const { stillsCacheDir, removeRunWorkFiles } = await import('../../ai-visuals/cache');
+    const { emptyVideoSpend } = await import('./spend');
+    const runId = `shorts-retry-cache-${Date.now()}`;
+    runIds.push(runId);
+    callsLog.cacheDirs = [];
+    const transcribeSpy = vi.spyOn(media, 'transcribe');
+
+    const baseArgs = {
+      pipelineRunId: runId,
+      voice: 'coral',
+      scriptText: 'A short factual story about an iron bridge.',
+      brandAssets: { captionsEnabled: false } as never,
+      plan: {
+        visualSource: 'ai-stills' as const,
+        stockFootageQuery: 'iron bridge',
+        stillScenePrompts: ['Wide view of an iron arch bridge at dawn'],
+        captionStyle: 'phrase-grouped' as const,
+        audioLayer: 'none' as const,
+        pacingNotes: 'steady',
+        rationale: 'retry cache test',
+      },
+    };
+
+    const stubFlags = { media: true, stockFootage: true, aiVisuals: true };
+    await generateVideo({ ...baseArgs, attemptNumber: 1, spend: emptyVideoSpend(stubFlags) });
+    expect(callsLog.cacheDirs).toContain(stillsCacheDir(runId));
+    expect(transcribeSpy).toHaveBeenCalledTimes(1);
+
+    const retrySpend = emptyVideoSpend(stubFlags);
+    await generateVideo({ ...baseArgs, attemptNumber: 2, spend: retrySpend });
+    expect(callsLog.cacheDirs.every((d) => d === stillsCacheDir(runId))).toBe(true);
+    expect(transcribeSpy).toHaveBeenCalledTimes(1);
+    expect(retrySpend.ttsCostUsd).toBe(0);
+    expect(retrySpend.transcriptionCostUsd).toBe(0);
+
     await removeRunWorkFiles(runId);
     await fs.rm(path.join(DATA_DIR, 'videos', runId), { recursive: true, force: true });
   }, 120_000);

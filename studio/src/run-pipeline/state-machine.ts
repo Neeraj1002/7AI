@@ -5,7 +5,7 @@ import { decryptRefreshToken } from '../models/credential-crypto';
 import { approvedFileIdentity, metadataFingerprint } from './publishing-recovery';
 import { claimPublishing, mutatePublishingReceipt, observePublishingSuccess,
   markFollowup, readPublishingReceipt, completePublishingReceipt, renewPublishing, savePublishingSession, parkPublishingAmbiguous } from '../models/repositories/publishing-recovery.repository';
-import { planCheckpointHash, reusableLongPlan } from './long-plan-checkpoint';
+import { planCheckpointHash, reusableStagePlan } from './long-plan-checkpoint';
 import { prisma } from '../models/prisma-client';
 import { buildPipelineTags } from '../story-tests/learning';
 import { resolveCommit } from '../api/system-info';
@@ -992,10 +992,11 @@ export async function runVideoGenerationStage(
   // change necessarily produces a different fingerprint and replans.
   const planInputHash = planCheckpointHash({
     runId, stageInput: effectiveStageInput, chapters: sanctionedChapters ?? null,
+    sanctionedScriptText,
     topic: run.intakeParsed.topic, config,
     safetyNegatives: env.AI_VISUALS_SAFETY_NEGATIVES_ENABLED,
   });
-  const checkpointedPlan = isLong ? reusableLongPlan(previousAttempt, planInputHash) : undefined;
+  const checkpointedPlan = reusableStagePlan(previousAttempt, planInputHash, isLong ? 'long' : 'short');
 
   // Production-planning call (Week 4 Task 1) — metered as its own agent
   // ('video-production-planning'), distinct from the aggregated
@@ -1451,9 +1452,7 @@ export async function runVideoGenerationStage(
         ),
       };
     }
-    if (isLong) {
-      await patchStageOutput(stage.id, { recoveryPlan: { inputHash: planInputHash, plan } });
-    }
+    await patchStageOutput(stage.id, { recoveryPlan: { inputHash: planInputHash, plan } });
     const output = await withRetryAndCircuitBreaker(() => attemptVideoOnce(plan));
     const finalRepairReceipt = repairPrepared
       ? RepairReceiptSchema.parse(JSON.parse(await fs.readFile(repairPrepared.receiptPath, 'utf8'))) : undefined;

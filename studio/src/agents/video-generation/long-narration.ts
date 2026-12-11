@@ -299,6 +299,9 @@ export type SegmentedNarrationResult = {
   audioPath: string;
   characterCount: number;
   costUsd: string;
+  paidCharacters?: number;
+  paidCostUsd?: number;
+  cachedChunks?: number;
   primaryVoice: string | undefined;
   quoteVoice: string | undefined;
   usedQuoteVoice: boolean;
@@ -313,7 +316,7 @@ async function synthesizeSegmentAudioChunk(params: {
   speakerRole: SpeakerRole;
   workDir: string;
   onTtsPaid?: (info: { characterCount: number; ttsCostUsd: number }) => Promise<void> | void;
-}): Promise<{ audioPath: string; characterCount: number; ttsCostUsd: number; key: string }> {
+}): Promise<{ audioPath: string; characterCount: number; ttsCostUsd: number; key: string; cached: boolean }> {
   const segTtsModel = resolveMediaPurpose('tts', params.voice).model;
   const key = chunkKey(params.voice, segTtsModel, params.direction, params.text, params.speakerRole);
   const audioPath = path.join(params.workDir, `${key}.mp3`);
@@ -325,6 +328,7 @@ async function synthesizeSegmentAudioChunk(params: {
   } catch {
     ttsMeta = undefined;
   }
+  const cached = Boolean(ttsMeta);
   if (!ttsMeta) {
     const tts = await withChunkRetry(`${params.label} TTS`, () =>
       synthesizeSpeech(params.text, {
@@ -339,7 +343,7 @@ async function synthesizeSegmentAudioChunk(params: {
     await fs.writeFile(ttsMetaPath, JSON.stringify(ttsMeta), 'utf-8');
     await params.onTtsPaid?.(ttsMeta);
   }
-  return { audioPath, characterCount: ttsMeta.characterCount, ttsCostUsd: ttsMeta.ttsCostUsd, key };
+  return { audioPath, characterCount: ttsMeta.characterCount, ttsCostUsd: ttsMeta.ttsCostUsd, key, cached };
 }
 
 export async function synthesizeSegmentedNarration(params: {
@@ -373,6 +377,49 @@ export async function synthesizeSegmentedNarration(params: {
   const hasQuote = resolvedQuoteVoices.length > 0;
 
   if (!hasQuote) {
+    await fs.mkdir(params.workDir, { recursive: true });
+    await fs.mkdir(path.dirname(params.outputPath), { recursive: true });
+    const ttsModel = resolveMediaPurpose('tts', params.voice).model;
+    const key = chunkKey(params.voice, ttsModel, params.direction, params.text, 'narrator');
+    const cachedAudioPath = path.join(params.workDir, `${key}.mp3`);
+    const cachedMetaPath = path.join(params.workDir, `${key}.tts.json`);
+    let cachedMeta: { characterCount: number; ttsCostUsd: number } | undefined;
+    try {
+      cachedMeta = JSON.parse(await fs.readFile(cachedMetaPath, 'utf-8')) as { characterCount: number; ttsCostUsd: number };
+      await fs.access(cachedAudioPath);
+    } catch {
+      cachedMeta = undefined;
+    }
+    if (cachedMeta) {
+      await normalizeSpeechAudio(cachedAudioPath, params.outputPath, params.signal);
+      if (env.MEDIA_STUB === '1') {
+        await fs.copyFile(`${cachedAudioPath}.stub-text.txt`, `${params.outputPath}.stub-text.txt`).catch(async () => {
+          await fs.writeFile(`${params.outputPath}.stub-text.txt`, params.text, 'utf-8');
+        });
+      }
+      return {
+        audioPath: params.outputPath,
+        characterCount: cachedMeta.characterCount,
+        costUsd: cachedMeta.ttsCostUsd.toFixed(6),
+        paidCharacters: 0,
+        paidCostUsd: 0,
+        cachedChunks: 1,
+        primaryVoice: params.voice,
+        quoteVoice: undefined,
+        usedQuoteVoice: false,
+        segments: [
+          {
+            speakerRole: 'narrator',
+            text: params.text,
+            voice: params.voice,
+            audioPath: params.outputPath,
+            characterCount: cachedMeta.characterCount,
+            ttsCostUsd: cachedMeta.ttsCostUsd,
+          },
+        ],
+      };
+    }
+
     const tts = await synthesizeSpeech(params.text, {
       voice: params.voice,
       ...(params.direction ? { direction: params.direction } : {}),
@@ -380,6 +427,13 @@ export async function synthesizeSegmentedNarration(params: {
     const hasFile = await fs.access(tts.audioPath).then(() => true, () => false);
     const outPath = hasFile ? params.outputPath : tts.audioPath;
     if (hasFile) {
+      await fs.copyFile(tts.audioPath, cachedAudioPath).catch(() => undefined);
+      await fs.copyFile(`${tts.audioPath}.stub-text.txt`, `${cachedAudioPath}.stub-text.txt`).catch(() => undefined);
+      await fs.writeFile(
+        cachedMetaPath,
+        JSON.stringify({ characterCount: tts.characterCount, ttsCostUsd: Number(tts.costUsd) }),
+        'utf-8',
+      ).catch(() => undefined);
       await normalizeSpeechAudio(tts.audioPath, params.outputPath, params.signal);
       if (env.MEDIA_STUB === '1') {
         await fs.writeFile(`${params.outputPath}.stub-text.txt`, params.text, 'utf-8');
@@ -389,6 +443,9 @@ export async function synthesizeSegmentedNarration(params: {
       audioPath: outPath,
       characterCount: tts.characterCount,
       costUsd: tts.costUsd,
+      paidCharacters: tts.characterCount,
+      paidCostUsd: Number(tts.costUsd),
+      cachedChunks: 0,
       primaryVoice: params.voice,
       quoteVoice: undefined,
       usedQuoteVoice: false,
@@ -420,6 +477,9 @@ export async function synthesizeSegmentedNarration(params: {
   const synthesized: SynthesizedSegment[] = [];
   let totalCharacters = 0;
   let totalCostUsd = 0;
+  let paidCharacters = 0;
+  let paidCostUsd = 0;
+  let cachedChunks = 0;
 
   for (let i = 0; i < segmentChunks.length; i += 1) {
     params.signal?.throwIfAborted();
@@ -436,6 +496,12 @@ export async function synthesizeSegmentedNarration(params: {
     pieces.push(chunk.audioPath);
     totalCharacters += chunk.characterCount;
     totalCostUsd += chunk.ttsCostUsd;
+    if (chunk.cached) {
+      cachedChunks += 1;
+    } else {
+      paidCharacters += chunk.characterCount;
+      paidCostUsd += chunk.ttsCostUsd;
+    }
     synthesized.push({
       speakerRole,
       text,
@@ -455,6 +521,9 @@ export async function synthesizeSegmentedNarration(params: {
     audioPath: params.outputPath,
     characterCount: totalCharacters,
     costUsd: totalCostUsd.toFixed(6),
+    paidCharacters,
+    paidCostUsd,
+    cachedChunks,
     primaryVoice: params.voice,
     quoteVoice,
     usedQuoteVoice: true,

@@ -2,7 +2,9 @@ import { findByChannel } from '../models/repositories/agent-credential.repositor
 import { findChannelById } from '../models/repositories/channel.repository';
 import { updatePipelineRun } from '../models/repositories/pipeline-run.repository';
 import { sumUsageCostForRun } from '../models/repositories/usage-event.repository';
-import { findLatestCompletedAttempt } from '../models/repositories/pipeline-stage.repository';
+import { findLatestAttempt, findLatestCompletedAttempt } from '../models/repositories/pipeline-stage.repository';
+import { countCachedStills, hasCachedNarration } from '../ai-visuals/cache';
+import type { VideoKind } from '../formats/manifest';
 import { env } from '../config/env';
 import { loadResolvedConfig } from './resolved-config';
 import { checkBriefReadiness } from './brief-preflight';
@@ -17,13 +19,53 @@ import {
 } from './preflight';
 import type { CreationOptions, PipelineRun } from '../types';
 
-// A finished video attempt means the next one reuses the run's cache (see PreflightInput.videoAttempted).
-async function videoAttempted(runId: string): Promise<boolean> {
+// A finished video attempt or cached assets on disk means a retry reuses what was already generated.
+async function videoAttemptCacheState(runId: string, videoKind: VideoKind): Promise<{
+  videoAttempted: boolean;
+  cachedStills: number;
+  plannedStillCount?: number;
+  hasCachedNarration: boolean;
+  hasReusablePlan: boolean;
+}> {
+  let completed: boolean;
   try {
-    return Boolean(await findLatestCompletedAttempt(runId, 'video_generation'));
+    completed = Boolean(await findLatestCompletedAttempt(runId, 'video_generation'));
   } catch {
-    return false;
+    completed = false;
   }
+  let hasReusablePlan = false;
+  let plannedStillCount: number | undefined;
+  try {
+    const latest = await findLatestAttempt(runId, 'video_generation');
+    if (latest?.status === 'failed') {
+      const savedPlan = (latest.output as { recoveryPlan?: { plan?: unknown } } | null)?.recoveryPlan?.plan as
+        | { visualSource?: string; longScenes?: Array<{ visualKind?: string }>; stillScenePrompts?: unknown[] }
+        | undefined;
+      if (savedPlan) {
+        hasReusablePlan = true;
+        if (Array.isArray(savedPlan.longScenes) && savedPlan.longScenes.length > 0) {
+          plannedStillCount = savedPlan.visualSource === 'hybrid'
+            ? savedPlan.longScenes.filter((s) => s.visualKind !== 'stock-clip').length
+            : savedPlan.longScenes.length;
+        } else if (Array.isArray(savedPlan.stillScenePrompts) && savedPlan.stillScenePrompts.length > 0) {
+          plannedStillCount = savedPlan.stillScenePrompts.length;
+        }
+      }
+    }
+  } catch {
+    // Tests that only mock findLatestCompletedAttempt fall through cleanly.
+  }
+  const [cachedStills, cachedNarration] = await Promise.all([
+    countCachedStills(runId),
+    hasCachedNarration(runId, videoKind),
+  ]);
+  return {
+    videoAttempted: completed,
+    cachedStills,
+    ...(plannedStillCount !== undefined && { plannedStillCount }),
+    hasCachedNarration: cachedNarration,
+    hasReusablePlan,
+  };
 }
 
 // Sprint 5 Task 8 (R2): the database-facing half of preflight. Runs the checks for `stage` and
@@ -51,6 +93,7 @@ export async function preflightGate(
     }
   }
   const credential = stage === 'intake' || stage === 'publishing' ? await findByChannel(channel.id) : null;
+  const cacheState = stage === 'video_generation' ? await videoAttemptCacheState(run.id, config.videoKind) : undefined;
   const issues = await runPreflight(
     {
       stage,
@@ -63,7 +106,7 @@ export async function preflightGate(
       publishes: true,
       youtube: { connected: stage === 'video_generation' ? true : Boolean(credential), needsReconnect: Boolean(channel.brandAssets.youtubeAuthError) },
       providers: STAGE_PROVIDERS[stage],
-      videoAttempted: stage === 'video_generation' ? await videoAttempted(run.id) : false,
+      ...(cacheState ?? { videoAttempted: false }),
     },
     deps,
   );
@@ -99,6 +142,9 @@ export async function settingsPreflightIssues(
   const config = await loadResolvedConfig({ ...run, creationOptions });
   const credential = stages.includes('intake') || stages.includes('publishing') ? await findByChannel(channel.id) : null;
   const issues: PreflightIssue[] = [];
+  const videoCacheState = stages.includes('video_generation')
+    ? await videoAttemptCacheState(run.id, config.videoKind)
+    : undefined;
   for (const stage of stages) {
     const found = await runPreflight(
       {
@@ -112,7 +158,7 @@ export async function settingsPreflightIssues(
         publishes: true,
         youtube: { connected: stage === 'video_generation' ? true : Boolean(credential), needsReconnect: Boolean(channel.brandAssets.youtubeAuthError) },
         providers: STAGE_PROVIDERS[stage],
-        videoAttempted: stage === 'video_generation' ? await videoAttempted(run.id) : false,
+        ...(stage === 'video_generation' && videoCacheState ? videoCacheState : { videoAttempted: false }),
       },
       deps,
     );
