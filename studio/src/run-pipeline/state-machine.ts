@@ -5,7 +5,7 @@ import { decryptRefreshToken } from '../models/credential-crypto';
 import { approvedFileIdentity, metadataFingerprint } from './publishing-recovery';
 import { claimPublishing, mutatePublishingReceipt, observePublishingSuccess,
   markFollowup, readPublishingReceipt, completePublishingReceipt, renewPublishing, savePublishingSession, parkPublishingAmbiguous } from '../models/repositories/publishing-recovery.repository';
-import { planCheckpointHash, reusableLongPlan } from './long-plan-checkpoint';
+import { planCheckpointHash, reusableStagePlan } from './long-plan-checkpoint';
 import { prisma } from '../models/prisma-client';
 import { buildPipelineTags } from '../story-tests/learning';
 import { resolveCommit } from '../api/system-info';
@@ -992,10 +992,11 @@ export async function runVideoGenerationStage(
   // change necessarily produces a different fingerprint and replans.
   const planInputHash = planCheckpointHash({
     runId, stageInput: effectiveStageInput, chapters: sanctionedChapters ?? null,
+    sanctionedScriptText,
     topic: run.intakeParsed.topic, config,
     safetyNegatives: env.AI_VISUALS_SAFETY_NEGATIVES_ENABLED,
   });
-  const checkpointedPlan = isLong ? reusableLongPlan(previousAttempt, planInputHash) : undefined;
+  const checkpointedPlan = reusableStagePlan(previousAttempt, planInputHash, isLong ? 'long' : 'short');
 
   // Production-planning call (Week 4 Task 1) — metered as its own agent
   // ('video-production-planning'), distinct from the aggregated
@@ -1451,9 +1452,7 @@ export async function runVideoGenerationStage(
         ),
       };
     }
-    if (isLong) {
-      await patchStageOutput(stage.id, { recoveryPlan: { inputHash: planInputHash, plan } });
-    }
+    await patchStageOutput(stage.id, { recoveryPlan: { inputHash: planInputHash, plan } });
     const output = await withRetryAndCircuitBreaker(() => attemptVideoOnce(plan));
     const finalRepairReceipt = repairPrepared
       ? RepairReceiptSchema.parse(JSON.parse(await fs.readFile(repairPrepared.receiptPath, 'utf8'))) : undefined;
@@ -1690,19 +1689,6 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
       ...(flaggedStills && flaggedStills.length > 0 && { flaggedStills }),
     });
 
-    // Sprint 4 Task 10 (R3): the Gate 2 preview copy and the subtitle file are made before the run
-    // can reach Gate 2. A failure here is a stage failure with the normal retry (the catch below).
-    const longFormArtifacts =
-      isLongForm && outcome.verdict !== 'fail'
-        ? await prepareLongFormGate2Artifacts({
-            runId,
-            tenantId: run.tenantId,
-            attemptNumber: videoGenStage.attemptNumber,
-            videoPath: videoOutput.videoPath,
-            videoGenOutput: videoGenStage.output,
-          })
-        : undefined;
-
     // A UsageEvent row only when the multimodal pass actually ran — a
     // deterministic-only fail has no LLM cost to meter.
     // Sprint 6 Task 1: the re-ask is a second billed call; each is booked, a 'not_run' review included.
@@ -1867,6 +1853,19 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
                 status: 'needs_attention',
                 lastError: `Video Intelligence regen cap (${MAX_VIDEO_REGEN_ATTEMPTS}) reached: ${outcome.rationale}`,
               };
+
+    // Prepare the Gate 2 preview copy and subtitles whenever a long-form cut reaches Gate 2 (including
+    // failed-review cuts that pause for human review) or auto-approves past Gate 2.
+    const longFormArtifacts =
+      isLongForm && (runPatch.status === 'paused_gate2' || gate2AutoApprove)
+        ? await prepareLongFormGate2Artifacts({
+            runId,
+            tenantId: run.tenantId,
+            attemptNumber: videoGenStage.attemptNumber,
+            videoPath: videoOutput.videoPath,
+            videoGenOutput: videoGenStage.output,
+          })
+        : undefined;
 
     return await prisma.$transaction(async (tx) => {
       await insertReviewLog(
@@ -2272,7 +2271,10 @@ export function deriveContainsSyntheticMedia(videoGenOutput: {
   );
 }
 
-export async function runPublishingStage(runId: string): Promise<PipelineRun> {
+export async function runPublishingStage(
+  runId: string,
+  options?: { stallSignal?: AbortSignal },
+): Promise<PipelineRun> {
   const run = await findPipelineRunById(runId);
   if (!run) {
     throw new Error(`PipelineRun ${runId} not found`);
@@ -2485,6 +2487,11 @@ export async function runPublishingStage(runId: string): Promise<PipelineRun> {
   };
 
   const uploadAbort = new AbortController();
+  const onStallAbort = () => uploadAbort.abort();
+  if (options?.stallSignal) {
+    if (options.stallSignal.aborted) uploadAbort.abort();
+    else options.stallSignal.addEventListener('abort', onStallAbort, { once: true });
+  }
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   let claimToken: string | undefined;
   try {

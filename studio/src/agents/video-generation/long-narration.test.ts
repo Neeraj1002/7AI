@@ -164,4 +164,45 @@ describe('narrateChapters (Sprint 4 Task 9, R3)', () => {
     expect(lufs!).toBeGreaterThanOrEqual(TTS_TARGET_LUFS - 1.5);
     expect(lufs!).toBeLessThanOrEqual(TTS_TARGET_LUFS + 1.5);
   }, 30_000);
+
+  it('caches Short-form segmented narration on disk for both unquoted and quoted scripts and reports $0 paid on retry', async () => {
+    const { synthesizeSegmentedNarration } = await import('./long-narration');
+    const unquotedArgs = {
+      text: 'This is a plain short script without any quotes.',
+      voice: 'coral',
+      multiVoice: true,
+      workDir: path.join(dir, 'short-unquoted-work'),
+      outputPath: path.join(dir, 'short-unquoted-1.mp3'),
+    };
+    const first = await synthesizeSegmentedNarration(unquotedArgs);
+    expect(first.usedQuoteVoice).toBe(false);
+    expect(first.paidCharacters).toBeGreaterThan(0);
+
+    const retry = await synthesizeSegmentedNarration({
+      ...unquotedArgs,
+      outputPath: path.join(dir, 'short-unquoted-2.mp3'),
+    });
+    expect(retry.paidCharacters).toBe(0);
+    expect(retry.paidCostUsd).toBe(0);
+    expect(retry.cachedChunks).toBe(1);
+
+    const quotedArgs = {
+      text: 'The founder paused and wrote: "Keep the ledger honest." Everyone nodded.',
+      voice: 'coral',
+      multiVoice: true,
+      workDir: path.join(dir, 'short-quoted-work'),
+      outputPath: path.join(dir, 'short-quoted-1.mp3'),
+    };
+    const firstQuoted = await synthesizeSegmentedNarration(quotedArgs);
+    expect(firstQuoted.usedQuoteVoice).toBe(true);
+    expect(firstQuoted.paidCharacters).toBeGreaterThan(0);
+
+    const retryQuoted = await synthesizeSegmentedNarration({
+      ...quotedArgs,
+      outputPath: path.join(dir, 'short-quoted-2.mp3'),
+    });
+    expect(retryQuoted.paidCharacters).toBe(0);
+    expect(retryQuoted.paidCostUsd).toBe(0);
+    expect(retryQuoted.cachedChunks).toBeGreaterThanOrEqual(1);
+  }, 60_000);
 });

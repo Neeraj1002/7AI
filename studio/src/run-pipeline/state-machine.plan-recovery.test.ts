@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   patchStageOutput: vi.fn(),
   planLong: vi.fn(),
   generateLong: vi.fn(),
+  planShort: vi.fn(),
+  generateShort: vi.fn(),
   config: vi.fn(),
   prepareRepair: vi.fn(),
   executeRepair: vi.fn(),
@@ -44,14 +46,21 @@ vi.mock('../models/repositories/pipeline-stage.repository', async (orig) => ({
 vi.mock('../models/repositories/usage-event.repository', async (orig) => ({
   ...(await orig<object>()),
   insertUsageEvent: mocks.insertUsageEvent,
+  listStockSourceIdsUsedByRun: vi.fn().mockResolvedValue([]),
 }));
 vi.mock('./budget-gate', async (orig) => ({ ...(await orig<object>()), checkBudget: mocks.checkBudget }));
 vi.mock('../agents/video-generation/plan-long', async orig => ({ ...(await orig<object>()), planLongVideoProduction: mocks.planLong }));
 vi.mock('../agents/video-generation/long-form', () => ({ generateLongVideo: mocks.generateLong }));
+vi.mock('../agents/video-generation/plan', async orig => ({ ...(await orig<object>()), planVideoProduction: mocks.planShort }));
+vi.mock('../agents/video-generation', async (orig) => ({
+  ...(await orig<object>()),
+  generateVideo: mocks.generateShort,
+}));
 vi.mock('./resolved-config', () => ({ loadResolvedConfig: mocks.config }));
 vi.mock('./visual-repair', async orig => ({ ...(await orig<object>()), prepareVisualRepair: mocks.prepareRepair }));
 vi.mock('./visual-repair-render', () => ({ executeVisualRepair: mocks.executeRepair }));
 vi.mock('../models/repositories/review-log.repository', async (orig) => ({ ...(await orig<object>()), listReviewLogsForRun: mocks.listReviewLogs }));
+vi.mock('./packaging-stage', async (orig) => ({ ...(await orig<object>()), ensureShortOpening: vi.fn().mockResolvedValue(undefined) }));
 
 
 import { runVideoGenerationStage } from './state-machine';
@@ -204,5 +213,39 @@ describe('persisted plan recovery in video generation', () => {
       fixNotes: 'Adjust pacing overall',
       previousPlan: plan,
     }));
+  });
+
+  it('reuses recoveryPlan after an ordinary render/layout failure in both long-form and short-form', async () => {
+    // Long-form render/layout crash (no recovery marker)
+    mocks.generateLong.mockRejectedValue(new NonTransientStageError('Editorial card (stat-chart) layout invalid: Dwell time 5.08s is below minimum readable 5.49s for 15 words'));
+    await runVideoGenerationStage('r');
+    const longCheckpoint = mocks.patchStageOutput.mock.calls.find((call) => call[1].recoveryPlan)?.[1];
+    expect(longCheckpoint?.recoveryPlan.plan).toEqual(plan);
+
+    previous = { status: 'failed', attemptNumber: 1, output: { ...longCheckpoint } };
+    mocks.planLong.mockClear();
+    await runVideoGenerationStage('r');
+    expect(mocks.planLong).not.toHaveBeenCalled();
+    expect(mocks.generateLong).toHaveBeenLastCalledWith(expect.objectContaining({ plan }));
+
+    // Short-form render/layout crash (no recovery marker)
+    previous = null;
+    mocks.patchStageOutput.mockClear();
+    const shortPlan = { visualSource: 'ai-stills', stockFootageQuery: 'history', stillScenePrompts: ['scene 1', 'scene 2'], captionStyle: 'sentence-grouped', audioLayer: 'none', pacingNotes: 'steady', rationale: 'test' };
+    mocks.findPipelineRunById.mockResolvedValue({ id: 'r', tenantId: 't', channelId: 'c', intakeParsed: { topic: 'history' }, creationOptions: { videoKind: 'short' } });
+    mocks.config.mockResolvedValue({ videoKind: 'short', audioDefaultVoice: 'alloy', targetSeconds: 45 });
+    mocks.findLatestAttempt.mockImplementation(async (_id, stage) => stage === 'gate1' ? { status: 'completed', output: { sanctionedScriptText: 'the short script' } } : previous);
+    mocks.planShort.mockResolvedValue({ plan: shortPlan, llm: { model: 'claude-sonnet-4-6', provider: 'anthropic', usage: { inputTokens: 10, outputTokens: 10 }, costUsd: '0.001' } });
+    mocks.generateShort.mockRejectedValue(new NonTransientStageError('Editorial card (stat-chart) layout invalid: Dwell time 2.24s is below minimum readable 7.49s for 22 words'));
+
+    await runVideoGenerationStage('r');
+    const shortCheckpoint = mocks.patchStageOutput.mock.calls.find((call) => call[1]?.recoveryPlan?.plan?.stillScenePrompts)?.[1];
+    expect(shortCheckpoint?.recoveryPlan.plan).toEqual(shortPlan);
+
+    previous = { status: 'failed', attemptNumber: 1, output: { ...shortCheckpoint } };
+    mocks.planShort.mockClear();
+    await runVideoGenerationStage('r');
+    expect(mocks.planShort).not.toHaveBeenCalled();
+    expect(mocks.generateShort).toHaveBeenLastCalledWith(expect.objectContaining({ plan: shortPlan }));
   });
 });

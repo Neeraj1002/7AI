@@ -20,7 +20,10 @@ vi.mock('../models/repositories/pipeline-stage.repository', () => ({
   failInterruptedStages: mocks.failInterruptedStages,
   failOrphanedRunningStages: mocks.failOrphanedRunningStages,
 }));
-vi.mock('./pipeline-runner', () => ({ continuePipelineInBackground: mocks.continuePipelineInBackground }));
+vi.mock('./pipeline-runner', () => ({
+  continuePipelineInBackground: mocks.continuePipelineInBackground,
+  runPublishingStageWithStallGuard: vi.fn(),
+}));
 vi.mock('./state-machine', () => ({
   runIntakeStage: vi.fn(),
   runScriptGenerationStage: vi.fn(),

@@ -10,6 +10,7 @@ import { synthesizeSegmentedNarration } from './long-narration';
 import { buildStockShotList, normalizeStockClipToSegment } from './stock-shotlist';
 import { searchStockFootage } from '../../stock-footage';
 import { generateStills } from '../../ai-visuals';
+import { stillsCacheDir } from '../../ai-visuals/cache';
 import { alignShortScenes } from './scene-alignment';
 import { execFileWithAbort } from '../../run-pipeline/abort-exec';
 import { RunCancelledError } from '../../run-pipeline/cancellation-registry';
@@ -640,14 +641,35 @@ export async function generateVideo(params: {
       const entry = resolveMediaPurpose('tts', params.voice);
       params.spend.ttsProvider = entry.provider;
       params.spend.ttsModel = entry.model;
-      params.spend.ttsCharacters = (params.spend.ttsCharacters ?? 0) + tts.characterCount;
-      params.spend.ttsCostUsd = (params.spend.ttsCostUsd ?? 0) + Number(tts.costUsd);
+      params.spend.ttsCharacters = (params.spend.ttsCharacters ?? 0) + (tts.paidCharacters ?? tts.characterCount);
+      params.spend.ttsCostUsd = (params.spend.ttsCostUsd ?? 0) + (tts.paidCostUsd ?? Number(tts.costUsd));
     }
-    const asr = await transcribe(tts.audioPath);
+    const hasAudioFile = await fs.access(tts.audioPath).then(() => true, () => false);
+    const asrCachePath = path.join(outputDir, 'narration', `asr-${narrationKey}.json`);
+    let asr: Awaited<ReturnType<typeof transcribe>> | undefined;
+    let asrCached = false;
+    if (hasAudioFile) {
+      try {
+        const cachedAsr = JSON.parse(await fs.readFile(asrCachePath, 'utf-8')) as Awaited<ReturnType<typeof transcribe>>;
+        if (Array.isArray(cachedAsr?.segments) && typeof cachedAsr?.audioDurationSeconds === 'number') {
+          asr = { ...cachedAsr, costUsd: '0.000000' };
+          asrCached = true;
+        }
+      } catch {
+        asr = undefined;
+      }
+    }
+    if (!asr) {
+      asr = await transcribe(tts.audioPath);
+      if (hasAudioFile) {
+        await fs.mkdir(path.dirname(asrCachePath), { recursive: true }).catch(() => undefined);
+        await fs.writeFile(asrCachePath, JSON.stringify(asr), 'utf-8').catch(() => undefined);
+      }
+    }
     if (params.spend) {
       params.spend.transcriptionModel = resolveMediaPurpose('transcription').model;
-      params.spend.transcriptionSeconds = (params.spend.transcriptionSeconds ?? 0) + asr.audioDurationSeconds;
-      params.spend.transcriptionCostUsd = (params.spend.transcriptionCostUsd ?? 0) + Number(asr.costUsd);
+      params.spend.transcriptionSeconds = (params.spend.transcriptionSeconds ?? 0) + (asrCached ? 0 : asr.audioDurationSeconds);
+      params.spend.transcriptionCostUsd = (params.spend.transcriptionCostUsd ?? 0) + (asrCached ? 0 : Number(asr.costUsd));
     }
     // The picture is built to the transcription's length, so the voice file's own length must agree with it before anything is rendered.
     const voiceSeconds = await probeMediaSeconds(tts.audioPath);
@@ -785,6 +807,7 @@ export async function generateVideo(params: {
         const generated = await generateStills({
           scenePrompts: aiSceneIndexes.map((i) => styledShortPrompts[i]),
           perSceneQuality: shortQualityPlan.qualities,
+          cacheDir: stillsCacheDir(params.pipelineRunId),
           sceneRefs: params.plan.continuityGroups
             ? aiSceneIndexes.map((i) =>
                 params.plan.continuityGroups?.[i] ? { continuityGroup: params.plan.continuityGroups[i]! } : undefined,
@@ -1189,6 +1212,7 @@ export async function generateVideo(params: {
         stills = await generateStills({
           scenePrompts: styledSub,
           perSceneQuality: hybridQualityPlan.qualities,
+          cacheDir: stillsCacheDir(params.pipelineRunId),
           sceneRefs: params.plan.continuityGroups
             ? aiIdx.map((sceneIdx) => {
                 const group = params.plan.continuityGroups?.[sceneIdx];

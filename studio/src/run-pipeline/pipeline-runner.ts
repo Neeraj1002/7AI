@@ -34,11 +34,15 @@ const PUBLISHING_STALL_TIMEOUT_MS = 10 * 60 * 1000;
 
 // The request may keep running after this timer. Its run-level claim remains the upload guard.
 export async function runPublishingStageWithStallGuard(runId: string): Promise<PipelineRun> {
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const stall = new Promise<'stalled'>(resolve => {
-    timer = setTimeout(() => resolve('stalled'), PUBLISHING_STALL_TIMEOUT_MS);
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve('stalled');
+    }, PUBLISHING_STALL_TIMEOUT_MS);
   });
-  const result = await Promise.race([runPublishingStage(runId), stall]);
+  const result = await Promise.race([runPublishingStage(runId, { stallSignal: controller.signal }), stall]);
   if (timer) clearTimeout(timer);
   if (result !== 'stalled') return result;
   const receipt = await readPublishingReceipt(runId);
