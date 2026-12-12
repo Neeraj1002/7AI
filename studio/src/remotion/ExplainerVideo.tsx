@@ -1,0 +1,120 @@
+import React from 'react';
+import { AbsoluteFill, Audio, Sequence, useVideoConfig } from 'remotion';
+import { computeBedVolumeAtFrame, dbToLinear } from './math';
+import type { ExplainerCompositionProps } from './types';
+import { CaptionsLayer } from './components/CaptionsLayer';
+import { SceneLayer } from './components/SceneLayer';
+
+export const ExplainerVideo: React.FC<ExplainerCompositionProps> = ({
+  width,
+  height,
+  fps,
+  durationInFrames,
+  palette,
+  scenes,
+  narrationUrl,
+  narrationDurationSec,
+  bedUrl,
+  bedGainDb = -15,
+  sfxCues,
+  silenceWindows,
+  speechWindows,
+  muteCompositionAudio = false,
+  captions,
+  fontUrls,
+}) => {
+  const { durationInFrames: compFrames } = useVideoConfig();
+  const totalSec = Math.max(narrationDurationSec, (compFrames || durationInFrames) / Math.max(1, fps));
+  const defaultCrossfadeFrames = Math.min(6, Math.max(2, Math.round(fps * 0.18)));
+
+  return (
+    <AbsoluteFill style={{ backgroundColor: palette.bg }}>
+      {fontUrls?.primary && (
+        <style>
+          {`@font-face {
+            font-family: 'Montserrat ExtraBold';
+            src: url('${fontUrls.primary}') format('truetype');
+            font-weight: 700 900;
+            font-style: normal;
+            font-display: block;
+          }`}
+        </style>
+      )}
+
+      {/* Visual timeline: each scene stays anchored at its exact frameStart, with slight tail overlap for clean cross-dissolve */}
+      {scenes.map((scene, idx) => {
+        const nextScene = scenes[idx + 1];
+        const isLast = idx === scenes.length - 1;
+        const crossfade =
+          scene.isChapterStart && scene.chapterIndex > 0 && scene.chapterTransitionIn === 'dip-to-black'
+            ? 0
+            : defaultCrossfadeFrames;
+        const trailingOverlap =
+          !isLast && nextScene && !(nextScene.isChapterStart && nextScene.chapterTransitionIn === 'dip-to-black')
+            ? defaultCrossfadeFrames
+            : 0;
+        const seqFrames = Math.max(1, scene.frameCount + trailingOverlap);
+
+        return (
+          <Sequence
+            key={`${scene.sceneId}-${scene.sceneIndex}`}
+            from={scene.frameStart}
+            durationInFrames={seqFrames}
+          >
+            <SceneLayer
+              scene={scene}
+              palette={palette}
+              width={width}
+              height={height}
+              crossfadeFrames={crossfade}
+            />
+          </Sequence>
+        );
+      })}
+
+      {/* Optional burnt-in captions layer */}
+      {captions?.enabled && captions.cues.length > 0 && (
+        <CaptionsLayer cues={captions.cues} palette={palette} />
+      )}
+
+      {/* Multi-track audio mix: narration + ducked background bed + synced SFX cues */}
+      {!muteCompositionAudio && (
+        <>
+          {narrationUrl && <Audio src={narrationUrl} volume={1} />}
+
+          {bedUrl && (
+            <Audio
+              src={bedUrl}
+              loop
+              volume={(frame) =>
+                computeBedVolumeAtFrame({
+                  frame,
+                  fps,
+                  bedGainDb,
+                  narrationDurationSec,
+                  totalDurationSec: totalSec,
+                  speechWindows,
+                  silenceWindows,
+                })
+              }
+            />
+          )}
+
+          {(sfxCues ?? []).map((cue, idx) => {
+            const cueFrames = Math.max(1, Math.round(fps * 1.5));
+            if (cue.startFrame >= compFrames) return null;
+            return (
+              <Sequence
+                key={`sfx-${idx}-${cue.startFrame}`}
+                from={cue.startFrame}
+                durationInFrames={Math.min(cueFrames, compFrames - cue.startFrame)}
+              >
+                <Audio src={cue.url} volume={dbToLinear(cue.gainDb)} />
+              </Sequence>
+            );
+          })}
+        </>
+      )}
+    </AbsoluteFill>
+  );
+};
