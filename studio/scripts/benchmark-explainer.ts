@@ -1,0 +1,1178 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
+export const BENCHMARK_STAGES = [
+  'intake',
+  'script',
+  'script_review',
+  'plan',
+  'video',
+  'video_review',
+] as const;
+
+export type BenchmarkStage = (typeof BENCHMARK_STAGES)[number];
+
+export type BenchmarkStageResult = {
+  status: 'ok' | 'fail' | 'skipped';
+  durationMs: number;
+  costUsd: number;
+  error?: string;
+  details?: Record<string, unknown>;
+};
+
+export type BenchmarkCostBreakdown = {
+  intakeUsd: number;
+  scriptUsd: number;
+  scriptReviewUsd: number;
+  planUsd: number;
+  ttsUsd: number;
+  transcriptionUsd: number;
+  stillsUsd: number;
+  stillCheckUsd: number;
+  videoReviewUsd: number;
+};
+
+export type BenchmarkRunSummary = {
+  runTag: string;
+  briefId: string;
+  briefPath: string;
+  targetSeconds: number;
+  maxUsd: number;
+  stub: boolean;
+  fromStage?: BenchmarkStage;
+  stages: Record<BenchmarkStage, BenchmarkStageResult>;
+  costBreakdown: BenchmarkCostBreakdown;
+  totalCostUsd: number;
+  outputMp4Path?: string;
+  subtitlesPath?: string;
+  scriptPath?: string;
+  manifestPath?: string;
+  checkpointPath?: string;
+  reviewVerdict?: string;
+  reviewRationale?: string;
+  reviewMetrics?: unknown;
+  scorecardTemplatePath?: string;
+  error?: string;
+  errorStack?: string;
+};
+
+type CliOptions = {
+  brief?: string;
+  seconds: number;
+  fromStage?: BenchmarkStage;
+  manifest?: string;
+  profile?: string;
+  stub: boolean;
+  maxUsd: number;
+  help: boolean;
+};
+
+class SpendCapExceededError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SpendCapExceededError';
+  }
+}
+
+function parseCliArgs(argv: string[]): CliOptions {
+  const opts: CliOptions = {
+    seconds: 180,
+    stub: false,
+    maxUsd: 2.5,
+    help: false,
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--help' || arg === '-h') {
+      opts.help = true;
+      continue;
+    }
+    if (arg === '--stub') {
+      opts.stub = true;
+      continue;
+    }
+    const next = argv[i + 1];
+    if (arg === '--brief') {
+      if (!next) throw new Error('--brief requires a value (e.g., B1, B2, B3, or path)');
+      opts.brief = next;
+      i += 1;
+      continue;
+    }
+    if (arg === '--seconds') {
+      const val = Number(next);
+      if (!Number.isFinite(val) || val <= 0) throw new Error(`Invalid --seconds value: ${next}`);
+      opts.seconds = Math.round(val);
+      i += 1;
+      continue;
+    }
+    if (arg === '--from-stage') {
+      if (!next || !(BENCHMARK_STAGES as readonly string[]).includes(next)) {
+        throw new Error(`Invalid --from-stage "${next}". Expected one of: ${BENCHMARK_STAGES.join(', ')}`);
+      }
+      opts.fromStage = next as BenchmarkStage;
+      i += 1;
+      continue;
+    }
+    if (arg === '--manifest') {
+      if (!next) throw new Error('--manifest requires a file or directory path');
+      opts.manifest = next;
+      i += 1;
+      continue;
+    }
+    if (arg === '--profile') {
+      if (!next) throw new Error('--profile requires a JSON file path');
+      opts.profile = next;
+      i += 1;
+      continue;
+    }
+    if (arg === '--max-usd') {
+      const val = Number(next);
+      if (!Number.isFinite(val) || val < 0) throw new Error(`Invalid --max-usd value: ${next}`);
+      opts.maxUsd = val;
+      i += 1;
+      continue;
+    }
+    throw new Error(`Unknown CLI flag: ${arg}`);
+  }
+
+  return opts;
+}
+
+function printUsage(): void {
+  console.log(`Headless Explainer Benchmark Harness
+
+Usage:
+  npx tsx scripts/benchmark-explainer.ts --brief <B1|B2|B3|path> [options]
+  npx tsx scripts/benchmark-explainer.ts --from-stage <stage> --manifest <path> [options]
+
+Options:
+  --brief <id|path>      Benchmark fixture ID (B1, B2, B3) or path to brief .txt file
+  --seconds <number>     Target video duration in seconds (default: 180)
+  --from-stage <stage>   Replay from stage: ${BENCHMARK_STAGES.join(' | ')}
+  --manifest <path>      Saved checkpoint.json / manifest.json / run-summary.json path
+  --profile <jsonPath>   Optional ChannelProfileData JSON override (default: docs/NORTH_STAR.md)
+  --stub                 Zero-cost deterministic mode ($0.00, no external API calls)
+  --max-usd <number>     Hard pre-dispatch spend cap in USD (default: 2.50)
+  --help                 Show this help message`);
+}
+
+function emptyStages(): Record<BenchmarkStage, BenchmarkStageResult> {
+  return {
+    intake: { status: 'skipped', durationMs: 0, costUsd: 0 },
+    script: { status: 'skipped', durationMs: 0, costUsd: 0 },
+    script_review: { status: 'skipped', durationMs: 0, costUsd: 0 },
+    plan: { status: 'skipped', durationMs: 0, costUsd: 0 },
+    video: { status: 'skipped', durationMs: 0, costUsd: 0 },
+    video_review: { status: 'skipped', durationMs: 0, costUsd: 0 },
+  };
+}
+
+function emptyCostBreakdown(): BenchmarkCostBreakdown {
+  return {
+    intakeUsd: 0,
+    scriptUsd: 0,
+    scriptReviewUsd: 0,
+    planUsd: 0,
+    ttsUsd: 0,
+    transcriptionUsd: 0,
+    stillsUsd: 0,
+    stillCheckUsd: 0,
+    videoReviewUsd: 0,
+  };
+}
+
+function sumCostBreakdown(c: BenchmarkCostBreakdown): number {
+  return Number(
+    (
+      c.intakeUsd +
+      c.scriptUsd +
+      c.scriptReviewUsd +
+      c.planUsd +
+      c.ttsUsd +
+      c.transcriptionUsd +
+      c.stillsUsd +
+      c.stillCheckUsd +
+      c.videoReviewUsd
+    ).toFixed(6),
+  );
+}
+
+function formatRunTag(date = new Date()): string {
+  const iso = date.toISOString().replace(/[:.]/g, '-').replace('T', '_').replace('Z', '');
+  return iso.slice(0, 19);
+}
+
+async function resolveBriefInput(
+  studioRoot: string,
+  briefArg: string,
+): Promise<{ briefId: string; briefPath: string; briefText: string }> {
+  const briefsDir = path.join(studioRoot, 'data', 'benchmarks', 'briefs');
+  const trimmed = briefArg.trim();
+
+  if (/^B\d+$/i.test(trimmed)) {
+    const idUpper = trimmed.toUpperCase();
+    const entries = await fs.readdir(briefsDir).catch(() => []);
+    const matched = entries.find((f) => new RegExp(`^${idUpper}(?:[-.]|$)`, 'i').test(f) && f.endsWith('.txt'));
+    if (!matched) {
+      throw new Error(`No fixture file found for "${idUpper}" in ${briefsDir}`);
+    }
+    const briefPath = path.join(briefsDir, matched);
+    const briefText = await fs.readFile(briefPath, 'utf8');
+    return { briefId: idUpper, briefPath, briefText };
+  }
+
+  const resolvedPath = path.isAbsolute(trimmed) ? trimmed : path.resolve(process.cwd(), trimmed);
+  const briefText = await fs.readFile(resolvedPath, 'utf8');
+  const baseName = path.basename(resolvedPath, path.extname(resolvedPath));
+  const idMatch = baseName.match(/^(B\d+)\b/i);
+  const briefId = idMatch ? idMatch[1].toUpperCase() : baseName.replace(/[^a-zA-Z0-9_-]+/g, '-');
+  return { briefId, briefPath: resolvedPath, briefText };
+}
+
+function extractNorthStarProfileJson(markdown: string): unknown {
+  const sectionIdx = markdown.indexOf('### Locked `ChannelProfileData` JSON');
+  const searchRegion = sectionIdx >= 0 ? markdown.slice(sectionIdx) : markdown;
+  const fenceMatch = searchRegion.match(/```json\s*([\s\S]*?)```/i);
+  if (!fenceMatch) {
+    throw new Error('Could not find ```json ... ``` ChannelProfileData block in docs/NORTH_STAR.md');
+  }
+  return JSON.parse(fenceMatch[1]);
+}
+
+async function loadCheckpointFile(manifestArg: string): Promise<Record<string, unknown>> {
+  const resolved = path.isAbsolute(manifestArg) ? manifestArg : path.resolve(process.cwd(), manifestArg);
+  const stat = await fs.stat(resolved);
+  let targetFile = resolved;
+  if (stat.isDirectory()) {
+    targetFile = path.join(resolved, 'checkpoint.json');
+  } else if (path.basename(resolved) === 'run-summary.json' || path.basename(resolved) === 'manifest.json') {
+    const summaryRaw = JSON.parse(await fs.readFile(resolved, 'utf8')) as { checkpointPath?: string };
+    targetFile = summaryRaw.checkpointPath
+      ? summaryRaw.checkpointPath
+      : path.join(path.dirname(resolved), 'checkpoint.json');
+  }
+  return JSON.parse(await fs.readFile(targetFile, 'utf8')) as Record<string, unknown>;
+}
+
+function roundUsd(value: number): number {
+  return Number(value.toFixed(6));
+}
+
+function buildStubChapters(topic: string, narrativeBrief: string, targetSeconds: number, wordsPerMinute: number) {
+  const targetWords = Math.max(90, Math.round((targetSeconds / 60) * wordsPerMinute));
+  const chapterCount = Math.max(3, Math.round(targetSeconds / 150));
+  const wordsPerChapter = Math.max(30, Math.round(targetWords / chapterCount));
+
+  const seedWords = `${topic} ${narrativeBrief}`
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/[^a-zA-Z0-9\s.,-]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 0);
+  const fallbackPool = [
+    'This', 'system', 'moves', 'fluid', 'pressure', 'across', 'measured', 'structural',
+    'layers', 'while', 'engineers', 'monitor', 'physical', 'constraints', 'every', 'year.',
+  ];
+  const pool = seedWords.length >= 16 ? seedWords : fallbackPool;
+
+  const chapters = [];
+  for (let ci = 0; ci < chapterCount; ci += 1) {
+    const words: string[] = [];
+    for (let wi = 0; wi < wordsPerChapter; wi += 1) {
+      words.push(pool[(ci * wordsPerChapter + wi) % pool.length]);
+    }
+    const sentence = words.join(' ').replace(/[.,-]+$/, '') + '.';
+    chapters.push({
+      title: `Chapter ${ci + 1}`,
+      text: sentence.charAt(0).toUpperCase() + sentence.slice(1),
+    });
+  }
+  return chapters;
+}
+
+function buildStubEditorialCard(kind: string, index: number) {
+  switch (kind) {
+    case 'map-route':
+      return {
+        kind: 'map-route' as const,
+        title: `Route ${index + 1}`,
+        waypoints: [
+          { label: 'Origin Point', lat: 19.43, lon: -99.13, highlight: true },
+          { label: 'Outflow Point', lat: 19.55, lon: -99.02 },
+        ],
+        connectRoute: true,
+      };
+    case 'stat-chart':
+      return {
+        kind: 'stat-chart' as const,
+        title: `Measured Scale ${index + 1}`,
+        unit: 'units',
+        items: [
+          { label: 'Baseline', value: 10, displayValue: '10', highlight: false },
+          { label: 'Peak Rate', value: 40, displayValue: '40', highlight: true },
+        ],
+      };
+    case 'split-compare':
+      return {
+        kind: 'split-compare' as const,
+        title: `System Comparison ${index + 1}`,
+        left: { badge: 'Approach A', heading: 'Initial Design', body: 'Direct path without regulation.', tone: 'muted' as const },
+        right: { badge: 'Approach B', heading: 'Revised Design', body: 'Controlled stage regulation.', tone: 'accent' as const },
+      };
+    case 'timeline':
+      return {
+        kind: 'timeline' as const,
+        title: `Sequence ${index + 1}`,
+        items: [
+          { marker: 'Phase 1', label: 'Initial condition recorded', highlight: false },
+          { marker: 'Phase 2', label: 'Structural modification completed', highlight: true },
+        ],
+      };
+    default:
+      return null;
+  }
+}
+
+async function run(): Promise<void> {
+  const opts = parseCliArgs(process.argv.slice(2));
+  if (opts.help) {
+    printUsage();
+    return;
+  }
+  if (opts.fromStage && !opts.manifest) {
+    throw new Error('--from-stage requires --manifest <path>');
+  }
+  if (!opts.brief && !opts.manifest) {
+    printUsage();
+    throw new Error('Provide --brief <B1|B2|B3|path> or --from-stage <stage> --manifest <path>');
+  }
+
+  // Must set stub flags & fallback DATABASE_URL BEFORE importing env.ts (and any studio modules that import env.ts).
+  if (opts.stub) {
+    process.env.INTAKE_STAGE_STUB = '1';
+    process.env.MEDIA_STUB = '1';
+    process.env.AI_VISUALS_STUB = '1';
+    process.env.STOCK_FOOTAGE_STUB = '1';
+    process.env.PREFLIGHT_DISABLED = '1';
+    if (!process.env.DATABASE_URL) {
+      process.env.DATABASE_URL = 'postgresql://stub:stub@localhost:5432/stub';
+    }
+  }
+
+  const [
+    { STUDIO_ROOT },
+    { env },
+    { ChannelProfileDataSchema, resolveChannelConfig },
+    { partitionBriefText, resolveBriefParts },
+    { parseBrief },
+    { extractUrlsFromText },
+    { fetchSourceExcerpt },
+    { generationEvidenceSnapshot },
+    { ScriptContextSchema },
+    { generateScript },
+    { LONG_WORDS_PER_MINUTE, joinChapterTexts },
+    { reviewScript },
+    { planLongVideoProduction, longStillCount, allocateStillsToChapters, chapterSceneSlots },
+    { generateLongVideo },
+    { emptyVideoSpend },
+    { qualityProfileFor },
+    { AUDIO_LAYERS, ProductionPlanSchema },
+    { parseBriefVisualDirectives },
+    { reviewVideo, runDeterministicChecks, runTechnicalEvidenceChecks },
+  ] = await Promise.all([
+    import('../src/config/paths'),
+    import('../src/config/env'),
+    import('../src/channel-profile'),
+    import('../src/intake/brief-sections'),
+    import('../src/run-pipeline/parse-brief'),
+    import('../src/run-pipeline/brief-preflight'),
+    import('../src/content-evidence/fetcher'),
+    import('../src/content-evidence/stage-snapshot'),
+    import('../src/content-evidence/script-context'),
+    import('../src/agents/script-generation'),
+    import('../src/agents/script-generation/long-form'),
+    import('../src/agents/script-review'),
+    import('../src/agents/video-generation/plan-long'),
+    import('../src/agents/video-generation/long-form'),
+    import('../src/agents/video-generation/spend'),
+    import('../src/agents/video-generation/quality-spec'),
+    import('../src/agents/video-generation/plan'),
+    import('../src/editorial-cards'),
+    import('../src/agents/video-intelligence'),
+  ]);
+
+  const loadedCheckpoint = opts.manifest ? await loadCheckpointFile(opts.manifest) : undefined;
+  const briefResolved = opts.brief
+    ? await resolveBriefInput(STUDIO_ROOT, opts.brief)
+    : {
+        briefId: String(loadedCheckpoint?.briefId ?? 'RESUMED'),
+        briefPath: String(loadedCheckpoint?.briefPath ?? ''),
+        briefText: String(loadedCheckpoint?.briefText ?? ''),
+      };
+
+  if (!briefResolved.briefText.trim()) {
+    throw new Error('Resolved brief text is empty');
+  }
+
+  const targetSeconds = opts.seconds || Number(loadedCheckpoint?.targetSeconds ?? 180);
+  const runTag = formatRunTag();
+  const runDir = path.join(STUDIO_ROOT, 'data', 'benchmarks', briefResolved.briefId, runTag);
+  await fs.mkdir(runDir, { recursive: true });
+
+  const checkpointPath = path.join(runDir, 'checkpoint.json');
+  const summaryPath = path.join(runDir, 'run-summary.json');
+  const manifestPath = path.join(runDir, 'manifest.json');
+  const scriptPath = path.join(runDir, 'script.txt');
+  const outputMp4Path = path.join(runDir, 'output.mp4');
+  const subtitlesPath = path.join(runDir, 'subtitles.srt');
+  const scorecardTemplatePath = path.join(runDir, 'scorecard-template.md');
+
+  // Load ChannelProfileData from --profile override or docs/NORTH_STAR.md
+  let rawProfile: unknown;
+  if (opts.profile) {
+    const p = path.isAbsolute(opts.profile) ? opts.profile : path.resolve(process.cwd(), opts.profile);
+    rawProfile = JSON.parse(await fs.readFile(p, 'utf8'));
+  } else if (loadedCheckpoint?.profile && !opts.profile) {
+    rawProfile = loadedCheckpoint.profile;
+  } else {
+    const northStarPath = path.resolve(STUDIO_ROOT, '..', 'docs', 'NORTH_STAR.md');
+    const northStarMd = await fs.readFile(northStarPath, 'utf8');
+    rawProfile = extractNorthStarProfileJson(northStarMd);
+  }
+  const profile = ChannelProfileDataSchema.parse(rawProfile);
+  const config = resolveChannelConfig({
+    profile,
+    runOverrideTargetSeconds: targetSeconds,
+    runOverrideVideoKind: 'long',
+    formatKey: 'chaptered-explainer',
+  });
+
+  const costBreakdown = emptyCostBreakdown();
+  const stages = emptyStages();
+  const summary: BenchmarkRunSummary = {
+    runTag,
+    briefId: briefResolved.briefId,
+    briefPath: briefResolved.briefPath,
+    targetSeconds,
+    maxUsd: opts.maxUsd,
+    stub: opts.stub,
+    ...(opts.fromStage && { fromStage: opts.fromStage }),
+    stages,
+    costBreakdown,
+    totalCostUsd: 0,
+    manifestPath,
+    checkpointPath,
+  };
+
+  const checkpoint: Record<string, unknown> = {
+    version: 1,
+    runTag,
+    briefId: briefResolved.briefId,
+    briefPath: briefResolved.briefPath,
+    briefText: briefResolved.briefText,
+    targetSeconds,
+    profile,
+    intake: loadedCheckpoint?.intake,
+    extractedSources: loadedCheckpoint?.extractedSources,
+    fetchedSources: loadedCheckpoint?.fetchedSources,
+    evidence: loadedCheckpoint?.evidence,
+    script: loadedCheckpoint?.script,
+    scriptReview: loadedCheckpoint?.scriptReview,
+    plan: loadedCheckpoint?.plan,
+    video: loadedCheckpoint?.video,
+    videoReview: loadedCheckpoint?.videoReview,
+  };
+
+  const persistState = async (): Promise<void> => {
+    summary.totalCostUsd = opts.stub ? 0 : sumCostBreakdown(costBreakdown);
+    await fs.writeFile(checkpointPath, JSON.stringify(checkpoint, null, 2), 'utf8');
+    await fs.writeFile(summaryPath, JSON.stringify(summary, null, 2), 'utf8');
+    await fs.writeFile(
+      manifestPath,
+      JSON.stringify(
+        {
+          runTag: summary.runTag,
+          briefId: summary.briefId,
+          targetSeconds: summary.targetSeconds,
+          stub: summary.stub,
+          totalCostUsd: summary.totalCostUsd,
+          costBreakdown: summary.costBreakdown,
+          artifacts: {
+            mp4: summary.outputMp4Path ?? null,
+            srt: summary.subtitlesPath ?? null,
+            script: summary.scriptPath ?? null,
+            runSummary: summaryPath,
+            checkpoint: checkpointPath,
+          },
+          reviewVerdict: summary.reviewVerdict ?? null,
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+  };
+
+  const assertWithinCap = (nextCallUsd = 0): void => {
+    if (opts.stub) return;
+    const current = sumCostBreakdown(costBreakdown);
+    if (current + nextCallUsd > opts.maxUsd) {
+      throw new SpendCapExceededError(
+        `Spend cap exceeded: current=$${current.toFixed(4)} + next=$${nextCallUsd.toFixed(4)} > maxUsd=$${opts.maxUsd.toFixed(2)}`,
+      );
+    }
+  };
+
+  const makeRetryGuard = () => async ({ unbookedCostUsd }: { unbookedCostUsd: number }): Promise<string | null> => {
+    if (opts.stub) return null;
+    const current = sumCostBreakdown(costBreakdown) + unbookedCostUsd;
+    if (current >= opts.maxUsd) {
+      return `Spend cap reached ($${current.toFixed(4)} / $${opts.maxUsd.toFixed(2)})`;
+    }
+    return null;
+  };
+
+  const startIndex = opts.fromStage ? BENCHMARK_STAGES.indexOf(opts.fromStage) : 0;
+  const shouldRun = (stage: BenchmarkStage): boolean => BENCHMARK_STAGES.indexOf(stage) >= startIndex;
+
+  console.log(
+    `[benchmark] brief=${briefResolved.briefId} seconds=${targetSeconds} stub=${opts.stub} maxUsd=$${opts.maxUsd.toFixed(2)} from=${opts.fromStage ?? 'intake'} dir=${runDir}`,
+  );
+  await persistState();
+
+  let activeStage: BenchmarkStage | undefined;
+  let stageStartMs = Date.now();
+
+  try {
+    // 1. INTAKE
+    if (shouldRun('intake')) {
+      activeStage = 'intake';
+      stageStartMs = Date.now();
+      assertWithinCap(0.02);
+
+      const partitioned = partitionBriefText(briefResolved.briefText);
+      const extractedSources = extractUrlsFromText(briefResolved.briefText, []);
+
+      let intakeParsed: Record<string, unknown>;
+      let fetchedSources: Array<Record<string, unknown>> | undefined;
+      let stageUsd = 0;
+
+      if (opts.stub) {
+        intakeParsed = {
+          topic: partitioned.narrativeBrief.slice(0, 80).trim() || briefResolved.briefId,
+          constraints: partitioned.explicitConstraints,
+          narrativeBrief: partitioned.narrativeBrief,
+          ...(partitioned.visualDirectives.length > 0 && { visualDirectives: partitioned.visualDirectives }),
+          exactMandates: partitioned.exactMandates,
+        };
+      } else {
+        const parsed = await parseBrief(briefResolved.briefText, makeRetryGuard());
+        intakeParsed = parsed.output as unknown as Record<string, unknown>;
+        stageUsd = roundUsd(Number(parsed.llm.costUsd ?? 0));
+        costBreakdown.intakeUsd = roundUsd(costBreakdown.intakeUsd + stageUsd);
+
+        if (extractedSources.length > 0) {
+          fetchedSources = (await Promise.all(
+            extractedSources.map((url) =>
+              fetchSourceExcerpt(url).catch((err) => ({
+                citation: url,
+                status: 'citation-only' as const,
+                availability: 'unfetched' as const,
+                reason: err instanceof Error ? err.message : String(err),
+              })),
+            ),
+          )) as unknown as Array<Record<string, unknown>>;
+        }
+      }
+
+      const briefParts = resolveBriefParts({
+        briefText: briefResolved.briefText,
+        intakeParsed: intakeParsed as never,
+      });
+      const evidenceSel = generationEvidenceSnapshot({
+        briefText: briefParts.narrativeBrief,
+        factPolicy: config.factPolicy,
+        sources: extractedSources,
+        fetchedSources: fetchedSources as never,
+        videoKind: 'long',
+      });
+
+      checkpoint.intake = intakeParsed;
+      checkpoint.extractedSources = extractedSources;
+      checkpoint.fetchedSources = fetchedSources;
+      checkpoint.evidence = evidenceSel;
+      stages.intake = {
+        status: 'ok',
+        durationMs: Date.now() - stageStartMs,
+        costUsd: stageUsd,
+        details: {
+          topic: String(intakeParsed.topic ?? ''),
+          sourcesCount: extractedSources.length,
+          fetchedOkCount: fetchedSources?.filter((s) => s.status === 'approved-excerpt').length ?? 0,
+        },
+      };
+      console.log(`[benchmark] intake ok (${stages.intake.durationMs}ms, $${stageUsd.toFixed(4)})`);
+      await persistState();
+    } else if (!checkpoint.intake) {
+      throw new Error('Checkpoint is missing intake output; cannot resume from later stage');
+    }
+
+    const intakeParsed = checkpoint.intake as {
+      topic: string;
+      constraints: string[];
+      narrativeBrief?: string;
+      visualDirectives?: string[];
+      exactMandates?: Record<string, unknown>;
+    };
+    const briefParts = resolveBriefParts({
+      briefText: briefResolved.briefText,
+      intakeParsed: intakeParsed as never,
+    });
+    const evidenceSel = checkpoint.evidence as {
+      evidence?: unknown;
+      briefText?: string;
+      factPolicy?: 'brief-only' | 'brief-plus-common';
+      sources?: string[];
+    };
+
+    const scriptContext = ScriptContextSchema.parse({
+      version: 1,
+      direction: config.direction,
+      styleGuide: config.scriptGuide,
+      requirements: briefParts.constraints,
+      chosenAngle: null,
+      factPolicy: evidenceSel?.factPolicy ?? 'brief-only',
+      permittedInvention: null,
+      audienceGuidance: null,
+    });
+
+    // 2. SCRIPT GENERATION
+    if (shouldRun('script')) {
+      activeStage = 'script';
+      stageStartMs = Date.now();
+      assertWithinCap(0.08);
+
+      let scriptOutput: {
+        scriptText: string;
+        captions: string;
+        hashtags: string[];
+        chapters?: Array<{ title: string; text: string }>;
+        lengthOutOfRange?: boolean;
+        proseWarnings?: string[];
+      };
+      let stageUsd = 0;
+
+      if (opts.stub) {
+        const chapters = buildStubChapters(
+          briefParts.topic,
+          briefParts.narrativeBrief,
+          targetSeconds,
+          LONG_WORDS_PER_MINUTE,
+        );
+        scriptOutput = {
+          scriptText: joinChapterTexts(chapters),
+          captions: '',
+          hashtags: config.hashtagsBase,
+          chapters,
+        };
+      } else {
+        const res = await generateScript({
+          retryGuard: makeRetryGuard(),
+          scriptContext,
+          topic: briefParts.topic,
+          constraints: briefParts.constraints,
+          styleGuide: config.scriptGuide,
+          direction: config.direction,
+          hashtagsBase: config.hashtagsBase,
+          targetSeconds,
+          briefText: evidenceSel?.briefText ?? briefParts.narrativeBrief,
+          factPolicy: evidenceSel?.factPolicy ?? 'brief-only',
+          bannedOpeners: config.bannedOpeners,
+          bannedEndings: config.bannedEndings,
+          scriptStructure: config.formatScriptStructure,
+          exactMandates: briefParts.exactMandates,
+          ...(evidenceSel?.evidence ? { evidence: evidenceSel.evidence as never } : {}),
+          ...(evidenceSel?.sources ? { sources: evidenceSel.sources } : {}),
+          videoKind: 'long',
+          wordsPerMinute: LONG_WORDS_PER_MINUTE,
+        });
+        scriptOutput = res.output;
+        stageUsd = roundUsd(res.calls.reduce((sum, c) => sum + Number(c.costUsd ?? 0), 0));
+        costBreakdown.scriptUsd = roundUsd(costBreakdown.scriptUsd + stageUsd);
+      }
+
+      checkpoint.script = scriptOutput;
+      const formattedScript = scriptOutput.chapters?.length
+        ? scriptOutput.chapters.map((c, idx) => `## ${idx + 1}. ${c.title}\n\n${c.text}`).join('\n\n')
+        : scriptOutput.scriptText;
+      await fs.writeFile(scriptPath, formattedScript, 'utf8');
+      summary.scriptPath = scriptPath;
+
+      stages.script = {
+        status: 'ok',
+        durationMs: Date.now() - stageStartMs,
+        costUsd: stageUsd,
+        details: {
+          chaptersCount: scriptOutput.chapters?.length ?? 0,
+          wordCount: scriptOutput.scriptText.trim().split(/\s+/).length,
+          lengthOutOfRange: Boolean(scriptOutput.lengthOutOfRange),
+        },
+      };
+      console.log(`[benchmark] script ok (${stages.script.durationMs}ms, $${stageUsd.toFixed(4)})`);
+      await persistState();
+    } else {
+      if (!checkpoint.script) throw new Error('Checkpoint is missing script output');
+      const existingScript = checkpoint.script as { scriptText: string; chapters?: Array<{ title: string; text: string }> };
+      const formatted = existingScript.chapters?.length
+        ? existingScript.chapters.map((c, idx) => `## ${idx + 1}. ${c.title}\n\n${c.text}`).join('\n\n')
+        : existingScript.scriptText;
+      await fs.writeFile(scriptPath, formatted, 'utf8');
+      summary.scriptPath = scriptPath;
+    }
+
+    const scriptOutput = checkpoint.script as {
+      scriptText: string;
+      captions: string;
+      hashtags: string[];
+      chapters: Array<{ title: string; text: string }>;
+      lengthOutOfRange?: boolean;
+    };
+
+    // 3. SCRIPT REVIEW
+    if (shouldRun('script_review')) {
+      activeStage = 'script_review';
+      stageStartMs = Date.now();
+      assertWithinCap(0.05);
+
+      let reviewOut: Record<string, unknown>;
+      let stageUsd = 0;
+
+      if (opts.stub) {
+        reviewOut = {
+          outcome: 'pass',
+          overallScore: 8,
+          rationale: 'Stub script review pass.',
+        };
+      } else {
+        const res = await reviewScript({
+          direction: config.direction,
+          retryGuard: makeRetryGuard(),
+          scriptText: scriptOutput.scriptText,
+          captions: scriptOutput.captions,
+          nicheDescription: config.direction.note ?? config.scriptGuide ?? 'Explainer',
+          styleGuide: config.scriptGuide,
+          briefText: evidenceSel?.briefText ?? briefParts.narrativeBrief,
+          factPolicy: 'brief-only',
+          targetSeconds,
+          bannedOpeners: config.bannedOpeners,
+          bannedEndings: config.bannedEndings,
+          videoKind: 'long',
+          chapterTitles: scriptOutput.chapters.map((c) => c.title),
+          lengthOutOfRange: scriptOutput.lengthOutOfRange,
+          ...(evidenceSel?.evidence ? { evidence: evidenceSel.evidence as never } : {}),
+          scriptContext,
+        });
+        reviewOut = res.output as unknown as Record<string, unknown>;
+        stageUsd = roundUsd(res.calls.reduce((sum, c) => sum + Number(c.costUsd ?? 0), 0));
+        costBreakdown.scriptReviewUsd = roundUsd(costBreakdown.scriptReviewUsd + stageUsd);
+      }
+
+      checkpoint.scriptReview = reviewOut;
+      stages.script_review = {
+        status: 'ok',
+        durationMs: Date.now() - stageStartMs,
+        costUsd: stageUsd,
+        details: {
+          outcome: reviewOut.outcome,
+          overallScore: reviewOut.overallScore,
+        },
+      };
+      console.log(`[benchmark] script_review ok outcome=${String(reviewOut.outcome)} (${stages.script_review.durationMs}ms, $${stageUsd.toFixed(4)})`);
+      await persistState();
+    }
+
+    // 4. VIDEO PRODUCTION PLAN
+    const audioLayerOverride = (AUDIO_LAYERS as readonly string[]).includes(config.audioDefaultMoodTag ?? '')
+      ? (config.audioDefaultMoodTag as (typeof AUDIO_LAYERS)[number])
+      : undefined;
+
+    if (shouldRun('plan')) {
+      activeStage = 'plan';
+      stageStartMs = Date.now();
+      assertWithinCap(0.1);
+
+      let planOut: Record<string, unknown>;
+      let stageUsd = 0;
+
+      if (opts.stub) {
+        const visualSource = config.visualDefaultSource ?? 'hybrid';
+        const totalStills = longStillCount(targetSeconds, config.visualSecondsPerStill);
+        const counts = allocateStillsToChapters(scriptOutput.chapters, totalStills);
+        const directives = parseBriefVisualDirectives(briefParts.visualDirectives.join('\n'));
+        const reqCards = directives.requirements.map((r, i) => buildStubEditorialCard(r.kind, i)).filter(Boolean);
+
+        const longScenes: Array<Record<string, unknown>> = [];
+        const stillScenePrompts: string[] = [];
+        const meanings: Array<Record<string, unknown>> = [];
+        const editorialCards: Array<unknown> = [];
+
+        let globalIdx = 0;
+        for (let ci = 0; ci < scriptOutput.chapters.length; ci += 1) {
+          const chSlots = chapterSceneSlots(scriptOutput.chapters[ci].text, counts[ci]);
+          for (let si = 0; si < counts[ci]; si += 1) {
+            const card = reqCards[globalIdx] ?? null;
+            const slotWords = chSlots[si]?.anchor || `Scene ${globalIdx + 1}`;
+            const prompt = `Clean architectural diagram illustrating scene ${globalIdx + 1} for ${briefParts.topic.slice(0, 60)}`;
+            longScenes.push({
+              chapterIndex: ci,
+              words: slotWords,
+              prompt,
+              pacingIntent: card ? 'explanatory-hold' : 'standard',
+              visualKind: card ? 'editorial-card' : 'ai-still',
+            });
+            stillScenePrompts.push(prompt);
+            meanings.push({
+              sceneId: `${ci}:${si}`,
+              narrationSpan: {
+                chapterIndex: ci,
+                startWord: chSlots[si]?.startWord ?? 0,
+                endWordExclusive: chSlots[si]?.endWordExclusive ?? 1,
+              },
+              purpose: card ? 'explanation' : 'illustration',
+            });
+            editorialCards.push(card);
+            globalIdx += 1;
+          }
+        }
+
+        planOut = ProductionPlanSchema.parse({
+          visualSource,
+          stockFootageQuery: briefParts.topic.slice(0, 80) || 'explainer scene',
+          stillScenePrompts,
+          longScenes,
+          sceneMeanings: { version: 1, scenes: meanings },
+          ...(editorialCards.some(Boolean) && { editorialCards }),
+          captionStyle: 'sentence-grouped',
+          audioLayer: audioLayerOverride ?? 'calm',
+          pacingNotes: `Stub plan: ${longScenes.length} scenes`,
+          rationale: 'Deterministic stub production plan',
+        }) as unknown as Record<string, unknown>;
+      } else {
+        let planCallUsd = 0;
+        const { plan } = await planLongVideoProduction({
+          beforeCall: async () => assertWithinCap(0.05),
+          retryGuard: makeRetryGuard(),
+          chapters: scriptOutput.chapters,
+          topic: briefParts.topic,
+          ...(briefParts.visualDirectives.length > 0 && { visualDirectives: briefParts.visualDirectives }),
+          targetSeconds,
+          secondsPerStill: config.visualSecondsPerStill,
+          audioLayerOverride,
+          ...(config.visualDefaultSource && { visualSource: config.visualDefaultSource }),
+          direction: config.direction,
+          visualStyle: config.visualStylePrompt,
+          visualNegativePrompt: config.visualNegativePrompt,
+          safetyNegatives: env.AI_VISUALS_SAFETY_NEGATIVES_ENABLED === '1',
+          scriptGuide: config.scriptGuide,
+          onCall: async (llm) => {
+            const callUsd = Number(llm.costUsd ?? 0);
+            planCallUsd += callUsd;
+            costBreakdown.planUsd = roundUsd(costBreakdown.planUsd + callUsd);
+          },
+        });
+        planOut = plan as unknown as Record<string, unknown>;
+        stageUsd = roundUsd(planCallUsd);
+      }
+
+      checkpoint.plan = planOut;
+      stages.plan = {
+        status: 'ok',
+        durationMs: Date.now() - stageStartMs,
+        costUsd: stageUsd,
+        details: {
+          visualSource: planOut.visualSource,
+          sceneCount: Array.isArray(planOut.longScenes) ? planOut.longScenes.length : 0,
+        },
+      };
+      console.log(`[benchmark] plan ok (${stages.plan.durationMs}ms, $${stageUsd.toFixed(4)})`);
+      await persistState();
+    } else if (!checkpoint.plan) {
+      throw new Error('Checkpoint is missing plan output');
+    }
+
+    const activePlan = checkpoint.plan as Record<string, unknown>;
+
+    // 5. VIDEO GENERATION
+    if (shouldRun('video')) {
+      activeStage = 'video';
+      stageStartMs = Date.now();
+      assertWithinCap(0.1);
+
+      const pipelineRunId = `bench-${briefResolved.briefId}-${runTag}`;
+      const spend = emptyVideoSpend({
+        media: opts.stub,
+        stockFootage: opts.stub,
+        aiVisuals: opts.stub,
+      });
+      let stillCheckUsd = 0;
+
+      const genRes = await generateLongVideo({
+        pipelineRunId,
+        attemptNumber: 1,
+        chapters: scriptOutput.chapters,
+        plan: activePlan as never,
+        voice: config.audioDefaultVoice,
+        presetKey: config.direction.presetKey,
+        sceneStyle: {
+          stylePrompt: config.visualStylePrompt,
+          negativePrompt: config.visualNegativePrompt,
+          safetyNegatives: env.AI_VISUALS_SAFETY_NEGATIVES_ENABLED === '1',
+        },
+        visualCardPalette: config.visualCardPalette,
+        spend,
+        maxShotSeconds: qualityProfileFor('long', config.visualSecondsPerStill).maxShotSeconds,
+        guard: async (nextCallUsd?: number) => assertWithinCap(nextCallUsd ?? 0),
+        onNarrationPaid: async (paid) => {
+          if (opts.stub) return;
+          costBreakdown.ttsUsd = roundUsd(costBreakdown.ttsUsd + paid.ttsCostUsd);
+          costBreakdown.transcriptionUsd = roundUsd(costBreakdown.transcriptionUsd + paid.transcriptionCostUsd);
+          stages.video.costUsd = roundUsd(costBreakdown.ttsUsd + costBreakdown.transcriptionUsd + costBreakdown.stillsUsd + costBreakdown.stillCheckUsd);
+        },
+        onStillPaid: async (info) => {
+          if (opts.stub) return;
+          costBreakdown.stillsUsd = roundUsd(costBreakdown.stillsUsd + info.costUsd);
+          stages.video.costUsd = roundUsd(costBreakdown.ttsUsd + costBreakdown.transcriptionUsd + costBreakdown.stillsUsd + costBreakdown.stillCheckUsd);
+        },
+        ...(!opts.stub && {
+          stillCheck: {
+            direction: config.direction,
+            visualStyle: config.visualStylePrompt,
+            topic: briefParts.topic,
+            retryGuard: makeRetryGuard(),
+            beforeCall: async () => assertWithinCap(0.03),
+            onCall: async (llm) => {
+              const callUsd = Number(llm.costUsd ?? 0);
+              stillCheckUsd += callUsd;
+              costBreakdown.stillCheckUsd = roundUsd(costBreakdown.stillCheckUsd + callUsd);
+              stages.video.costUsd = roundUsd(costBreakdown.ttsUsd + costBreakdown.transcriptionUsd + costBreakdown.stillsUsd + costBreakdown.stillCheckUsd);
+            },
+          },
+        }),
+      });
+
+      await fs.copyFile(genRes.output.videoPath, outputMp4Path);
+      summary.outputMp4Path = outputMp4Path;
+      if (genRes.output.subtitlesPath) {
+        await fs.copyFile(genRes.output.subtitlesPath, subtitlesPath);
+        summary.subtitlesPath = subtitlesPath;
+      }
+
+      const stageUsd = opts.stub
+        ? 0
+        : roundUsd(spend.ttsCostUsd + spend.transcriptionCostUsd + spend.stillsCostUsd + stillCheckUsd);
+
+      const videoCheckpoint = {
+        videoPath: outputMp4Path,
+        subtitlesPath: summary.subtitlesPath ?? genRes.output.subtitlesPath,
+        durationSeconds: genRes.output.durationSeconds,
+        narrationSeconds: genRes.output.narrationSeconds,
+        measuredWordsPerMinute: genRes.output.measuredWordsPerMinute,
+        chapterTimings: genRes.output.chapterTimings,
+        sceneMappingPath: genRes.artifacts?.sceneMappingPath,
+        transcriptJsonPath: genRes.artifacts?.transcriptJsonPath,
+        plan: genRes.output.plan,
+        flaggedStills: genRes.output.flaggedStills,
+      };
+      checkpoint.video = videoCheckpoint;
+
+      stages.video = {
+        status: 'ok',
+        durationMs: Date.now() - stageStartMs,
+        costUsd: stageUsd,
+        details: {
+          durationSeconds: genRes.output.durationSeconds,
+          narrationSeconds: genRes.output.narrationSeconds,
+          measuredWordsPerMinute: genRes.output.measuredWordsPerMinute,
+          stillsCount: spend.stillsCount,
+          ttsCharacters: spend.ttsCharacters,
+        },
+      };
+      console.log(`[benchmark] video ok duration=${genRes.output.durationSeconds.toFixed(1)}s (${stages.video.durationMs}ms, $${stageUsd.toFixed(4)})`);
+      await persistState();
+    } else {
+      if (!checkpoint.video) throw new Error('Checkpoint is missing video output');
+      const v = checkpoint.video as { videoPath?: string; subtitlesPath?: string };
+      if (v.videoPath) summary.outputMp4Path = v.videoPath;
+      if (v.subtitlesPath) summary.subtitlesPath = v.subtitlesPath;
+    }
+
+    const videoOut = checkpoint.video as {
+      videoPath: string;
+      durationSeconds: number;
+      narrationSeconds?: number;
+      chapterTimings?: Array<{ chapterIndex: number; title: string; startSec: number; endSec: number }>;
+      sceneMappingPath?: string;
+      transcriptJsonPath?: string;
+      plan?: Record<string, unknown>;
+      flaggedStills?: Array<{ sceneId: string; issues: Array<{ kind: string; detail: string }> }>;
+    };
+
+    // 6. VIDEO REVIEW
+    if (shouldRun('video_review')) {
+      activeStage = 'video_review';
+      stageStartMs = Date.now();
+      assertWithinCap(0.05);
+
+      const fullSceneMapping = videoOut.sceneMappingPath
+        ? await fs.readFile(videoOut.sceneMappingPath, 'utf8').then((t) => JSON.parse(t)).catch(() => undefined)
+        : undefined;
+      const transcriptCaptionCues =
+        fullSceneMapping?.captionCues ??
+        (videoOut.transcriptJsonPath
+          ? await fs
+              .readFile(videoOut.transcriptJsonPath, 'utf8')
+              .then((t) => (JSON.parse(t) as { segments?: Array<{ startMs: number; endMs: number; text: string }> }).segments)
+              .catch(() => undefined)
+          : undefined);
+      const sceneMap = fullSceneMapping?.scenes?.map((s: { sceneId: string; startSec: number; endSec: number }) => ({
+        sceneId: s.sceneId,
+        startSec: s.startSec,
+        endSec: s.endSec,
+      }));
+      const visualSource = String((videoOut.plan ?? activePlan).visualSource ?? 'hybrid') as 'hybrid' | 'ai-stills' | 'stock-footage';
+
+      let verdict = 'not_run';
+      let rationale = '';
+      let metrics: unknown;
+      let stageUsd = 0;
+
+      if (opts.stub) {
+        const deterministic = await runDeterministicChecks(videoOut.videoPath, {
+          captionsEnabled: false,
+          visualSource,
+          videoKind: 'long',
+          secondsPerStill: config.visualSecondsPerStill,
+          enforceLongShotPacing: visualSource === 'ai-stills' || visualSource === 'hybrid',
+          narrationSeconds: videoOut.chapterTimings?.[videoOut.chapterTimings.length - 1]?.endSec ?? videoOut.narrationSeconds,
+          ...(sceneMap?.length && { plannedShotSeconds: sceneMap.map((s: { startSec: number; endSec: number }) => s.endSec - s.startSec) }),
+        });
+        const technical = deterministic.passed
+          ? runTechnicalEvidenceChecks({
+              sceneMapping: fullSceneMapping,
+              format: 'long',
+              captionsEnabled: false,
+              captionCues: transcriptCaptionCues,
+              overlayBoxes: fullSceneMapping?.overlayBoxes,
+              videoWidth: deterministic.meta.width,
+              videoHeight: deterministic.meta.height,
+              audioDurationSeconds: fullSceneMapping?.audioDurationSeconds ?? videoOut.durationSeconds,
+              silenceWindows: fullSceneMapping?.silenceWindows,
+              uninspectedMoments: [],
+            })
+          : undefined;
+        verdict = deterministic.passed && (!technical || technical.passed) ? 'stub_pass' : 'fail';
+        rationale = !deterministic.passed
+          ? deterministic.reason
+          : technical && !technical.passed
+            ? technical.failures.map((f) => f.message).join('; ')
+            : 'Stub deterministic & technical checks passed ($0.00)';
+        metrics = deterministic.metrics;
+        checkpoint.videoReview = { verdict, rationale, metrics, deterministicPassed: deterministic.passed, technicalPassed: technical?.passed ?? false };
+      } else {
+        const outcome = await reviewVideo({
+          direction: config.direction,
+          visualStyle: config.visualStylePrompt,
+          retryGuard: makeRetryGuard(),
+          videoPath: videoOut.videoPath,
+          topic: briefParts.topic,
+          scriptText: scriptOutput.scriptText,
+          visualSource,
+          captionsEnabled: false,
+          safetyChecks: env.AI_VISUALS_SAFETY_NEGATIVES_ENABLED === '1',
+          videoKind: 'long',
+          secondsPerStill: config.visualSecondsPerStill,
+          enforceLongShotPacing: visualSource === 'ai-stills' || visualSource === 'hybrid',
+          chapterTimings: videoOut.chapterTimings as never,
+          narrationSeconds: videoOut.chapterTimings?.[videoOut.chapterTimings.length - 1]?.endSec ?? videoOut.narrationSeconds,
+          ...(sceneMap && { sceneMap }),
+          ...(fullSceneMapping && { sceneMapping: fullSceneMapping }),
+          ...(videoOut.plan && { plan: videoOut.plan as never }),
+          ...(transcriptCaptionCues?.length && { captionCues: transcriptCaptionCues }),
+          ...(fullSceneMapping?.overlayBoxes?.length && { overlayBoxes: fullSceneMapping.overlayBoxes }),
+          ...(fullSceneMapping?.silenceWindows?.length && { silenceWindows: fullSceneMapping.silenceWindows }),
+          audioDurationSeconds: fullSceneMapping?.audioDurationSeconds ?? videoOut.durationSeconds,
+          ...(videoOut.flaggedStills?.length && { flaggedStills: videoOut.flaggedStills }),
+        });
+
+        const calls = outcome.llmCalls ?? (outcome.llm ? [outcome.llm] : []);
+        stageUsd = roundUsd(calls.reduce((sum, c) => sum + Number(c.costUsd ?? 0), 0));
+        costBreakdown.videoReviewUsd = roundUsd(costBreakdown.videoReviewUsd + stageUsd);
+        verdict = outcome.verdict;
+        rationale = outcome.rationale;
+        metrics = outcome.qualityMetrics;
+        checkpoint.videoReview = outcome;
+      }
+
+      summary.reviewVerdict = verdict;
+      summary.reviewRationale = rationale;
+      summary.reviewMetrics = metrics;
+
+      stages.video_review = {
+        status: 'ok',
+        durationMs: Date.now() - stageStartMs,
+        costUsd: stageUsd,
+        details: { verdict, rationale },
+      };
+      console.log(`[benchmark] video_review ok verdict=${verdict} (${stages.video_review.durationMs}ms, $${stageUsd.toFixed(4)})`);
+      await persistState();
+    }
+
+    console.log(`[benchmark] DONE totalCostUsd=$${summary.totalCostUsd.toFixed(4)} output=${summary.outputMp4Path ?? 'none'}`);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    const stack = error instanceof Error ? error.stack : undefined;
+    if (activeStage) {
+      stages[activeStage] = {
+        status: 'fail',
+        durationMs: Date.now() - stageStartMs,
+        costUsd: stages[activeStage].costUsd,
+        error: msg,
+      };
+    }
+    summary.error = msg;
+    summary.errorStack = stack;
+    await persistState().catch(() => undefined);
+    console.error(`[benchmark] FAILED at stage=${activeStage ?? 'init'}: ${msg}`);
+    process.exitCode = 1;
+  } finally {
+    if (summary.outputMp4Path) {
+      const scorecardMd = [
+        `# Watch Scorecard Template — ${summary.briefId} (${summary.runTag})`,
+        '',
+        `- **MP4:** \`${summary.outputMp4Path}\``,
+        `- **SRT:** \`${summary.subtitlesPath ?? 'N/A'}\``,
+        `- **Script:** \`${summary.scriptPath ?? 'N/A'}\``,
+        `- **Target Duration:** ${summary.targetSeconds}s`,
+        `- **Total Cost (USD):** $${summary.totalCostUsd.toFixed(4)}`,
+        `- **Automated Video Review Verdict:** \`${summary.reviewVerdict ?? 'failed_or_not_run'}\``,
+        '',
+        '| Criterion | Grade (`PASS` / `FAIL`) | Notes / Timestamps |',
+        '|---|---|---|',
+        '| 1. 30-Second Hook | `PENDING` | |',
+        '| 2. Visual Storytelling (No Slideshow Fatigue) | `PENDING` | |',
+        '| 3. Pacing & Transitions | `PENDING` | |',
+        '| 4. Audio & Voice Naturalness | `PENDING` | |',
+        '| 5. Factual & Visual Integrity | `PENDING` | |',
+        '',
+      ].join('\n');
+      await fs.writeFile(scorecardTemplatePath, scorecardMd, 'utf8').catch(() => undefined);
+      summary.scorecardTemplatePath = scorecardTemplatePath;
+      await persistState().catch(() => undefined);
+    }
+  }
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

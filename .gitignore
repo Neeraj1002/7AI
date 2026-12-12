@@ -34,6 +34,10 @@ coverage/
 # Sprint 4 Task 8 (R2) exception: data/fonts/ holds the bundled, OFL-licensed caption
 # font (+ its licence) so laptop and VPS render captions identically.
 !**/data/fonts/
+# Path B P1-T1 exception: track benchmark brief fixtures while ignoring generated run outputs.
+!**/data/benchmarks/
+**/data/benchmarks/*
+!**/data/benchmarks/briefs/
 
 .vscode/*
 !.vscode/extensions.json

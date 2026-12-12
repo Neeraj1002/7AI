@@ -1,0 +1,18 @@
+Topic: Why Mexico City is sinking into an ancient lakebed, how groundwater pumping drives irreversible clay compaction, and how engineers rerouted drainage to cope with uneven subsidence.
+Facts:
+- Mexico City sits in the Valley of Mexico atop the drained lakebed of ancient Lake Texcoco, founded as Tenochtitlan on marshy islands before Spanish and later governments drained the lake system to control floods.
+- Beneath the city lies a thick, water-saturated layer of highly compressible volcanic clay sediments above a productive deep aquifer.
+- Roughly 20 million residents rely heavily on pumping water from that underlying aquifer, which lowers pore water pressure inside the clay layers and causes their microscopic clay structure to collapse irreversibly under the city's weight.
+- Scientific measurements of sinking began in the 1920s, and over the past century parts of the metropolitan center have subsided by more than 10 meters (over 30 feet).
+- Satellite radar interferometry (InSAR) tracked by space agencies shows parts of Mexico City still sinking roughly 20 to 50 centimeters (about 8 to 20 inches) per year in fast-sinking zones, with some areas dropping over 2 centimeters per month.
+- Uneven subsidence tilts historic landmarks like the Angel of Independence—requiring extra stone steps to be added to its base as surrounding streets drop—and warps metro tracks, building foundations, and underground water and sewage pipes.
+- Because cracked mains lose treated water and reverse natural gravity sewer slopes, engineers built deep drainage tunnels (such as the Emisor Central and Tunel Emisor Oriente) and pump stations to lift wastewater out of the sinking basin.
+Constraint: Use only facts explicitly provided in this brief and fetched source excerpts. Attach every rate, depth, and date to its explicit unit and basis. Distinguish observed cumulative subsidence from peak local annual rates. Do not invent eyewitnesses or unverified cost totals.
+Visuals:
+Open on a clean side-elevation diagram showing Tenochtitlan islands atop saturated lakebed clay, then drain the surface water to reveal the thick compressible clay layer above the deep aquifer.
+Use a map-route card tracing the Valley of Mexico basin and Lake Texcoco drainage outflow, and a stat-chart comparing historical subsidence hot-spot rates (up to 40-50 cm/yr) against cumulative century-scale drop (10+ meters).
+
+Keep the cobalt-blue water trace consistent when showing aquifer drawdown, pore-pressure collapse, and deep-tunnel pumping.
+Sources:
+https://en.wikipedia.org/wiki/Lake_Texcoco
+https://en.wikipedia.org/wiki/Mexico_City
