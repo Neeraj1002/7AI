@@ -22,6 +22,7 @@ import { LONG_WORDS_PER_MINUTE, countWords, joinChapterTexts, measuredWordsPerMi
 import { narrateChapters, type ChapterSceneRoleSummary, type NarrationPaid } from './long-narration';
 import { buildSrtFromScript } from './subtitles-srt';
 import { buildSceneFramingHint, selectFramingMove, type FramingMove } from './framing';
+import { renderExplainerWithRemotion, type ExplainerSceneInput } from '../../remotion';
 import { renderProfileFor } from './render-profile';
 import {
   allocateFrames,
@@ -111,6 +112,9 @@ export type LongVideoParams = {
   repairRecordStore?: VisualRepairRecordStore;
   // Sprint 7 Task 6: AbortSignal propagated from pipeline-runner for mid-stage cancellation.
   signal?: AbortSignal;
+  // Path B P1-T2: Commodity render backend selection ('ffmpeg' default preserves legacy path).
+  renderer?: 'ffmpeg' | 'remotion';
+  burnCaptions?: boolean;
 };
 
 export async function generateLongVideo(params: LongVideoParams): Promise<VideoGenerationResult> {
@@ -216,7 +220,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
   };
 
   // 3. Subtitles from the exact script text. Fails the run loudly if they cannot be built.
-  const { srt } = buildSrtFromScript(scriptText, narration.words);
+  const { srt, cues: srtCues } = buildSrtFromScript(scriptText, narration.words);
   const srtPath = path.join(outputDir, `${params.attemptNumber}.srt`);
   await fs.writeFile(srtPath, srt, 'utf-8');
 
@@ -678,8 +682,10 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
   // Snapshot billed AI still count before step 4d merges $0 standalone editorial cards.
   const aiVisualsStillCount = stills.imagePaths.length;
 
+  const useRemotion = params.renderer === 'remotion';
   // 4d. Validate all editorial cards, and assign deterministic $0 PNG assets for standalone
   // card scenes (`over-still` cards never bake onto the still — animated at render time in step 5).
+  // When using Remotion, cards are rendered natively as overflow-safe React/SVG components without chopping titles.
   if (activePlan.editorialCards?.some(Boolean)) {
     const cardsDir = path.join(workDir, 'cards');
     const pathByScene = new Map<number, string>();
@@ -692,6 +698,15 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
       let card = updatedCards[i];
       if (!card) continue;
       const dwellSec = timeline[i].endSec - timeline[i].startSec;
+      if (useRemotion) {
+        if (isStandaloneEditorialCard(card)) {
+          await fs.mkdir(cardsDir, { recursive: true });
+          const specPath = path.join(cardsDir, `remotion-card-${i}.json`);
+          await fs.writeFile(specPath, JSON.stringify(card, null, 2), 'utf8');
+          pathByScene.set(i, specPath);
+        }
+        continue;
+      }
       const dwell = validateCardDwell(card, dwellSec);
       if (!dwell.ok) {
         const compacted = compactCardForDwell(card, dwellSec);
@@ -783,6 +798,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
   await fs.writeFile(sceneMappingPath, JSON.stringify(sceneMapping, null, 2), 'utf-8');
   for (const scene of sceneMapping.scenes) if (scene.warning) console.warn(`[video_generation] ${scene.warning}`);
   const motionByScene = new Map<number, { layers: MotionCardLayers; timeline: MotionCardTimeline }>();
+  const motionTimelineByScene = new Map<number, MotionCardTimeline>();
   if (activePlan.editorialCards?.some(Boolean)) {
     const animDir = path.join(workDir, 'animated-cards');
     for (const t of timeline) {
@@ -796,21 +812,24 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
           startMs: Math.max(0, Math.round(w.startMs - t.startSec * 1000)),
           endMs: Math.max(0, Math.round(w.endMs - t.startSec * 1000)),
         }));
-      const compositeMode = resolveCardCompositeMode(card);
-      const layers = await renderMotionCardLayers({
-        card,
-        format: 'long',
-        compositeMode,
-        palette: params.visualCardPalette ?? undefined,
-        cacheDir: animDir,
-      });
       const timelinePlan = planMotionCardTimeline({
         card,
         durationSec: durSec,
         sceneStartSec: 0,
         wordTimestamps: sceneWords,
       });
-      motionByScene.set(t.sceneIndex, { layers, timeline: timelinePlan });
+      motionTimelineByScene.set(t.sceneIndex, timelinePlan);
+      if (!useRemotion) {
+        const compositeMode = resolveCardCompositeMode(card);
+        const layers = await renderMotionCardLayers({
+          card,
+          format: 'long',
+          compositeMode,
+          palette: params.visualCardPalette ?? undefined,
+          cacheDir: animDir,
+        });
+        motionByScene.set(t.sceneIndex, { layers, timeline: timelinePlan });
+      }
     }
   }
   let prevMove: FramingMove | undefined;
@@ -876,7 +895,7 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
       return {
         startSec: t.startSec,
         endSec: t.endSec,
-        motionTimeline: motionByScene.get(t.sceneIndex)?.timeline,
+        motionTimeline: motionTimelineByScene.get(t.sceneIndex),
         hasRevealEvent,
         revealOffsetSec,
       };
@@ -900,46 +919,127 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
       );
     }
   }
-  const mixed = await mixLongAudio({
-    voicePath: narration.audioPath,
-    voiceDurationSeconds: narration.durationSeconds,
-    tailSeconds: END_TAIL_SECONDS,
-    bedTracks,
-    ...(silenceWindows.length > 0 && { silenceWindows }),
-    ...(resolvedSfxCues.length > 0 && { sfxCues: resolvedSfxCues }),
-    workDir,
-    outputPath: path.join(workDir, `mixed-${params.attemptNumber}.m4a`),
-    signal: params.signal,
-  });
-
   const renderStartedAt = Date.now();
-  const chapterPaths = await renderChapterSegments({
-    chapters: chapterPlans,
-    workDir: path.join(workDir, 'segments'),
-    profile,
-    signal: params.signal,
-    onChapterDone: (ci, resumed) =>
-      console.log(`[video_generation] run ${params.pipelineRunId}: chapter ${ci + 1}/${params.chapters.length} ${resumed ? 'already rendered (resumed)' : 'rendered'}`),
-  });
-  const { frameCount } = await joinAndMux({
-    chapterPaths,
-    chapters: chapterPlans,
-    profile,
-    audioPath: mixed.audioPath,
-    workDir,
-    outputPath: videoPath,
-    signal: params.signal,
-  });
-  const durationSeconds = await probeSeconds(videoPath);
-  console.log(
-    `[video_generation] run ${params.pipelineRunId} attempt ${params.attemptNumber}: long-form render ${timeline.length} stills, ${durationSeconds.toFixed(1)}s of video in ${((Date.now() - renderStartedAt) / 1000).toFixed(0)}s`,
-  );
+  let frameCount: number | null;
+  let durationSeconds: number;
+  let usedTracksForCredits: NonNullable<typeof bedTracks>;
+  let renderNotesPayload: Record<string, unknown>;
+  let mixedAudioPathForArtifact: string | undefined;
+
+  if (useRemotion) {
+    let runningFrame = 0;
+    const remotionScenes: ExplainerSceneInput[] = timeline.map((t, idx) => {
+      const chPlan = chapterPlans[t.chapterIndex];
+      const chScene = chPlan?.scenes.find((s) => s.sceneIndex === t.sceneIndex);
+      const isFirstInChapter = chPlan?.scenes[0]?.sceneIndex === t.sceneIndex;
+      const isLastInChapter = chPlan?.scenes[chPlan.scenes.length - 1]?.sceneIndex === t.sceneIndex;
+      const card = activePlan.editorialCards?.[t.sceneIndex] ?? null;
+      const count = frames[idx];
+      const frameStart = runningFrame;
+      runningFrame += count;
+      return {
+        sceneIndex: t.sceneIndex,
+        sceneId: t.sceneId,
+        chapterIndex: t.chapterIndex,
+        chapterTitle: params.chapters[t.chapterIndex]?.title,
+        startSec: t.startSec,
+        endSec: t.endSec,
+        frameStart,
+        frameCount: count,
+        visualKind: resolvedKinds[t.sceneIndex],
+        assetPath: assets[t.sceneIndex].imagePath,
+        ...(stockClips[t.sceneIndex]?.clipPath && { videoClipPath: stockClips[t.sceneIndex]!.clipPath }),
+        ...(chScene?.focalBox && { focalBox: chScene.focalBox }),
+        move: chScene?.move ?? 'hold',
+        ...(chScene?.framingHint?.disclosureOffsetMs !== undefined && {
+          disclosureOffsetMs: chScene.framingHint.disclosureOffsetMs,
+        }),
+        ...(card && {
+          editorialCard: card,
+          cardCompositeMode: resolveCardCompositeMode(card),
+        }),
+        isChapterStart: isFirstInChapter,
+        ...(isFirstInChapter && chPlan?.transitionIn && { chapterTransitionIn: chPlan.transitionIn }),
+        ...(isLastInChapter && chPlan?.transitionOut && { chapterTransitionOut: chPlan.transitionOut }),
+      };
+    });
+
+    const remotionRes = await renderExplainerWithRemotion({
+      outputPath: videoPath,
+      workDir: path.join(workDir, 'remotion'),
+      width: profile.width,
+      height: profile.height,
+      fps: profile.fps,
+      scenes: remotionScenes,
+      narrationAudioPath: narration.audioPath,
+      narrationDurationSeconds: narration.durationSeconds,
+      tailSeconds: END_TAIL_SECONDS,
+      bedTracks,
+      ...(silenceWindows.length > 0 && { silenceWindows }),
+      ...(resolvedSfxCues.length > 0 && { sfxCues: resolvedSfxCues }),
+      speechWords: narration.words,
+      palette: params.visualCardPalette ?? undefined,
+      captions: {
+        enabled: Boolean(params.burnCaptions),
+        cues: srtCues,
+      },
+      signal: params.signal,
+    });
+    frameCount = remotionRes.frameCount;
+    durationSeconds = remotionRes.durationSeconds;
+    usedTracksForCredits = remotionRes.usedBedTracks;
+    renderNotesPayload = {
+      renderer: 'remotion',
+      frames,
+      renderDurationMs: remotionRes.renderDurationMs,
+    };
+    console.log(
+      `[video_generation] run ${params.pipelineRunId} attempt ${params.attemptNumber}: remotion render ${timeline.length} scenes, ${durationSeconds.toFixed(1)}s of video in ${(remotionRes.renderDurationMs / 1000).toFixed(1)}s`,
+    );
+  } else {
+    const mixed = await mixLongAudio({
+      voicePath: narration.audioPath,
+      voiceDurationSeconds: narration.durationSeconds,
+      tailSeconds: END_TAIL_SECONDS,
+      bedTracks,
+      ...(silenceWindows.length > 0 && { silenceWindows }),
+      ...(resolvedSfxCues.length > 0 && { sfxCues: resolvedSfxCues }),
+      workDir,
+      outputPath: path.join(workDir, `mixed-${params.attemptNumber}.m4a`),
+      signal: params.signal,
+    });
+    const chapterPaths = await renderChapterSegments({
+      chapters: chapterPlans,
+      workDir: path.join(workDir, 'segments'),
+      profile,
+      signal: params.signal,
+      onChapterDone: (ci, resumed) =>
+        console.log(`[video_generation] run ${params.pipelineRunId}: chapter ${ci + 1}/${params.chapters.length} ${resumed ? 'already rendered (resumed)' : 'rendered'}`),
+    });
+    const muxRes = await joinAndMux({
+      chapterPaths,
+      chapters: chapterPlans,
+      profile,
+      audioPath: mixed.audioPath,
+      workDir,
+      outputPath: videoPath,
+      signal: params.signal,
+    });
+    frameCount = muxRes.frameCount;
+    durationSeconds = await probeSeconds(videoPath);
+    usedTracksForCredits = mixed.usedTracks;
+    renderNotesPayload = { renderer: 'ffmpeg', frames, chapterPaths, bedChain: mixed.bedChain, bedGainDb: mixed.bedGainDb };
+    mixedAudioPathForArtifact = mixed.audioPath;
+    console.log(
+      `[video_generation] run ${params.pipelineRunId} attempt ${params.attemptNumber}: long-form render ${timeline.length} stills, ${durationSeconds.toFixed(1)}s of video in ${((Date.now() - renderStartedAt) / 1000).toFixed(0)}s`,
+    );
+  }
 
   const ttsEntry = resolveMediaPurpose('tts', params.voice);
   const transcriptionEntry = resolveMediaPurpose('transcription');
   const stillsPaidUsd = Number(stills.costUsd);
-  const audioBeds = mixed.usedTracks.map((t) => t.label);
-  const bedCredits = [...new Set([...creditLinesForBeds(mixed.usedTracks), ...creditLinesForSfx(usedSfxAssets)])];
+  const audioBeds = usedTracksForCredits.map((t) => t.label);
+  const bedCredits = [...new Set([...creditLinesForBeds(usedTracksForCredits), ...creditLinesForSfx(usedSfxAssets)])];
   return {
     output: {
       videoPath,
@@ -1007,9 +1107,9 @@ export async function generateLongVideo(params: LongVideoParams): Promise<VideoG
       sceneMappingPath,
       stillImagePaths: stills.imagePaths,
       ...(bedTracks && { audioBedPath: bedTracks[0].filePath }),
-      ffmpegArgsJsonPath: await writeRenderNotes(outputDir, params.attemptNumber, { frames, chapterPaths, bedChain: mixed.bedChain, bedGainDb: mixed.bedGainDb }),
+      ffmpegArgsJsonPath: await writeRenderNotes(outputDir, params.attemptNumber, renderNotesPayload),
       srtPath,
-      mixedAudioPath: mixed.audioPath,
+      ...(mixedAudioPathForArtifact && { mixedAudioPath: mixedAudioPathForArtifact }),
       stubFlags: {
         media: env.MEDIA_STUB === '1',
         stockFootage: env.STOCK_FOOTAGE_STUB === '1',

@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import type { EditorialCardSpec } from '../src/editorial-cards';
 
 export const BENCHMARK_STAGES = [
   'intake',
@@ -39,6 +40,8 @@ export type BenchmarkRunSummary = {
   targetSeconds: number;
   maxUsd: number;
   stub: boolean;
+  renderer: 'ffmpeg' | 'remotion';
+  renderOnly?: boolean;
   fromStage?: BenchmarkStage;
   stages: Record<BenchmarkStage, BenchmarkStageResult>;
   costBreakdown: BenchmarkCostBreakdown;
@@ -63,6 +66,9 @@ type CliOptions = {
   manifest?: string;
   profile?: string;
   stub: boolean;
+  renderer?: 'ffmpeg' | 'remotion';
+  renderOnly: boolean;
+  burnCaptions: boolean;
   maxUsd: number;
   help: boolean;
 };
@@ -78,6 +84,8 @@ function parseCliArgs(argv: string[]): CliOptions {
   const opts: CliOptions = {
     seconds: 180,
     stub: false,
+    renderOnly: false,
+    burnCaptions: false,
     maxUsd: 2.5,
     help: false,
   };
@@ -92,7 +100,23 @@ function parseCliArgs(argv: string[]): CliOptions {
       opts.stub = true;
       continue;
     }
+    if (arg === '--render-only') {
+      opts.renderOnly = true;
+      continue;
+    }
+    if (arg === '--burn-captions') {
+      opts.burnCaptions = true;
+      continue;
+    }
     const next = argv[i + 1];
+    if (arg === '--renderer') {
+      if (next !== 'ffmpeg' && next !== 'remotion') {
+        throw new Error(`Invalid --renderer "${next}". Expected: ffmpeg | remotion`);
+      }
+      opts.renderer = next;
+      i += 1;
+      continue;
+    }
     if (arg === '--brief') {
       if (!next) throw new Error('--brief requires a value (e.g., B1, B2, B3, or path)');
       opts.brief = next;
@@ -145,6 +169,7 @@ function printUsage(): void {
 Usage:
   npx tsx scripts/benchmark-explainer.ts --brief <B1|B2|B3|path> [options]
   npx tsx scripts/benchmark-explainer.ts --from-stage <stage> --manifest <path> [options]
+  npx tsx scripts/benchmark-explainer.ts --render-only --manifest <path> [options]
 
 Options:
   --brief <id|path>      Benchmark fixture ID (B1, B2, B3) or path to brief .txt file
@@ -152,6 +177,9 @@ Options:
   --from-stage <stage>   Replay from stage: ${BENCHMARK_STAGES.join(' | ')}
   --manifest <path>      Saved checkpoint.json / manifest.json / run-summary.json path
   --profile <jsonPath>   Optional ChannelProfileData JSON override (default: docs/NORTH_STAR.md)
+  --renderer <engine>    Video render backend: ffmpeg | remotion (default: ffmpeg, or remotion with --render-only)
+  --render-only          Zero-API-spend replay: re-render saved narration, stills, and plan from --manifest
+  --burn-captions        Optional burnt-in captions overlay (Remotion renderer only)
   --stub                 Zero-cost deterministic mode ($0.00, no external API calls)
   --max-usd <number>     Hard pre-dispatch spend cap in USD (default: 2.50)
   --help                 Show this help message`);
@@ -339,6 +367,13 @@ async function run(): Promise<void> {
     printUsage();
     return;
   }
+  if (opts.renderOnly && !opts.manifest) {
+    throw new Error('--render-only requires --manifest <path>');
+  }
+  if (opts.renderOnly && !opts.fromStage) {
+    opts.fromStage = 'video';
+  }
+  const activeRenderer: 'ffmpeg' | 'remotion' = opts.renderer ?? (opts.renderOnly ? 'remotion' : 'ffmpeg');
   if (opts.fromStage && !opts.manifest) {
     throw new Error('--from-stage requires --manifest <path>');
   }
@@ -354,9 +389,9 @@ async function run(): Promise<void> {
     process.env.AI_VISUALS_STUB = '1';
     process.env.STOCK_FOOTAGE_STUB = '1';
     process.env.PREFLIGHT_DISABLED = '1';
-    if (!process.env.DATABASE_URL) {
-      process.env.DATABASE_URL = 'postgresql://stub:stub@localhost:5432/stub';
-    }
+  }
+  if ((opts.stub || opts.renderOnly) && !process.env.DATABASE_URL) {
+    process.env.DATABASE_URL = 'postgresql://stub:stub@localhost:5432/stub';
   }
 
   const [
@@ -377,8 +412,15 @@ async function run(): Promise<void> {
     { emptyVideoSpend },
     { qualityProfileFor },
     { AUDIO_LAYERS, ProductionPlanSchema },
-    { parseBriefVisualDirectives },
+    { parseBriefVisualDirectives, resolveCardCompositeMode },
     { reviewVideo, runDeterministicChecks, runTechnicalEvidenceChecks },
+    { buildSrtFromScript },
+    { buildSceneFramingHint, selectFramingMove },
+    { pickAudioBedTracks },
+    { ensureSfxAssetFile, findSfxAsset },
+    { buildAudioCueSheet },
+    { renderExplainerWithRemotion, allocateSceneFrames },
+    { END_TAIL_SECONDS },
   ] = await Promise.all([
     import('../src/config/paths'),
     import('../src/config/env'),
@@ -399,6 +441,13 @@ async function run(): Promise<void> {
     import('../src/agents/video-generation/plan'),
     import('../src/editorial-cards'),
     import('../src/agents/video-intelligence'),
+    import('../src/agents/video-generation/subtitles-srt'),
+    import('../src/agents/video-generation/framing'),
+    import('../src/audio-bed'),
+    import('../src/audio-bed/sfx-manifest'),
+    import('../src/agents/video-generation/sfx-cues'),
+    import('../src/remotion'),
+    import('../src/agents/video-generation/quality-spec'),
   ]);
 
   const loadedCheckpoint = opts.manifest ? await loadCheckpointFile(opts.manifest) : undefined;
@@ -456,6 +505,8 @@ async function run(): Promise<void> {
     targetSeconds,
     maxUsd: opts.maxUsd,
     stub: opts.stub,
+    renderer: activeRenderer,
+    ...(opts.renderOnly && { renderOnly: true }),
     ...(opts.fromStage && { fromStage: opts.fromStage }),
     stages,
     costBreakdown,
@@ -536,7 +587,7 @@ async function run(): Promise<void> {
   const shouldRun = (stage: BenchmarkStage): boolean => BENCHMARK_STAGES.indexOf(stage) >= startIndex;
 
   console.log(
-    `[benchmark] brief=${briefResolved.briefId} seconds=${targetSeconds} stub=${opts.stub} maxUsd=$${opts.maxUsd.toFixed(2)} from=${opts.fromStage ?? 'intake'} dir=${runDir}`,
+    `[benchmark] brief=${briefResolved.briefId} seconds=${targetSeconds} renderer=${activeRenderer} renderOnly=${opts.renderOnly} stub=${opts.stub} maxUsd=$${opts.maxUsd.toFixed(2)} from=${opts.fromStage ?? 'intake'} dir=${runDir}`,
   );
   await persistState();
 
@@ -908,97 +959,384 @@ async function run(): Promise<void> {
       stageStartMs = Date.now();
       assertWithinCap(0.1);
 
-      const pipelineRunId = `bench-${briefResolved.briefId}-${runTag}`;
-      const spend = emptyVideoSpend({
-        media: opts.stub,
-        stockFootage: opts.stub,
-        aiVisuals: opts.stub,
-      });
-      let stillCheckUsd = 0;
+      if (opts.renderOnly) {
+        if (activeRenderer !== 'remotion') {
+          throw new Error('--render-only currently requires --renderer remotion');
+        }
+        const savedVideo = checkpoint.video as {
+          narrationSeconds?: number;
+          measuredWordsPerMinute?: number;
+          chapterTimings?: Array<{ chapterIndex?: number; title: string; startSec: number; endSec: number }>;
+          sceneMappingPath?: string;
+          transcriptJsonPath?: string;
+          plan?: Record<string, unknown>;
+        } | undefined;
+        if (!savedVideo?.sceneMappingPath || !savedVideo?.transcriptJsonPath) {
+          throw new Error('Checkpoint is missing saved video.sceneMappingPath or video.transcriptJsonPath for --render-only replay');
+        }
 
-      const genRes = await generateLongVideo({
-        pipelineRunId,
-        attemptNumber: 1,
-        chapters: scriptOutput.chapters,
-        plan: activePlan as never,
-        voice: config.audioDefaultVoice,
-        presetKey: config.direction.presetKey,
-        sceneStyle: {
-          stylePrompt: config.visualStylePrompt,
-          negativePrompt: config.visualNegativePrompt,
-          safetyNegatives: env.AI_VISUALS_SAFETY_NEGATIVES_ENABLED === '1',
-        },
-        visualCardPalette: config.visualCardPalette,
-        spend,
-        maxShotSeconds: qualityProfileFor('long', config.visualSecondsPerStill).maxShotSeconds,
-        guard: async (nextCallUsd?: number) => assertWithinCap(nextCallUsd ?? 0),
-        onNarrationPaid: async (paid) => {
-          if (opts.stub) return;
-          costBreakdown.ttsUsd = roundUsd(costBreakdown.ttsUsd + paid.ttsCostUsd);
-          costBreakdown.transcriptionUsd = roundUsd(costBreakdown.transcriptionUsd + paid.transcriptionCostUsd);
-          stages.video.costUsd = roundUsd(costBreakdown.ttsUsd + costBreakdown.transcriptionUsd + costBreakdown.stillsUsd + costBreakdown.stillCheckUsd);
-        },
-        onStillPaid: async (info) => {
-          if (opts.stub) return;
-          costBreakdown.stillsUsd = roundUsd(costBreakdown.stillsUsd + info.costUsd);
-          stages.video.costUsd = roundUsd(costBreakdown.ttsUsd + costBreakdown.transcriptionUsd + costBreakdown.stillsUsd + costBreakdown.stillCheckUsd);
-        },
-        ...(!opts.stub && {
-          stillCheck: {
-            direction: config.direction,
-            visualStyle: config.visualStylePrompt,
-            topic: briefParts.topic,
-            retryGuard: makeRetryGuard(),
-            beforeCall: async () => assertWithinCap(0.03),
-            onCall: async (llm) => {
-              const callUsd = Number(llm.costUsd ?? 0);
-              stillCheckUsd += callUsd;
-              costBreakdown.stillCheckUsd = roundUsd(costBreakdown.stillCheckUsd + callUsd);
-              stages.video.costUsd = roundUsd(costBreakdown.ttsUsd + costBreakdown.transcriptionUsd + costBreakdown.stillsUsd + costBreakdown.stillCheckUsd);
-            },
-          },
-        }),
-      });
+        const resolveAsset = async (rawPath: string): Promise<string> => {
+          try {
+            await fs.access(rawPath);
+            return rawPath;
+          } catch {
+            const norm = rawPath.replace(/\\/g, '/');
+            const marker = '/studio/data/';
+            const idx = norm.indexOf(marker);
+            if (idx >= 0) {
+              const candidate = path.join(STUDIO_ROOT, 'data', norm.slice(idx + marker.length));
+              await fs.access(candidate);
+              return candidate;
+            }
+            throw new Error(`Saved replay asset not found on disk: ${rawPath}`);
+          }
+        };
 
-      await fs.copyFile(genRes.output.videoPath, outputMp4Path);
-      summary.outputMp4Path = outputMp4Path;
-      if (genRes.output.subtitlesPath) {
-        await fs.copyFile(genRes.output.subtitlesPath, subtitlesPath);
+        const savedMappingPath = await resolveAsset(savedVideo.sceneMappingPath);
+        const savedTranscriptPath = await resolveAsset(savedVideo.transcriptJsonPath);
+        const savedVideoDir = path.dirname(savedMappingPath);
+        const narrationAudioPath = await resolveAsset(path.join(savedVideoDir, 'work', 'narration-1.mp3'));
+
+        const savedMapping = JSON.parse(await fs.readFile(savedMappingPath, 'utf8')) as {
+          fps?: number;
+          silenceWindows?: Array<{ startSec: number; endSec: number }>;
+          scenes: Array<{
+            sceneId: string;
+            chapterIndex: number;
+            startSec: number;
+            endSec: number;
+            frameStart: number;
+            frameEndExclusive: number;
+            visualKind?: 'ai-still' | 'stock-clip' | 'editorial-card';
+            imagePath: string;
+            [key: string]: unknown;
+          }>;
+        };
+        const transcriptRaw = JSON.parse(await fs.readFile(savedTranscriptPath, 'utf8')) as {
+          audioDurationSeconds?: number;
+          segments?: Array<{ text: string; startMs: number; endMs: number }>;
+        };
+        const words = transcriptRaw.segments ?? [];
+        const narrationDurationSeconds =
+          Number(savedVideo.narrationSeconds ?? transcriptRaw.audioDurationSeconds ?? 0) ||
+          (savedVideo.chapterTimings?.[savedVideo.chapterTimings.length - 1]?.endSec ?? targetSeconds);
+        const totalDurationSec = narrationDurationSeconds + END_TAIL_SECONDS;
+
+        const { srt, cues: srtCues } = buildSrtFromScript(scriptOutput.scriptText, words);
+        await fs.writeFile(subtitlesPath, srt, 'utf8');
         summary.subtitlesPath = subtitlesPath;
-      }
 
-      const stageUsd = opts.stub
-        ? 0
-        : roundUsd(spend.ttsCostUsd + spend.transcriptionCostUsd + spend.stillsCostUsd + stillCheckUsd);
+        const basePlan = activePlan as {
+          editorialCards?: Array<Record<string, unknown> | null>;
+        };
+        const replayPlanRaw = (savedVideo.plan ?? activePlan) as {
+          audioLayer?: string;
+          chapterTransitions?: Array<'hard-cut' | 'dip-to-black' | 'cross-dissolve'>;
+          editorialCards?: Array<Record<string, unknown> | null>;
+          focalBoxes?: Array<{ x0: number; y0: number; x1: number; y1: number } | null>;
+          sceneMeanings?: { scenes?: Array<{ purpose?: string; narrationSpan?: { chapterIndex: number } }> };
+          sceneRequirements?: Array<{ editorialRole?: string; textMode?: 'none' | 'generated' | 'overlay'; exactText?: string; disclosureOffsetMs?: number }>;
+          longScenes?: Array<{ chapterIndex: number; pacingIntent?: string }>;
+        };
+        // Prefer un-compacted editorialCards from checkpoint.plan when lengths match
+        // (checkpoint.video.plan from legacy FFmpeg runs may hold compactCardForDwell-trimmed strings).
+        const replayPlan = {
+          ...replayPlanRaw,
+          editorialCards:
+            basePlan.editorialCards &&
+            replayPlanRaw.editorialCards &&
+            basePlan.editorialCards.length === replayPlanRaw.editorialCards.length
+              ? basePlan.editorialCards
+              : replayPlanRaw.editorialCards,
+        };
 
-      const videoCheckpoint = {
-        videoPath: outputMp4Path,
-        subtitlesPath: summary.subtitlesPath ?? genRes.output.subtitlesPath,
-        durationSeconds: genRes.output.durationSeconds,
-        narrationSeconds: genRes.output.narrationSeconds,
-        measuredWordsPerMinute: genRes.output.measuredWordsPerMinute,
-        chapterTimings: genRes.output.chapterTimings,
-        sceneMappingPath: genRes.artifacts?.sceneMappingPath,
-        transcriptJsonPath: genRes.artifacts?.transcriptJsonPath,
-        plan: genRes.output.plan,
-        flaggedStills: genRes.output.flaggedStills,
-      };
-      checkpoint.video = videoCheckpoint;
+        const profileSpec = qualityProfileFor('long', config.visualSecondsPerStill);
+        const fps = savedMapping.fps ?? profileSpec.fps;
+        const endSecs = savedMapping.scenes.map((s, idx) =>
+          idx === savedMapping.scenes.length - 1 ? totalDurationSec : s.endSec,
+        );
+        const frames = allocateSceneFrames(endSecs, fps);
 
-      stages.video = {
-        status: 'ok',
-        durationMs: Date.now() - stageStartMs,
-        costUsd: stageUsd,
-        details: {
+        const chapterTimings = savedVideo.chapterTimings ?? [];
+        const silenceWindows = savedMapping.silenceWindows?.map((w) => ({ ...w, fadeSec: 0.35 })) ?? [];
+        if (silenceWindows.length === 0 && chapterTimings.length > 1) {
+          for (let ci = 1; ci < chapterTimings.length; ci += 1) {
+            const prevEnd = chapterTimings[ci - 1].endSec;
+            const nextStart = chapterTimings[ci].startSec;
+            if (nextStart - prevEnd >= 0.8) {
+              silenceWindows.push({ startSec: Math.max(0, nextStart - 1.4), endSec: nextStart, fadeSec: 0.35 });
+            }
+          }
+        }
+
+        const audioLayer = (AUDIO_LAYERS as readonly string[]).includes(String(replayPlan.audioLayer ?? ''))
+          ? (replayPlan.audioLayer as (typeof AUDIO_LAYERS)[number])
+          : (audioLayerOverride ?? 'calm');
+        const bedTracks = audioLayer !== 'none'
+          ? pickAudioBedTracks(audioLayer, { seed: String(loadedCheckpoint?.runTag ?? runTag) })
+          : undefined;
+
+        const resolvedAssetPaths = await Promise.all(
+          savedMapping.scenes.map(async (ms, idx) => {
+            const card = (replayPlan.editorialCards?.[idx] ?? null) as EditorialCardSpec | null;
+            const compositeMode = card ? resolveCardCompositeMode(card) : undefined;
+            const isStandalone = Boolean(card && compositeMode === 'standalone');
+            return isStandalone ? '' : resolveAsset(ms.imagePath);
+          }),
+        );
+
+        let prevMove: ReturnType<typeof selectFramingMove> | undefined;
+        let runningFrame = 0;
+        const remotionScenes = savedMapping.scenes.map((ms, idx) => {
+          const card = (replayPlan.editorialCards?.[idx] ?? null) as EditorialCardSpec | null;
+          const compositeMode = card ? resolveCardCompositeMode(card) : undefined;
+          const framingHint = buildSceneFramingHint({
+            sceneMeaning: replayPlan.sceneMeanings?.scenes?.[idx],
+            sceneRequirement: replayPlan.sceneRequirements?.[idx],
+            editorialCard: card,
+          });
+          const move = selectFramingMove(idx, framingHint, prevMove);
+          prevMove = move;
+          const isFirstInChapter = idx === 0 || ms.chapterIndex !== savedMapping.scenes[idx - 1].chapterIndex;
+          const isLastInChapter =
+            idx === savedMapping.scenes.length - 1 || ms.chapterIndex !== savedMapping.scenes[idx + 1].chapterIndex;
+          const transitionIn =
+            ms.chapterIndex > 0 ? (replayPlan.chapterTransitions?.[ms.chapterIndex] ?? 'dip-to-black') : 'hard-cut';
+          const transitionOut =
+            ms.chapterIndex < scriptOutput.chapters.length - 1
+              ? (replayPlan.chapterTransitions?.[ms.chapterIndex + 1] ?? 'dip-to-black')
+              : 'hard-cut';
+
+          const isStandalone = Boolean(card && compositeMode === 'standalone');
+          const resolvedAssetPath = resolvedAssetPaths[idx];
+          const visualKind = ms.visualKind ?? (isStandalone ? 'editorial-card' : 'ai-still');
+          const frameCount = frames[idx];
+          const frameStart = runningFrame;
+          runningFrame += frameCount;
+
+          return {
+            sceneIndex: idx,
+            sceneId: ms.sceneId,
+            chapterIndex: ms.chapterIndex,
+            chapterTitle: scriptOutput.chapters[ms.chapterIndex]?.title,
+            startSec: ms.startSec,
+            endSec: idx === savedMapping.scenes.length - 1 ? totalDurationSec : ms.endSec,
+            frameStart,
+            frameCount,
+            visualKind,
+            assetPath: resolvedAssetPath,
+            ...(visualKind === 'stock-clip' && { videoClipPath: resolvedAssetPath }),
+            ...(replayPlan.focalBoxes?.[idx] && { focalBox: replayPlan.focalBoxes[idx]! }),
+            move,
+            ...(framingHint?.disclosureOffsetMs !== undefined && { disclosureOffsetMs: framingHint.disclosureOffsetMs }),
+            ...(card && { editorialCard: card, cardCompositeMode: compositeMode }),
+            isChapterStart: isFirstInChapter,
+            ...(isFirstInChapter && { chapterTransitionIn: transitionIn }),
+            ...(isLastInChapter && { chapterTransitionOut: transitionOut }),
+          };
+        });
+
+        const chapterTransitions = scriptOutput.chapters.map((_, ci) => {
+          const firstScene = remotionScenes.find((s) => s.chapterIndex === ci);
+          return {
+            startSec: firstScene?.startSec ?? chapterTimings[ci]?.startSec ?? 0,
+            transitionIn: firstScene?.chapterTransitionIn,
+            hasChapterSlateCard: Boolean(firstScene?.editorialCard?.kind === 'chapter-slate'),
+          };
+        });
+        const audioCues = buildAudioCueSheet({
+          chapterTransitions,
+          scenes: remotionScenes.map((rs, idx) => ({
+            startSec: rs.startSec,
+            endSec: rs.endSec,
+            hasRevealEvent:
+              rs.move === 'reveal-punch' ||
+              replayPlan.longScenes?.[idx]?.pacingIntent === 'reveal-hold',
+            revealOffsetSec: rs.disclosureOffsetMs ? rs.disclosureOffsetMs / 1000 : 0,
+          })),
+          silenceWindows,
+          totalDurationSec: narrationDurationSeconds,
+        });
+        const sfxDir = path.join(runDir, 'remotion-work', 'sfx');
+        const resolvedSfxCues: Array<{ filePath: string; delayMs: number; gainDb: number }> = [];
+        for (const cue of audioCues) {
+          const asset = findSfxAsset(cue.kind);
+          if (!asset) continue;
+          const filePath = await ensureSfxAssetFile(asset, sfxDir).catch(() => undefined);
+          if (filePath) {
+            resolvedSfxCues.push({ filePath, delayMs: Math.round(cue.timestampSec * 1000), gainDb: cue.gainDb });
+          }
+        }
+
+        const remotionRes = await renderExplainerWithRemotion({
+          outputPath: outputMp4Path,
+          workDir: path.join(runDir, 'remotion-work'),
+          width: profileSpec.width,
+          height: profileSpec.height,
+          fps,
+          scenes: remotionScenes,
+          narrationAudioPath,
+          narrationDurationSeconds,
+          tailSeconds: END_TAIL_SECONDS,
+          bedTracks,
+          ...(silenceWindows.length > 0 && { silenceWindows }),
+          ...(resolvedSfxCues.length > 0 && { sfxCues: resolvedSfxCues }),
+          speechWords: words,
+          palette: config.visualCardPalette ?? undefined,
+          captions: {
+            enabled: opts.burnCaptions,
+            cues: srtCues,
+          },
+        });
+
+        const replayMappingPath = path.join(runDir, '1.scene-mapping.json');
+        const updatedMapping = {
+          ...savedMapping,
+          fps,
+          audioDurationSeconds: remotionRes.durationSeconds,
+          cutIdentity: {
+            attemptNumber: 1,
+            videoPath: outputMp4Path,
+            frameCount: remotionRes.frameCount,
+            durationSec: remotionRes.durationSeconds,
+            visualSource: String((replayPlan as { visualSource?: string }).visualSource ?? 'hybrid'),
+            videoKind: 'long',
+          },
+          scenes: savedMapping.scenes.map((s, idx) => ({
+            ...s,
+            frameStart: remotionScenes[idx].frameStart,
+            frameEndExclusive: remotionScenes[idx].frameStart + remotionScenes[idx].frameCount,
+            endSec: remotionScenes[idx].endSec,
+          })),
+        };
+        await fs.writeFile(replayMappingPath, JSON.stringify(updatedMapping, null, 2), 'utf8');
+
+        summary.outputMp4Path = outputMp4Path;
+        checkpoint.video = {
+          videoPath: outputMp4Path,
+          subtitlesPath,
+          durationSeconds: remotionRes.durationSeconds,
+          narrationSeconds: narrationDurationSeconds,
+          measuredWordsPerMinute: savedVideo.measuredWordsPerMinute,
+          chapterTimings,
+          sceneMappingPath: replayMappingPath,
+          transcriptJsonPath: savedTranscriptPath,
+          plan: replayPlan,
+        };
+        stages.video = {
+          status: 'ok',
+          durationMs: Date.now() - stageStartMs,
+          costUsd: 0,
+          details: {
+            renderer: 'remotion',
+            renderOnly: true,
+            renderDurationMs: remotionRes.renderDurationMs,
+            durationSeconds: remotionRes.durationSeconds,
+            narrationSeconds: narrationDurationSeconds,
+            frameCount: remotionRes.frameCount,
+            sceneCount: remotionScenes.length,
+          },
+        };
+        console.log(
+          `[benchmark] video (--render-only, remotion) ok duration=${remotionRes.durationSeconds.toFixed(1)}s renderWallMs=${remotionRes.renderDurationMs}ms ($0.0000)`,
+        );
+        await persistState();
+      } else {
+        const pipelineRunId = `bench-${briefResolved.briefId}-${runTag}`;
+        const spend = emptyVideoSpend({
+          media: opts.stub,
+          stockFootage: opts.stub,
+          aiVisuals: opts.stub,
+        });
+        let stillCheckUsd = 0;
+
+        const genRes = await generateLongVideo({
+          pipelineRunId,
+          attemptNumber: 1,
+          chapters: scriptOutput.chapters,
+          plan: activePlan as never,
+          voice: config.audioDefaultVoice,
+          presetKey: config.direction.presetKey,
+          renderer: activeRenderer,
+          burnCaptions: opts.burnCaptions,
+          sceneStyle: {
+            stylePrompt: config.visualStylePrompt,
+            negativePrompt: config.visualNegativePrompt,
+            safetyNegatives: env.AI_VISUALS_SAFETY_NEGATIVES_ENABLED === '1',
+          },
+          visualCardPalette: config.visualCardPalette,
+          spend,
+          maxShotSeconds: qualityProfileFor('long', config.visualSecondsPerStill).maxShotSeconds,
+          guard: async (nextCallUsd?: number) => assertWithinCap(nextCallUsd ?? 0),
+          onNarrationPaid: async (paid) => {
+            if (opts.stub) return;
+            costBreakdown.ttsUsd = roundUsd(costBreakdown.ttsUsd + paid.ttsCostUsd);
+            costBreakdown.transcriptionUsd = roundUsd(costBreakdown.transcriptionUsd + paid.transcriptionCostUsd);
+            stages.video.costUsd = roundUsd(costBreakdown.ttsUsd + costBreakdown.transcriptionUsd + costBreakdown.stillsUsd + costBreakdown.stillCheckUsd);
+          },
+          onStillPaid: async (info) => {
+            if (opts.stub) return;
+            costBreakdown.stillsUsd = roundUsd(costBreakdown.stillsUsd + info.costUsd);
+            stages.video.costUsd = roundUsd(costBreakdown.ttsUsd + costBreakdown.transcriptionUsd + costBreakdown.stillsUsd + costBreakdown.stillCheckUsd);
+          },
+          ...(!opts.stub && {
+            stillCheck: {
+              direction: config.direction,
+              visualStyle: config.visualStylePrompt,
+              topic: briefParts.topic,
+              retryGuard: makeRetryGuard(),
+              beforeCall: async () => assertWithinCap(0.03),
+              onCall: async (llm) => {
+                const callUsd = Number(llm.costUsd ?? 0);
+                stillCheckUsd += callUsd;
+                costBreakdown.stillCheckUsd = roundUsd(costBreakdown.stillCheckUsd + callUsd);
+                stages.video.costUsd = roundUsd(costBreakdown.ttsUsd + costBreakdown.transcriptionUsd + costBreakdown.stillsUsd + costBreakdown.stillCheckUsd);
+              },
+            },
+          }),
+        });
+
+        await fs.copyFile(genRes.output.videoPath, outputMp4Path);
+        summary.outputMp4Path = outputMp4Path;
+        if (genRes.output.subtitlesPath) {
+          await fs.copyFile(genRes.output.subtitlesPath, subtitlesPath);
+          summary.subtitlesPath = subtitlesPath;
+        }
+
+        const stageUsd = opts.stub
+          ? 0
+          : roundUsd(spend.ttsCostUsd + spend.transcriptionCostUsd + spend.stillsCostUsd + stillCheckUsd);
+
+        const videoCheckpoint = {
+          videoPath: outputMp4Path,
+          subtitlesPath: summary.subtitlesPath ?? genRes.output.subtitlesPath,
           durationSeconds: genRes.output.durationSeconds,
           narrationSeconds: genRes.output.narrationSeconds,
           measuredWordsPerMinute: genRes.output.measuredWordsPerMinute,
-          stillsCount: spend.stillsCount,
-          ttsCharacters: spend.ttsCharacters,
-        },
-      };
-      console.log(`[benchmark] video ok duration=${genRes.output.durationSeconds.toFixed(1)}s (${stages.video.durationMs}ms, $${stageUsd.toFixed(4)})`);
-      await persistState();
+          chapterTimings: genRes.output.chapterTimings,
+          sceneMappingPath: genRes.artifacts?.sceneMappingPath,
+          transcriptJsonPath: genRes.artifacts?.transcriptJsonPath,
+          plan: genRes.output.plan,
+          flaggedStills: genRes.output.flaggedStills,
+        };
+        checkpoint.video = videoCheckpoint;
+
+        stages.video = {
+          status: 'ok',
+          durationMs: Date.now() - stageStartMs,
+          costUsd: stageUsd,
+          details: {
+            renderer: activeRenderer,
+            durationSeconds: genRes.output.durationSeconds,
+            narrationSeconds: genRes.output.narrationSeconds,
+            measuredWordsPerMinute: genRes.output.measuredWordsPerMinute,
+            stillsCount: spend.stillsCount,
+            ttsCharacters: spend.ttsCharacters,
+          },
+        };
+        console.log(`[benchmark] video (${activeRenderer}) ok duration=${genRes.output.durationSeconds.toFixed(1)}s (${stages.video.durationMs}ms, $${stageUsd.toFixed(4)})`);
+        await persistState();
+      }
     } else {
       if (!checkpoint.video) throw new Error('Checkpoint is missing video output');
       const v = checkpoint.video as { videoPath?: string; subtitlesPath?: string };
@@ -1046,7 +1384,7 @@ async function run(): Promise<void> {
       let metrics: unknown;
       let stageUsd = 0;
 
-      if (opts.stub) {
+      if (opts.stub || opts.renderOnly) {
         const deterministic = await runDeterministicChecks(videoOut.videoPath, {
           captionsEnabled: false,
           visualSource,
@@ -1070,12 +1408,13 @@ async function run(): Promise<void> {
               uninspectedMoments: [],
             })
           : undefined;
-        verdict = deterministic.passed && (!technical || technical.passed) ? 'stub_pass' : 'fail';
+        const passTag = opts.renderOnly ? 'remotion_replay_pass' : 'stub_pass';
+        verdict = deterministic.passed && (!technical || technical.passed) ? passTag : 'fail';
         rationale = !deterministic.passed
           ? deterministic.reason
           : technical && !technical.passed
             ? technical.failures.map((f) => f.message).join('; ')
-            : 'Stub deterministic & technical checks passed ($0.00)';
+            : `${opts.renderOnly ? 'Replay' : 'Stub'} deterministic & technical checks passed ($0.00)`;
         metrics = deterministic.metrics;
         checkpoint.videoReview = { verdict, rationale, metrics, deterministicPassed: deterministic.passed, technicalPassed: technical?.passed ?? false };
       } else {
@@ -1129,7 +1468,12 @@ async function run(): Promise<void> {
 
     console.log(`[benchmark] DONE totalCostUsd=$${summary.totalCostUsd.toFixed(4)} output=${summary.outputMp4Path ?? 'none'}`);
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
+    const msg =
+      error instanceof Error
+        ? error.message
+        : typeof error === 'string'
+          ? error
+          : JSON.stringify(error);
     const stack = error instanceof Error ? error.stack : undefined;
     if (activeStage) {
       stages[activeStage] = {

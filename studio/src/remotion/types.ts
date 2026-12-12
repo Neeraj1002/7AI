@@ -1,0 +1,164 @@
+import type { ChapterTransition, VisualKind } from '../agents/video-generation/plan';
+import type { FocalBox, FramingMove } from '../agents/video-generation/framing';
+import type { AudioSilenceWindow } from '../agents/video-generation/audio-mix';
+import type { SrtCue } from '../agents/video-generation/subtitles-srt';
+import type { AudioBedTrack } from '../audio-bed';
+import type {
+  CardCompositeMode,
+  EditorialCardPalette,
+  EditorialCardSpec,
+} from '../editorial-cards/types';
+
+export const REMOTION_VIDEO_WIDTH = 1920;
+export const REMOTION_VIDEO_HEIGHT = 1080;
+export const REMOTION_VIDEO_FPS = 30;
+export const REMOTION_COMPOSITION_ID = 'ExplainerVideo';
+
+/**
+ * Warm-ivory & slate palette matching the channel's architectural field-diagram aesthetic.
+ * Eliminates the jarring dark #0E1117 overlay flicker from Run 1.
+ */
+export const EXPLAINER_IVORY_PALETTE: EditorialCardPalette = {
+  bg: '#F6F2E9',
+  surface: '#ECE5D6',
+  text: '#1E293B',
+  muted: '#475569',
+  accent: '#1D4ED8',
+  border: '#C7BFA9',
+};
+
+export function resolveExplainerPalette(
+  override?: Partial<EditorialCardPalette> | null,
+): EditorialCardPalette {
+  if (!override) return EXPLAINER_IVORY_PALETTE;
+  return {
+    bg: override.bg ?? EXPLAINER_IVORY_PALETTE.bg,
+    surface: override.surface ?? EXPLAINER_IVORY_PALETTE.surface,
+    text: override.text ?? EXPLAINER_IVORY_PALETTE.text,
+    muted: override.muted ?? EXPLAINER_IVORY_PALETTE.muted,
+    accent: override.accent ?? EXPLAINER_IVORY_PALETTE.accent,
+    border: override.border ?? EXPLAINER_IVORY_PALETTE.border,
+  };
+}
+
+export type RemotionVisualKind = VisualKind | 'video-clip';
+
+export type ExplainerWordTiming = {
+  text: string;
+  startMs: number;
+  endMs: number;
+};
+
+export type ExplainerSceneInput = {
+  sceneIndex: number;
+  sceneId: string;
+  chapterIndex: number;
+  chapterTitle?: string;
+  startSec: number;
+  endSec: number;
+  frameStart: number;
+  frameCount: number;
+  visualKind: RemotionVisualKind;
+  /** Local disk path (resolved to assetUrl by the Remotion asset server during render). */
+  assetPath: string;
+  /** Optional explicit video clip path (stock B-roll or B2-3 generative video clip). */
+  videoClipPath?: string;
+  /** HTTP URL populated at render time by the ephemeral asset server. */
+  assetUrl?: string;
+  /** HTTP URL for videoClipPath populated at render time. */
+  videoClipUrl?: string;
+  /** Optional clip duration in seconds for loop/trim handling. */
+  clipDurationSec?: number;
+  focalBox?: FocalBox;
+  move: FramingMove;
+  disclosureOffsetMs?: number;
+  editorialCard?: EditorialCardSpec | null;
+  cardCompositeMode?: CardCompositeMode;
+  words?: ExplainerWordTiming[];
+  isChapterStart?: boolean;
+  chapterTransitionIn?: ChapterTransition;
+  chapterTransitionOut?: ChapterTransition;
+};
+
+export type ExplainerCaptionCue = {
+  startFrame: number;
+  endFrame: number;
+  lines: string[];
+};
+
+export type ExplainerAudioStem = {
+  url: string;
+  gainDb?: number;
+  startFrame?: number;
+  durationInFrames?: number;
+  loop?: boolean;
+};
+
+export type ExplainerDuckingWindow = {
+  startSec: number;
+  endSec: number;
+};
+
+export type ExplainerCompositionProps = {
+  width: number;
+  height: number;
+  fps: number;
+  durationInFrames: number;
+  palette: EditorialCardPalette;
+  scenes: ExplainerSceneInput[];
+  narrationUrl?: string;
+  narrationDurationSec: number;
+  bedUrl?: string;
+  bedGainDb?: number;
+  sfxCues?: Array<{
+    url: string;
+    startFrame: number;
+    gainDb: number;
+  }>;
+  silenceWindows?: AudioSilenceWindow[];
+  speechWindows?: ExplainerDuckingWindow[];
+  /** When true, audio is already pre-mixed externally and compositions stay silent. */
+  muteCompositionAudio?: boolean;
+  captions?: {
+    enabled: boolean;
+    cues: ExplainerCaptionCue[];
+  };
+  fontUrls?: {
+    primary?: string;
+    serif?: string;
+  };
+};
+
+export type RenderExplainerWithRemotionParams = {
+  outputPath: string;
+  workDir: string;
+  width?: number;
+  height?: number;
+  fps?: number;
+  scenes: ExplainerSceneInput[];
+  narrationAudioPath: string;
+  narrationDurationSeconds: number;
+  tailSeconds?: number;
+  bedTracks?: AudioBedTrack[];
+  silenceWindows?: AudioSilenceWindow[];
+  sfxCues?: Array<{ filePath: string; delayMs: number; gainDb: number }>;
+  speechWords?: ExplainerWordTiming[];
+  palette?: Partial<EditorialCardPalette> | null;
+  captions?: {
+    enabled: boolean;
+    cues: SrtCue[];
+  };
+  onProgress?: (progress: number) => void;
+  signal?: AbortSignal;
+};
+
+export type RenderExplainerWithRemotionResult = {
+  videoPath: string;
+  durationSeconds: number;
+  frameCount: number;
+  width: number;
+  height: number;
+  fps: number;
+  renderDurationMs: number;
+  usedBedTracks: AudioBedTrack[];
+};
