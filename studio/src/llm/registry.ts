@@ -212,6 +212,15 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     reasoning: "off",
   },
 
+  // Path B Task B2-2: Story Architect designs competing paradox hooks, causal beats, and verified anchors.
+  "story-architect": {
+    provider: "anthropic",
+    model: "claude-sonnet-5-5",
+    label: "Story Architect",
+    maxOutputTokens: 8_000,
+    reasoning: "adaptive",
+  },
+
 };
 
 export function resolvePurpose(purpose: Purpose): RegistryEntry {

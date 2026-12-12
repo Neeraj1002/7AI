@@ -61,6 +61,7 @@ describe('every purpose declares model, output limit and reasoning', () => {
       'story-pair-reader',
       'story-cold-reader',
       'story-promise-match',
+      'story-architect',
     ] as const;
     for (const purpose of adaptivePurposes) {
       expect(LLM_REGISTRY[purpose].reasoning).toBe('adaptive');

@@ -137,3 +137,61 @@ export function buildProseRepairMessage(issues: ProseIssue[], isLong: boolean): 
     `Rewrite ONLY those affected lines to sound like vivid, direct spoken narration using the same verified facts and word-count budget${isLong ? ' (keeping all chapter titles intact)' : ''}. Reply again with ONLY the valid JSON object.`
   );
 }
+
+export type BannedPhraseViolation = {
+  kind: 'banned_opener' | 'banned_ending';
+  phrase: string;
+  excerpt: string;
+  guidance: string;
+};
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Deterministically checks whether spoken script text opens with a configured banned opener
+ * or closes with a configured banned ending.
+ */
+export function findBannedPhraseViolations(
+  scriptText: string,
+  bannedOpeners?: string[],
+  bannedEndings?: string[],
+): BannedPhraseViolation[] {
+  const violations: BannedPhraseViolation[] = [];
+  const trimmed = scriptText.trim();
+  if (!trimmed) return violations;
+
+  const firstLine = trimmed.split(/\r?\n/)[0]?.trim() ?? trimmed;
+  for (const raw of bannedOpeners ?? []) {
+    const phrase = raw.trim();
+    if (!phrase) continue;
+    const re = new RegExp(`^${escapeRegExp(phrase)}(?:\\b|[\\s,!?.:\u2014-])`, 'i');
+    if (re.test(trimmed)) {
+      violations.push({
+        kind: 'banned_opener',
+        phrase,
+        excerpt: firstLine.slice(0, 140),
+        guidance: `Remove banned opener ${JSON.stringify(phrase)} and open directly inside a concrete stake or physical contrast.`,
+      });
+    }
+  }
+
+  const normalizedEnd = trimmed.replace(/[.!?\u2026"'\u201d\u2019\s]+$/g, '');
+  const lastLine = trimmed.split(/\r?\n/).filter((l) => l.trim()).at(-1)?.trim() ?? trimmed;
+  for (const raw of bannedEndings ?? []) {
+    const phrase = raw.trim();
+    if (!phrase) continue;
+    const re = new RegExp(`(?:^|[\\s.!?\u2014-])${escapeRegExp(phrase)}$`, 'i');
+    if (re.test(normalizedEnd)) {
+      violations.push({
+        kind: 'banned_ending',
+        phrase,
+        excerpt: lastLine.slice(-140),
+        guidance: `Remove banned ending ${JSON.stringify(phrase)} and tie the closing line back to the mechanism and opening stake.`,
+      });
+    }
+  }
+
+  return violations;
+}

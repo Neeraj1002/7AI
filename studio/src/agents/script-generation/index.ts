@@ -14,6 +14,7 @@ import {
   buildLongTargetLine,
   buildStructureRepairMessage,
   countWords,
+  formatChapterSheet,
   isLengthInRange,
   lengthError,
   LONG_LENGTH_HARD_TOLERANCE,
@@ -105,6 +106,10 @@ export type GenerateScriptParams = {
   wordsPerMinute?: number;
   storySpine?: StorySpine;
   exactMandates?: ExactMandates;
+  priorDraft?: {
+    scriptText: string;
+    chapters?: ScriptChapter[];
+  };
 };
 
 // Sprint 6 Task 3: the founder's chosen angle reaches the writer as one constraint line in a fixed template. The title and
@@ -178,6 +183,15 @@ export function buildUserMessage(params: GenerateScriptParams): string {
   // injection: a retry that doesn't tell the model what was actually wrong
   // is a blind re-roll, not a targeted fix. Absent on a genuine first
   // attempt (no prior review exists yet).
+  if (params.priorDraft) {
+    const draftBody = params.priorDraft.chapters?.length
+      ? formatChapterSheet(params.priorDraft.chapters)
+      : params.priorDraft.scriptText;
+    const safeDraft = draftBody.replace(/<\/previous-draft-data>/gi, '<\\/previous-draft-data>');
+    lines.push(
+      `Previous draft (stage data for targeted revision; keep grounded strengths and fix every flagged defect):\n<previous-draft-data>\n${safeDraft}\n</previous-draft-data>`,
+    );
+  }
   if (params.fixNotes) {
     lines.push(
       `A prior attempt scored below the required bar for these reasons: ${params.fixNotes}\nAddress these specific issues directly in this attempt — do not simply regenerate a similar script and hope for a different result.`,
@@ -454,6 +468,7 @@ async function generateLongScript(params: GenerateScriptParams): Promise<ScriptG
   return {
     output: {
       ...current.output,
+      ...(params.storySpine && { storySpine: params.storySpine }),
       ...(lengthOutOfRange && { lengthOutOfRange: true }),
       ...(proseWarnings.length > 0 && { proseWarnings }),
     },
@@ -521,6 +536,7 @@ export async function generateScript(params: GenerateScriptParams): Promise<Scri
   return {
     output: {
       ...current.output,
+      ...(params.storySpine && { storySpine: params.storySpine }),
       ...(proseWarnings.length > 0 && { proseWarnings }),
     },
     llm: current.llm,

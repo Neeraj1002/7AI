@@ -29,6 +29,7 @@ export type ReviewScriptParams = {
   lengthOutOfRange?: boolean;
   evidence?: EvidencePacket;
   scriptContext?: ScriptContext;
+  deterministicHints?: string[];
 };
 export type ScriptReviewResult = { output: ReviewResult; llm: LLMResponse; calls: LLMResponse[] };
 
@@ -46,6 +47,11 @@ export function buildUserMessage(params: ReviewScriptParams): string {
   if (params.targetSeconds) lines.push(`Target narration length: approximately ${params.targetSeconds} seconds.${params.videoKind !== 'long' ? ' (never more than 60)' : ''}`);
   if (params.bannedOpeners?.length) lines.push(`Explicit banned openings: ${params.bannedOpeners.join('; ')}`);
   if (params.bannedEndings?.length) lines.push(`Explicit banned endings: ${params.bannedEndings.join('; ')}`);
+  if (params.deterministicHints?.length) {
+    lines.push(
+      `<deterministic-check-hints>\n${params.deterministicHints.map((h) => `- ${h}`).join('\n')}\n</deterministic-check-hints>\nConfirm each candidate hint against the brief/evidence above; report it only if genuinely unsupported or inconsistent.`,
+    );
+  }
   return lines.join('\n\n');
 }
 

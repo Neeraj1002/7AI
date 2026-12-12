@@ -25,4 +25,5 @@ export const PROMPT_INDEX: Record<Purpose, string[]> = {
   'story-cold-reader': [SYSTEM_PROMPTS, 'story-tests/run-script-check.ts'],
   'story-promise-match': [SYSTEM_PROMPTS, 'story-tests/run-script-check.ts'],
   'script-patch': [SYSTEM_PROMPTS, 'agents/script-generation/patch.ts', 'api/routers/runs.ts'],
+  'story-architect': [SYSTEM_PROMPTS, 'story-tests/story-architect.ts', 'channel-direction/presets.ts'],
 };
