@@ -9,7 +9,7 @@ module.exports = tseslint.config(
   eslint.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ['src/**/*.ts'],
+    files: ['src/**/*.ts', 'src/**/*.tsx'],
     languageOptions: {
       parserOptions: {
         project: './tsconfig.json',
@@ -23,7 +23,7 @@ module.exports = tseslint.config(
   // Bugs Task 12 (R10.2): src/llm/ and src/media/ expose one public surface (index.ts); everything
   // outside those folders imports from there, never from client.ts / registry.ts directly.
   {
-    files: ['src/**/*.ts'],
+    files: ['src/**/*.ts', 'src/**/*.tsx'],
     ignores: ['src/llm/**', 'src/media/**'],
     rules: {
       'no-restricted-imports': [
