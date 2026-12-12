@@ -20,9 +20,9 @@ Decouple creative R&D from the DB/app state machine so a full iteration runs in 
 
 | ID | Status | Task | Concrete Scope | Deliverable / Exit Criteria |
 |---|---|---|---|---|
-| **B1-1** | `[ ]` | **Headless 3-Min Benchmark Harness** | Create a standalone CLI runner (`studio/scripts/benchmark-explainer.ts`) that executes `B1`–`B3` at **`180s` (3 min)** end-to-end without Prisma stage rows, R2, or `app/` Gate 1/2 pauses. | One CLI command outputs script, shot plan, rendered `.mp4`, and cost/latency telemetry for `B1`/`B2`/`B3`. |
+| **B1-1** | `[~]` | **Headless 3-Min Benchmark Harness** | Create a standalone CLI runner (`studio/scripts/benchmark-explainer.ts`) that executes `B1`–`B3` at **`180s` (3 min)** end-to-end without Prisma stage rows, R2, or `app/` Gate 1/2 pauses. *(Built on branch `PATH_B_P1_T1_BE`, awaiting PR merge.)* | One CLI command outputs script, shot plan, rendered `.mp4`, and cost/latency telemetry for `B1`/`B2`/`B3`. |
 | **B1-2** | `[ ]` | **Remotion Commodity Render Spike** | Build a minimal Remotion composition (`16:9`, 30fps) supporting video clips, stills with focal-aware motion, data/map/comparison cards, transitions, captions, and mixed audio tracks. | Proves Remotion replaces custom FFmpeg `motion.ts`/`xfade.ts`/`map-render.ts` glue cleanly for `180s` cuts. |
-| **B1-3** | `[ ]` | **Run `180s` `B1` Baseline** | Run `B1` (*Why Mexico City Is Sinking*) at `180s` and watch it blind alongside a top human explainer. | Logged timestamps and 5-point scorecard baseline in `docs/NORTH_STAR.md` §4. |
+| **B1-3** | `[x]` | **Run `180s` `B1` Baseline** | Run `B1` (*Why Mexico City Is Sinking*) at `180s` and watch it blind alongside a top human explainer. | Baseline `2026-12-11_08-33-32` (`$0.98`, `166.8s`) captured & graded in [`docs/NORTH_STAR.md`](./NORTH_STAR.md) §4 (`FAIL/FAIL/FAIL/PARTIAL/FAIL`). |
 
 ---
 
