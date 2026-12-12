@@ -89,7 +89,8 @@ Every benchmark run is graded `PASS` / `FAIL` by the founder watching the full r
 ## 4. Baseline & Active Blockers *(Founder-Updated Only)*
 | Run | Brief | Hook | Visuals | Pacing | Audio | Integrity | Top Blocker Observed |
 |---|---|---|---|---|---|---|---|
-| — | B1 / B2 / B3 | `NOT_RUN` | `NOT_RUN` | `NOT_RUN` | `NOT_RUN` | `NOT_RUN` | Run 1 baseline 10-min explainer first to record real timestamps. |
+| `2026-12-11_08-33-32` (`180s`, `$0.98`, `23.3m`) | `B1` | `FAIL` | `FAIL` | `FAIL` | `PARTIAL` | `FAIL` | `00:00–00:12` stock query pollution (dragonfly field + startup chart); `7×` un-zoomed colliding `map-route` overlays; `6×` repeated dark `stat-chart` (`01:28` clipped `"Sinking rate vs."`); static Ken Burns stills + visual contradictions (`01:38` magma well, `01:58` downhill sewer); flat `163.7 WPM` voice; `7` `script_review` issues unfixed; `video_review` crashed at `-ss 166.67` (`frame8.jpg`). |
+| — | `B2 / B3` | `NOT_RUN` | `NOT_RUN` | `NOT_RUN` | `NOT_RUN` | `NOT_RUN` | Hold baseline until `B1-2` (Remotion) & `B2-1`–`B2-3` eliminate stock/card/pacing defects, then scale passing `180s` loop to `600s` (`B4-1`). |
 
 ---
 
