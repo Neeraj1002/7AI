@@ -34,24 +34,34 @@ export const PURPOSES = [
 ] as const;
 export type Purpose = (typeof PURPOSES)[number];
 
-export const LLM_PROVIDERS = ['anthropic'] as const;
+export const LLM_PROVIDERS = ['anthropic', 'google', 'openai'] as const;
 export type LLMProvider = (typeof LLM_PROVIDERS)[number];
 
-// Hidden reasoning for a purpose: 'off' (sent to the provider explicitly), or a token budget on the models
-// that accept one. Reasoning tokens are billed as output and count against the output limit.
-export type Reasoning = 'off' | { budgetTokens: number };
+export type ReasoningEffort = 'low' | 'medium' | 'high';
 
-// A media attachment alongside a message's text — Week 3 Task 3's multimodal
-// extension (a frame image, for Video Intelligence's own-draft check). Kept
-// deliberately minimal (base64 data + media type only) rather than a second,
-// speculative multimodal contract — see
-// docs/decisions/LLM_AND_NOTIFICATION_CAPABILITY_LAYERS.md's reasoning for
-// why media generation stayed out of this layer; media *analysis* is shaped
-// exactly like a normal chat completion; it just needs one more input part.
-export type LLMAttachment = {
-  mediaType: string; // IANA media type, e.g. 'image/jpeg'
-  dataBase64: string;
-};
+// Hidden reasoning for a purpose: 'off' (sent to the provider explicitly), 'adaptive' (provider-managed
+// thinking such as Claude Sonnet/Opus adaptive or Gemini dynamic thinking), an effort level (OpenAI
+// reasoning_effort / Claude effort), or a manual token budget on models that accept one. Reasoning tokens
+// are billed as output and count against the output limit.
+export type Reasoning =
+  | 'off'
+  | 'adaptive'
+  | { effort: ReasoningEffort }
+  | { budgetTokens: number };
+
+// A media attachment alongside a message's text — inline base64 (images, small audio/video)
+// or a provider file URI (e.g. Gemini Files API URI for rendered .mp4 review in B3-1).
+export type LLMAttachment =
+  | {
+      mediaType: string; // IANA media type, e.g. 'image/jpeg', 'video/mp4', 'audio/mp3'
+      dataBase64: string;
+      fileUri?: never;
+    }
+  | {
+      mediaType: string; // IANA media type, e.g. 'video/mp4', 'audio/mp3'
+      fileUri: string;
+      dataBase64?: never;
+    };
 
 export type LLMMessage = {
   role: 'user' | 'assistant';
@@ -117,8 +127,8 @@ export type LLMCallEvidence = {
   stopReason: string;
   finishReason: string | null;
   blocks: string;
-  // What was sent: 'off', or the reasoning budget.
-  reasoning: 'off' | number;
+  // What was sent: 'off', 'adaptive', effort level, or the reasoning budget.
+  reasoning: 'off' | 'adaptive' | ReasoningEffort | number;
   // Wall-clock milliseconds of this provider call (the canary prints it).
   durationMs: number;
 };

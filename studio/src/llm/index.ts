@@ -28,7 +28,20 @@ import { assertPurposeConfig, resolvePurpose } from './registry';
 import type { LLMCallEvidence, LLMMessage, LLMRequest, LLMResponse, Purpose, Reasoning } from './types';
 import type { RetryGuard } from './failure-policy';
 
-export type { Purpose, LLMMessage, LLMResponse, LLMUsage, LLMRequest, LLMPriorAttempt, LLMCallEvidence, Reasoning } from './types';
+export type {
+  Purpose,
+  LLMMessage,
+  LLMResponse,
+  LLMUsage,
+  LLMRequest,
+  LLMPriorAttempt,
+  LLMCallEvidence,
+  LLMAttachment,
+  LLMProvider,
+  Reasoning,
+  ReasoningEffort,
+} from './types';
+export { LLM_PROVIDERS } from './types';
 export { extractJsonText, extractJsonObjectText, describeJsonError } from './extract-json';
 export { resolvePurpose, resolvePricing } from './registry';
 export {
@@ -112,7 +125,11 @@ export async function callLLM(req: {
   const done: LLMResponse[] = [];
   const evidenceOf: LLMCallEvidence[] = [];
 
-  // What every failure out of here carries so the stage books the calls already paid for and the failed stage's
+  function formatEvidenceReasoning(reasoning: Reasoning): LLMCallEvidence['reasoning'] {
+  if (reasoning === 'off' || reasoning === 'adaptive') return reasoning;
+  if ('effort' in reasoning) return reasoning.effort;
+  return reasoning.budgetTokens;
+}
   // output keeps the evidence (R6).
   const failureContext = (): Record<string, unknown> => ({
     calls: done.map((d) => callRow(priorAttemptOf(d))),
@@ -185,7 +202,7 @@ export async function callLLM(req: {
       stopReason,
       finishReason: result.rawFinishReason ?? null,
       blocks: result.blocks ?? 'n/a',
-      reasoning: callReasoning === 'off' ? 'off' : callReasoning.budgetTokens,
+      reasoning: formatEvidenceReasoning(callReasoning),
       durationMs: Date.now() - startedAt,
     };
     evidenceOf.push(evidence);

@@ -1,16 +1,32 @@
 // LLM Registry task, Part B (R8): the parts of `npm run llm:canary` that need no provider and no database, kept
 // apart from canary.ts so they are unit-tested: argument rules, the dev-only rule, the table, the near-miss list.
 
+import { LLM_PROVIDERS, type LLMProvider } from './types';
+
 export const DEFAULT_CEILING_USD = 1;
 
-export type CanaryArgs = { yes: boolean; ceilingUsd: number; out?: string };
+export type CanaryArgs = { yes: boolean; ceilingUsd: number; out?: string; provider?: LLMProvider };
 
 export function parseCanaryArgs(argv: string[]): CanaryArgs {
   const index = argv.indexOf('--ceiling');
   const ceilingUsd = index > -1 ? Number(argv[index + 1]) : DEFAULT_CEILING_USD;
   if (!Number.isFinite(ceilingUsd) || ceilingUsd <= 0) throw new Error(`--ceiling needs a positive dollar amount (got "${argv[index + 1]}").`);
   const outIndex = argv.indexOf('--out');
-  return { yes: argv.includes('--yes'), ceilingUsd, ...(outIndex > -1 ? { out: argv[outIndex + 1] } : {}) };
+  const providerIndex = argv.indexOf('--provider');
+  let provider: LLMProvider | undefined;
+  if (providerIndex > -1) {
+    const raw = argv[providerIndex + 1];
+    if (!LLM_PROVIDERS.includes(raw as LLMProvider)) {
+      throw new Error(`--provider must be one of ${LLM_PROVIDERS.join(', ')} (got "${raw}").`);
+    }
+    provider = raw as LLMProvider;
+  }
+  return {
+    yes: argv.includes('--yes'),
+    ceilingUsd,
+    ...(outIndex > -1 ? { out: argv[outIndex + 1] } : {}),
+    ...(provider ? { provider } : {}),
+  };
 }
 
 // The canary spends real money on real provider calls, so it runs only where a developer is: never with

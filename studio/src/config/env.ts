@@ -17,6 +17,7 @@ dotenv.config({ path: path.join(STUDIO_ROOT, process.env.NODE_ENV === 'productio
 const EnvSchema = z.object({
   DATABASE_URL: z.string().min(1),
   ANTHROPIC_API_KEY: z.string().optional().default(''),
+  GEMINI_API_KEY: z.string().optional().default(''),
   OPENAI_API_KEY: z.string().optional().default(''),
   NODE_ENV: z.string().optional().default('development'),
   // Testing-only: when '1', the intake stage uses a slow no-op stub instead of a

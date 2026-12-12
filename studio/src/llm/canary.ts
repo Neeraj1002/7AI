@@ -14,7 +14,9 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import '../config/env'; // loads .env.local before anything reads the environment
-import { extractJsonObjectText, type LLMCallEvidence, type LLMResponse } from './index';
+import { z } from 'zod';
+import { callProviderModel } from './client';
+import { extractJsonObjectText, type LLMCallEvidence, type LLMProvider, type LLMResponse, type Reasoning } from './index';
 import { getStageErrorContext } from '../run-pipeline/retry-with-backoff';
 import { LLM_REGISTRY } from './registry';
 import {
@@ -173,9 +175,68 @@ function salvageRejectedLongScript(error: unknown): ScriptGenerationOutput | und
 }
 let salvaged = false;
 
+const PROVIDER_SMOKE_TARGETS: Record<LLMProvider, { model: string; maxOutputTokens: number; reasoning: Reasoning }> = {
+  anthropic: { model: 'claude-sonnet-5-5', maxOutputTokens: 4_000, reasoning: 'adaptive' },
+  google: { model: 'gemini-2.5-flash', maxOutputTokens: 4_000, reasoning: 'adaptive' },
+  openai: { model: 'gpt-5.4-mini', maxOutputTokens: 4_000, reasoning: { effort: 'medium' } },
+};
+
+const ProviderSmokeSchema = z.object({
+  ok: z.boolean(),
+  mechanism: z.string().min(1),
+  steps: z.array(z.string()).min(2),
+});
+
+async function runProviderSmoke(provider: LLMProvider) {
+  const target = PROVIDER_SMOKE_TARGETS[provider];
+  console.log(`llm:canary --provider ${provider} - model ${target.model}, ceiling $${args.ceilingUsd.toFixed(2)}\n`);
+  ceilingGuard(`provider-smoke ${provider}`);
+  const startedAt = Date.now();
+  try {
+    const result = await callProviderModel({
+      provider,
+      model: target.model,
+      system: 'You are a concise engineering explainer. Reply with valid JSON matching the schema.',
+      messages: [
+        {
+          role: 'user',
+          content: 'Explain in 2 short steps how a lock gate raises a ship between two water levels.',
+        },
+      ],
+      maxOutputTokens: target.maxOutputTokens,
+      reasoning: target.reasoning,
+      outputSchema: ProviderSmokeSchema,
+    });
+    const parsed = ProviderSmokeSchema.parse(JSON.parse(extractJsonObjectText(result.text)));
+    const durationMs = Date.now() - startedAt;
+    const cost = Number(result.costUsd);
+    spentUsd += cost;
+    const pct = Math.round((result.usage.outputTokens / target.maxOutputTokens) * 1000) / 10;
+    rows.push({
+      purpose: `smoke:${provider}`,
+      fixture: parsed.ok ? 'structured+reasoning' : 'structured-false',
+      model: target.model,
+      limit: target.maxOutputTokens,
+      outputTokens: result.usage.outputTokens,
+      reasoningTokens: result.usage.reasoningTokens ?? null,
+      percentUsed: pct,
+      stopReason: result.stopReason,
+      costUsd: cost,
+      ms: durationMs,
+      nearMiss: pct >= 60,
+    });
+  } catch (error) {
+    failures.push(`provider-smoke ${provider}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 async function main() {
   assertConfirmed(args);
   assertDevEnvironment({ NODE_ENV: process.env.NODE_ENV, DATABASE_URL: process.env.DATABASE_URL });
+  if (args.provider) {
+    await runProviderSmoke(args.provider);
+    return;
+  }
   const { s1, l1, settings } = readSpec();
   console.log(`llm:canary - dev environment, ceiling $${args.ceilingUsd.toFixed(2)}, models: ${[...new Set(Object.values(LLM_REGISTRY).map((e) => e.model))].join(', ')}\n`);
 
