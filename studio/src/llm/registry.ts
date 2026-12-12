@@ -53,7 +53,7 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     model: "claude-sonnet-5-5",
     label: "Script Generation",
     maxOutputTokens: 16_000,
-    reasoning: "off",
+    reasoning: "adaptive",
   },
 
   "script-review": {
@@ -61,7 +61,7 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     model: "claude-sonnet-5-5",
     label: "Script Review",
     maxOutputTokens: 16_000,
-    reasoning: "off",
+    reasoning: "adaptive",
   },
 
   "video-intelligence-own-draft": {
@@ -88,7 +88,7 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     model: "claude-sonnet-5-5",
     label: "Video Planning",
     maxOutputTokens: 16_000,
-    reasoning: "off",
+    reasoning: "adaptive",
   },
 
   "metadata-generation": {
@@ -172,16 +172,16 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     provider: "anthropic",
     model: "claude-sonnet-5-5",
     label: "Story angles",
-    maxOutputTokens: 3_000,
-    reasoning: "off",
+    maxOutputTokens: 4_000,
+    reasoning: "adaptive",
   },
 
   "story-pair-reader": {
     provider: "anthropic",
     model: "claude-sonnet-5-5",
     label: "Story pair reader",
-    maxOutputTokens: 1_500,
-    reasoning: "off",
+    maxOutputTokens: 2_500,
+    reasoning: "adaptive",
   },
 
   // Sprint 6 Task 3 / Sprint 8 Task 8.4 (Part B): blind cold reader on the finished script and promise-match check.
@@ -190,16 +190,16 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     provider: "anthropic",
     model: "claude-sonnet-5-5",
     label: "Story cold reader",
-    maxOutputTokens: 2_000,
-    reasoning: "off",
+    maxOutputTokens: 4_000,
+    reasoning: "adaptive",
   },
 
   "story-promise-match": {
     provider: "anthropic",
     model: "claude-sonnet-5-5",
     label: "Story promise match",
-    maxOutputTokens: 1_500,
-    reasoning: "off",
+    maxOutputTokens: 4_000,
+    reasoning: "adaptive",
   },
 
   // Sprint 7 Task 9: Gate 1 one-tap script patching from selected review findings.
@@ -223,6 +223,11 @@ export function resolvePurpose(purpose: Purpose): RegistryEntry {
 // for the answer. Used by callLLM before every call and by the registry test, so a bad entry fails in CI.
 export function assertPurposeConfig(purpose: Purpose, entry: RegistryEntry = LLM_REGISTRY[purpose]): void {
   const facts = resolveModelFacts(entry.model);
+  if (entry.provider !== facts.provider) {
+    throw new Error(
+      `LLM purpose '${purpose}' pairs provider '${entry.provider}' with model '${entry.model}' (belongs to '${facts.provider}').`,
+    );
+  }
   if (!Number.isInteger(entry.maxOutputTokens) || entry.maxOutputTokens <= 0) {
     throw new Error(`LLM purpose '${purpose}' needs a positive integer maxOutputTokens.`);
   }
@@ -232,18 +237,35 @@ export function assertPurposeConfig(purpose: Purpose, entry: RegistryEntry = LLM
     );
   }
   if (entry.reasoning !== "off") {
-    if (facts.thinking !== "extended") {
-      throw new Error(
-        `LLM purpose '${purpose}' sets a reasoning budget but ${entry.model} rejects a manual thinking budget (it reasons adaptively).`,
-      );
+    if (!facts.supportsReasoning) {
+      throw new Error(`LLM purpose '${purpose}' enables reasoning but ${entry.model} does not support it.`);
     }
-    if (!Number.isInteger(entry.reasoning.budgetTokens) || entry.reasoning.budgetTokens < 1_024) {
-      throw new Error(`LLM purpose '${purpose}' needs a reasoning budget of at least 1,024 tokens.`);
-    }
-    if (entry.maxOutputTokens < entry.reasoning.budgetTokens + MIN_ANSWER_TOKENS_WITH_REASONING) {
-      throw new Error(
-        `LLM purpose '${purpose}' has maxOutputTokens ${entry.maxOutputTokens}, below its reasoning budget ${entry.reasoning.budgetTokens} plus ${MIN_ANSWER_TOKENS_WITH_REASONING} for the answer.`,
-      );
+    if (entry.reasoning === "adaptive" || "effort" in entry.reasoning) {
+      if (facts.thinking === "extended") {
+        throw new Error(
+          `LLM purpose '${purpose}' uses adaptive/effort reasoning but ${entry.model} requires a manual thinking budget.`,
+        );
+      }
+      if (entry.maxOutputTokens < MIN_ANSWER_TOKENS_WITH_REASONING) {
+        throw new Error(
+          `LLM purpose '${purpose}' has maxOutputTokens ${entry.maxOutputTokens}, below the ${MIN_ANSWER_TOKENS_WITH_REASONING}-token minimum when reasoning is enabled.`,
+        );
+      }
+    } else {
+      if (facts.thinking !== "extended" && facts.thinking !== "gemini-thinking") {
+        throw new Error(
+          `LLM purpose '${purpose}' sets a reasoning budget but ${entry.model} rejects a manual thinking budget (it reasons adaptively).`,
+        );
+      }
+      const minBudget = facts.thinking === "gemini-thinking" ? (entry.model === "gemini-2.5-pro" ? 128 : 1) : 1_024;
+      if (!Number.isInteger(entry.reasoning.budgetTokens) || entry.reasoning.budgetTokens < minBudget) {
+        throw new Error(`LLM purpose '${purpose}' needs a reasoning budget of at least ${minBudget.toLocaleString("en-US")} tokens.`);
+      }
+      if (entry.maxOutputTokens < entry.reasoning.budgetTokens + MIN_ANSWER_TOKENS_WITH_REASONING) {
+        throw new Error(
+          `LLM purpose '${purpose}' has maxOutputTokens ${entry.maxOutputTokens}, below its reasoning budget ${entry.reasoning.budgetTokens} plus ${MIN_ANSWER_TOKENS_WITH_REASONING} for the answer.`,
+        );
+      }
     }
   }
 }
@@ -259,11 +281,23 @@ export type PricingEntry = {
 };
 
 export const MODEL_PRICING: Record<string, PricingEntry> = {
+  // ---- Anthropic ----
   "claude-sonnet-5": { inputPerMillionUsd: 2.0, outputPerMillionUsd: 10.0 },
-  // $2 / $10 per MTok, platform.claude.com/docs/en/models/overview, 2026-10-19. Most purposes use it (see the
-  // table above); a purpose that moves to another model needs that model's row first.
+  // $2 / $10 per MTok, platform.claude.com/docs/en/models/overview, 2026-10-19.
   "claude-sonnet-5-5": { inputPerMillionUsd: 2.0, outputPerMillionUsd: 10.0 },
+  "claude-opus-5-5": { inputPerMillionUsd: 5.0, outputPerMillionUsd: 25.0 },
   "claude-haiku-4-5": { inputPerMillionUsd: 1.0, outputPerMillionUsd: 5.0 },
+
+  // ---- Google Gemini ----
+  "gemini-2.5-pro": { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0 },
+  "gemini-2.5-flash": { inputPerMillionUsd: 0.3, outputPerMillionUsd: 2.5 },
+  "gemini-2.5-flash-lite": { inputPerMillionUsd: 0.1, outputPerMillionUsd: 0.4 },
+
+  // ---- OpenAI ----
+  "gpt-5.4": { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0 },
+  "gpt-5.4-mini": { inputPerMillionUsd: 0.25, outputPerMillionUsd: 2.0 },
+  "gpt-4o": { inputPerMillionUsd: 2.5, outputPerMillionUsd: 10.0 },
+  "gpt-4o-mini": { inputPerMillionUsd: 0.15, outputPerMillionUsd: 0.6 },
 };
 
 export function resolvePricing(model: string): PricingEntry {

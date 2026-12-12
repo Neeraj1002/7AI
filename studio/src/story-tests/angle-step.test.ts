@@ -164,7 +164,7 @@ describe('guards and registry', () => {
   it('both purposes declare their own limit and reasoning and the worst case of Part A fits the cap', () => {
     for (const p of ['story-angles', 'story-pair-reader'] as const) {
       expect(resolvePurpose(p).maxOutputTokens).toBeGreaterThan(0);
-      expect(resolvePurpose(p).reasoning).toBe('off');
+      expect(resolvePurpose(p).reasoning).toBe('adaptive');
     }
     const worst = worstCaseCostUsd('story-angles', 'a'.repeat(2000), 'b'.repeat(500)) + 2 * worstCaseCostUsd('story-pair-reader', 'a'.repeat(1000), 'b'.repeat(2000));
     expect(worst).toBeLessThan(0.1);

@@ -2,6 +2,8 @@ import { generateText, streamText, APICallError, NoObjectGeneratedError, Output 
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { env } from '../config/env';
 import { NonTransientStageError, TransientStageError } from '../run-pipeline/retry-with-backoff';
+import { callGoogleGemini } from './google-adapter';
+import { callOpenAiModel } from './openai-adapter';
 import { isTimeoutLike } from './failure-policy';
 import { MODEL_FACTS, resolveModelFacts } from './models';
 import { resolvePricing } from './registry';
@@ -31,6 +33,44 @@ export function rewriteThinkingBody(body: unknown): unknown {
   return body;
 }
 
+function assertProviderApiKey(provider: LLMProvider, model: string): string {
+  if (provider === 'anthropic') {
+    const key = env.ANTHROPIC_API_KEY?.trim();
+    if (!key) {
+      throw new NonTransientStageError(
+        'ANTHROPIC_API_KEY is not configured. Set it in studio/.env.local (or .env in production) before calling Anthropic models.',
+        undefined,
+        { provider, model, recoveryKind: 'provider_auth' },
+      );
+    }
+    return key;
+  }
+  if (provider === 'google') {
+    const key = env.GEMINI_API_KEY?.trim();
+    if (!key) {
+      throw new NonTransientStageError(
+        'GEMINI_API_KEY is not configured. Set it in studio/.env.local (or .env in production) before calling Google Gemini models.',
+        undefined,
+        { provider, model, recoveryKind: 'provider_auth' },
+      );
+    }
+    return key;
+  }
+  if (provider === 'openai') {
+    const key = env.OPENAI_API_KEY?.trim();
+    if (!key) {
+      throw new NonTransientStageError(
+        'OPENAI_API_KEY is not configured. Set it in studio/.env.local (or .env in production) before calling OpenAI models.',
+        undefined,
+        { provider, model, recoveryKind: 'provider_auth' },
+      );
+    }
+    return key;
+  }
+  const exhaustive: never = provider;
+  throw new NonTransientStageError(`Unknown LLM provider '${exhaustive as string}'`);
+}
+
 let anthropicProvider: ReturnType<typeof createAnthropic> | null = null;
 function getAnthropicProvider() {
   if (!anthropicProvider) {
@@ -40,17 +80,6 @@ function getAnthropicProvider() {
     });
   }
   return anthropicProvider;
-}
-
-function resolveModel(provider: LLMProvider, model: string) {
-  switch (provider) {
-    case 'anthropic':
-      return getAnthropicProvider()(model);
-    default: {
-      const exhaustive: never = provider;
-      throw new NonTransientStageError(`Unknown LLM provider '${exhaustive as string}'`);
-    }
-  }
 }
 
 function computeCostUsd(model: string, inputTokens: number, outputTokens: number): string {
@@ -71,15 +100,23 @@ function toModelMessages(messages: LLMMessage[]) {
     if (!message.attachments || message.attachments.length === 0) {
       return { role: message.role, content: message.content };
     }
+    if (message.role === 'assistant') {
+      throw new NonTransientStageError('Anthropic adapter does not support attachments on assistant messages.');
+    }
     return {
-      role: message.role,
+      role: 'user' as const,
       content: [
         { type: 'text' as const, text: message.content },
-        ...message.attachments.map((attachment) => ({
-          type: 'file' as const,
-          data: attachment.dataBase64,
-          mediaType: attachment.mediaType,
-        })),
+        ...message.attachments.map((attachment) => {
+          if (typeof attachment.dataBase64 !== 'string') {
+            throw new NonTransientStageError('Anthropic adapter does not support fileUri attachments; use inline dataBase64 or route to Google Gemini.');
+          }
+          return {
+            type: 'file' as const,
+            data: attachment.dataBase64,
+            mediaType: attachment.mediaType,
+          };
+        }),
       ],
     };
   });
@@ -87,12 +124,18 @@ function toModelMessages(messages: LLMMessage[]) {
 
 // LLM Registry task (R1): the thinking setting is always sent, never left to the provider's default
 // (Claude Sonnet 5 reasons by default and the reasoning counts against the output limit).
-function buildThinking(model: string, reasoning: Reasoning) {
+function buildAnthropicThinking(model: string, reasoning: Reasoning) {
   const facts = resolveModelFacts(model);
   if (reasoning === 'off') {
     // Sent as `disabled` for every model; rewriteThinkingBody turns it into `between_tools` where the
-    // model requires that (Claude Sonnet 5.5 rejects `disabled`).
+    // model requires that (Claude Sonnet 5.5 / Opus 5.5 reject `disabled`).
     return { type: 'disabled' as const };
+  }
+  if (reasoning === 'adaptive' || 'effort' in reasoning) {
+    if (facts.thinking !== 'adaptive-disableable' && facts.thinking !== 'adaptive-between-tools') {
+      throw new NonTransientStageError(`${model} does not support adaptive reasoning; use a token budget instead.`);
+    }
+    return { type: 'adaptive' as const };
   }
   if (facts.thinking !== 'extended') {
     throw new NonTransientStageError(`${model} rejects a manual reasoning budget; it reasons adaptively.`);
@@ -159,16 +202,48 @@ export async function callProviderModel(params: {
   stream?: boolean;
   outputSchema?: LLMRequest['outputSchema'];
 }): Promise<ProviderCallResult> {
+  const apiKey = assertProviderApiKey(params.provider, params.model);
+
+  if (params.provider === 'google') {
+    return callGoogleGemini({
+      apiKey,
+      model: params.model,
+      system: params.system,
+      messages: params.messages,
+      maxOutputTokens: params.maxOutputTokens,
+      reasoning: params.reasoning,
+      outputSchema: params.outputSchema,
+      computeCostUsd,
+    });
+  }
+
+  if (params.provider === 'openai') {
+    return callOpenAiModel({
+      apiKey,
+      model: params.model,
+      system: params.system,
+      messages: params.messages,
+      maxOutputTokens: params.maxOutputTokens,
+      reasoning: params.reasoning,
+      outputSchema: params.outputSchema,
+      computeCostUsd,
+    });
+  }
+
   // Built before the try so its refusal is not re-wrapped as an unrecognized provider error.
-  const thinking = buildThinking(params.model, params.reasoning);
+  const thinking = buildAnthropicThinking(params.model, params.reasoning);
+  const effortOption =
+    typeof params.reasoning === 'object' && 'effort' in params.reasoning
+      ? { output_config: { effort: params.reasoning.effort } }
+      : {};
   try {
     const request = {
-      model: resolveModel(params.provider, params.model),
+      model: getAnthropicProvider()(params.model),
       system: params.system,
       messages: toModelMessages(params.messages),
       maxOutputTokens: params.maxOutputTokens,
       maxRetries: 0, // The stage wrapper owns bounded retries and capacity stops.
-      providerOptions: { anthropic: { thinking } },
+      providerOptions: { anthropic: { thinking, ...effortOption } },
       // Bugs Task 11 (R3) — schema-constrained decoding where the provider supports
       // it for this model (the SDK moves constraints the provider's schema
       // dialect lacks, e.g. minLength, into the schema description).

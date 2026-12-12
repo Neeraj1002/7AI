@@ -15,7 +15,12 @@ describe('every purpose declares model, output limit and reasoning', () => {
     expect(entry.label.length).toBeGreaterThan(0);
     expect(Number.isInteger(entry.maxOutputTokens)).toBe(true);
     expect(entry.maxOutputTokens).toBeGreaterThan(0);
-    expect(entry.reasoning === 'off' || typeof entry.reasoning.budgetTokens === 'number').toBe(true);
+    expect(
+      entry.reasoning === 'off' ||
+        entry.reasoning === 'adaptive' ||
+        'effort' in entry.reasoning ||
+        typeof entry.reasoning.budgetTokens === 'number',
+    ).toBe(true);
     expect(() => assertPurposeConfig(purpose)).not.toThrow();
     expect(resolveModelFacts(entry.model).maxOutputTokens).toBeGreaterThanOrEqual(entry.maxOutputTokens);
     expect(MODEL_PRICING[entry.model]).toBeDefined();
@@ -47,8 +52,23 @@ describe('every purpose declares model, output limit and reasoning', () => {
     expect(LLM_REGISTRY['still-check']).toMatchObject({ model: 'claude-haiku-4-5', maxOutputTokens: 4_000, reasoning: 'off' });
   });
 
-  it('reasoning is off everywhere in this task', () => {
-    for (const purpose of PURPOSES) expect(LLM_REGISTRY[purpose].reasoning).toBe('off');
+  it('core creative and critique purposes unlock adaptive reasoning; lightweight purposes stay off', () => {
+    const adaptivePurposes = [
+      'script-generation',
+      'script-review',
+      'video-production-planning',
+      'story-angles',
+      'story-pair-reader',
+      'story-cold-reader',
+      'story-promise-match',
+    ] as const;
+    for (const purpose of adaptivePurposes) {
+      expect(LLM_REGISTRY[purpose].reasoning).toBe('adaptive');
+    }
+    expect(LLM_REGISTRY['intake-parsing'].reasoning).toBe('off');
+    expect(LLM_REGISTRY['still-check'].reasoning).toBe('off');
+    expect(LLM_REGISTRY['video-intelligence-own-draft'].reasoning).toBe('off');
+    expect(LLM_REGISTRY['metadata-generation'].reasoning).toBe('off');
   });
 
   it('every model a purpose uses has model facts and a pricing row', () => {
@@ -82,7 +102,8 @@ describe('assertPurposeConfig refuses a call that cannot work', () => {
     expect(() => assertPurposeConfig('script-generation', entry({ maxOutputTokens: undefined as never }))).toThrow(/positive integer/);
   });
 
-  it('an unknown model', () => {
+  it('an unknown model or mismatched provider', () => {
     expect(() => assertPurposeConfig('script-generation', entry({ model: 'nope' }))).toThrow(/No model facts/);
+    expect(() => assertPurposeConfig('script-generation', entry({ provider: 'google', model: 'claude-sonnet-5-5' }))).toThrow(/belongs to 'anthropic'/);
   });
 });

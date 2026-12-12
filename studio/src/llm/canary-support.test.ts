@@ -29,6 +29,14 @@ describe('canary arguments and safety rules', () => {
     expect(() => parseCanaryArgs(['--ceiling', '0'])).toThrow(/positive dollar amount/);
   });
 
+  it('parses --provider when valid and rejects unknown providers', () => {
+    expect(parseCanaryArgs(['--yes']).provider).toBeUndefined();
+    expect(parseCanaryArgs(['--yes', '--provider', 'anthropic']).provider).toBe('anthropic');
+    expect(parseCanaryArgs(['--yes', '--provider', 'google']).provider).toBe('google');
+    expect(parseCanaryArgs(['--yes', '--provider', 'openai']).provider).toBe('openai');
+    expect(() => parseCanaryArgs(['--yes', '--provider', 'unknown'])).toThrow(/--provider must be one of/);
+  });
+
   it('runs against the dev environment only', () => {
     expect(() => assertDevEnvironment({ NODE_ENV: 'development', DATABASE_URL: 'postgresql://u:p@localhost:5432/sevenai_dev' })).not.toThrow();
     expect(() => assertDevEnvironment({ DATABASE_URL: 'postgresql://u:p@127.0.0.1:5432/sevenai_llm_registry_check' })).not.toThrow();
