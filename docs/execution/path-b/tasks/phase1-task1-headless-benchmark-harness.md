@@ -3,6 +3,7 @@
 **Read `docs/execution/templates/TASK_TEMPLATE.md` in full before starting, then `docs/decisions/PROMPT_LAYERS.md`, `AGENTS.md`, and `docs/NORTH_STAR.md`.** The template defines the Git Workflow, Hard rules (1 to 9), the `STATUS.md` ownership rule, and the report shape. This file states only Phase 1 Task 1's specifics — the template governs everything else, so do not skip it.
 
 **Revision**: r1, 2026-12-11, first issue.
+**Status**: **Implemented** (PR `#208` on `PATH_B_P1_T1_BE`; `B1` `180s` baseline watch verdict in PR `#210` — see [`reports/phase1-task1.md`](../reports/phase1-task1.md)).
 
 **Objective**: Decouple creative quality R&D from `studio/src/run-pipeline/state-machine.ts` and `app/` gates by creating a standalone headless CLI benchmark runner (`studio/scripts/benchmark-explainer.ts`) that runs the existing Explainer pipeline at `180s` (`3 min`) on `B1`–`B3`, writes reproducible local manifests/cost logs without touching Postgres stage gates, fixes the `brief-sections.ts` inline `Visuals:` leakage bug if encountered, and captures the `B1` baseline cut.
 **Duration**: 2 days (single backend engineer; CLI orchestration + offline unit tests + 1 controlled `180s` baseline run).
