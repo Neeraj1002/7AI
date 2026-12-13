@@ -52,6 +52,16 @@ export function resolveVideoModel(key: AiVideoModelKey = 'veo-lite'): VideoModel
   return entry;
 }
 
+export function snapDurationForModel(modelKey: AiVideoModelKey, requestedSec: number): number {
+  const safe = Number.isFinite(requestedSec) && requestedSec > 0 ? requestedSec : 4;
+  if (modelKey === 'kling-pro') {
+    return safe <= 7 ? 5 : 10;
+  }
+  if (safe <= 5) return 4;
+  if (safe <= 7) return 6;
+  return 8;
+}
+
 export function estimateVideoClipCostUsd(key: AiVideoModelKey, durationSec: number): string {
   const entry = resolveVideoModel(key);
   if (!Number.isFinite(durationSec) || durationSec <= 0) {

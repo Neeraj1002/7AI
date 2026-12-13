@@ -31,6 +31,7 @@ export type BenchmarkCostBreakdown = {
   ttsUsd: number;
   transcriptionUsd: number;
   stillsUsd: number;
+  aiVideoUsd: number;
   stillCheckUsd: number;
   videoReviewUsd: number;
 };
@@ -232,6 +233,7 @@ function emptyCostBreakdown(): BenchmarkCostBreakdown {
     ttsUsd: 0,
     transcriptionUsd: 0,
     stillsUsd: 0,
+    aiVideoUsd: 0,
     stillCheckUsd: 0,
     videoReviewUsd: 0,
   };
@@ -249,6 +251,7 @@ function sumCostBreakdown(c: BenchmarkCostBreakdown): number {
       c.ttsUsd +
       c.transcriptionUsd +
       c.stillsUsd +
+      c.aiVideoUsd +
       c.stillCheckUsd +
       c.videoReviewUsd
     ).toFixed(6),
@@ -347,6 +350,22 @@ function buildStubChapters(topic: string, narrativeBrief: string, targetSeconds:
   return chapters;
 }
 
+function cameraIntentToFramingMove(
+  cameraIntent?: string,
+  focalBox?: { x0: number; y0: number; x1: number; y1: number },
+): 'hold' | 'push-in' | 'pull-out' | 'pan-right' | 'pan-left' {
+  switch (cameraIntent) {
+    case 'push-in':
+      return 'push-in';
+    case 'pull-out':
+      return 'pull-out';
+    case 'pan-to-focal':
+      return focalBox && (focalBox.x0 + focalBox.x1) / 2 < 0.48 ? 'pan-left' : 'pan-right';
+    default:
+      return 'hold';
+  }
+}
+
 function buildStubEditorialCard(kind: string, index: number) {
   switch (kind) {
     case 'map-route':
@@ -416,6 +435,7 @@ async function run(): Promise<void> {
     process.env.INTAKE_STAGE_STUB = '1';
     process.env.MEDIA_STUB = '1';
     process.env.AI_VISUALS_STUB = '1';
+    process.env.AI_VIDEO_STUB = '1';
     process.env.STOCK_FOOTAGE_STUB = '1';
     process.env.PREFLIGHT_DISABLED = '1';
   }
@@ -439,6 +459,11 @@ async function run(): Promise<void> {
     { runDeterministicScriptAudit, runScriptCriticLoop },
     { conductResearch, researchDossierToEvidencePacket },
     { saveProductionBible, scriptOutputToBibleScript, storySpineToStoryArchitecture },
+    { planVisualsForBible },
+    { applyAssetRouterResultToBible, resolveAssetsForVisualPlan },
+    { narrateChapters },
+    { alignSceneStarts },
+    { summarizeEditorialCard },
     { planLongVideoProduction, longStillCount, allocateStillsToChapters, chapterSceneSlots },
     { generateLongVideo },
     { emptyVideoSpend },
@@ -469,6 +494,11 @@ async function run(): Promise<void> {
     import('../src/agents/script-review/critic-loop'),
     import('../src/research'),
     import('../src/types/production-bible'),
+    import('../src/agents/visual-director'),
+    import('../src/agents/asset-router'),
+    import('../src/agents/video-generation/long-narration'),
+    import('../src/agents/video-generation/scene-alignment'),
+    import('../src/agents/video-generation/scene-mapping'),
     import('../src/agents/video-generation/plan-long'),
     import('../src/agents/video-generation/long-form'),
     import('../src/agents/video-generation/spend'),
@@ -1248,7 +1278,51 @@ async function run(): Promise<void> {
       let planOut: Record<string, unknown>;
       let stageUsd = 0;
 
-      if (opts.stub) {
+      if (activeRenderer === 'remotion') {
+        if (!bible.script) {
+          bible.script = scriptOutputToBibleScript(scriptOutput, 'approved');
+        }
+        const vdRes = await planVisualsForBible({
+          bible: bible as never,
+          stub: opts.stub,
+          audioLayerOverride,
+          ...(briefParts.visualDirectives.length > 0 && {
+            briefVisualDirectives: briefParts.visualDirectives,
+          }),
+          retryGuard: makeRetryGuard(),
+          beforeCall: async () => assertWithinCap(0.05),
+          onCall: async (llm) => {
+            if (opts.stub) return;
+            const callUsd = Number(llm.costUsd ?? 0);
+            costBreakdown.planUsd = roundUsd(costBreakdown.planUsd + callUsd);
+          },
+        });
+        bible.visualPlan = vdRes.visualPlan;
+        stageUsd = opts.stub ? 0 : roundUsd(vdRes.costUsd);
+        const audioLayer = String(
+          (vdRes.visualPlan.audioDirection as { audioLayer?: string } | undefined)?.audioLayer ??
+            audioLayerOverride ??
+            'calm',
+        );
+        const beats = vdRes.visualPlan.beats;
+        planOut = {
+          visualSource: config.visualDefaultSource ?? 'hybrid',
+          audioLayer,
+          captionStyle: 'sentence-grouped',
+          stockFootageQuery: briefParts.topic.slice(0, 80) || 'explainer scene',
+          longScenes: beats.map((b) => ({
+            chapterIndex: b.chapterIndex,
+            words: b.spokenAnchor,
+            prompt: b.stillPrompt ?? b.videoPrompt ?? b.clauseText,
+            pacingIntent: b.pacingIntent ?? 'standard',
+            visualKind: b.visualStrategy === 'generative-video' ? 'ai-still' : b.visualStrategy,
+            ...(b.stockQuery && { stockQuery: b.stockQuery }),
+          })),
+          editorialCards: beats.map((b) => b.cardSpec ?? null),
+          focalBoxes: beats.map((b) => b.focalBox ?? null),
+          visualPlan: vdRes.visualPlan,
+        };
+      } else if (opts.stub) {
         const visualSource = config.visualDefaultSource ?? 'hybrid';
         const totalStills = longStillCount(targetSeconds, config.visualSecondsPerStill);
         const counts = allocateStillsToChapters(scriptOutput.chapters, totalStills);
@@ -1336,6 +1410,14 @@ async function run(): Promise<void> {
         details: {
           visualSource: planOut.visualSource,
           sceneCount: Array.isArray(planOut.longScenes) ? planOut.longScenes.length : 0,
+          ...(activeRenderer === 'remotion' && bible.visualPlan
+            ? {
+                visualDirector: true,
+                generativeVideoBeats: (bible.visualPlan as { beats: Array<{ visualStrategy: string }> }).beats.filter(
+                  (b) => b.visualStrategy === 'generative-video',
+                ).length,
+              }
+            : {}),
         },
       };
       console.log(`[benchmark] plan ok (${stages.plan.durationMs}ms, $${stageUsd.toFixed(4)})`);
@@ -1400,8 +1482,9 @@ async function run(): Promise<void> {
             endSec: number;
             frameStart: number;
             frameEndExclusive: number;
-            visualKind?: 'ai-still' | 'stock-clip' | 'editorial-card';
+            visualKind?: 'ai-still' | 'stock-clip' | 'editorial-card' | 'video-clip';
             imagePath: string;
+            videoClipPath?: string;
             [key: string]: unknown;
           }>;
         };
@@ -1474,8 +1557,18 @@ async function run(): Promise<void> {
             const card = (replayPlan.editorialCards?.[idx] ?? null) as EditorialCardSpec | null;
             const compositeMode = card ? resolveCardCompositeMode(card) : undefined;
             const isStandalone = Boolean(card && compositeMode === 'standalone');
-            return isStandalone ? '' : resolveAsset(ms.imagePath);
+            if (isStandalone) return '';
+            const primary =
+              typeof ms.videoClipPath === 'string' && ms.videoClipPath && !ms.imagePath
+                ? ms.videoClipPath
+                : ms.imagePath;
+            return primary ? resolveAsset(primary) : '';
           }),
+        );
+        const resolvedVideoClipPaths = await Promise.all(
+          savedMapping.scenes.map(async (ms) =>
+            typeof ms.videoClipPath === 'string' && ms.videoClipPath ? resolveAsset(ms.videoClipPath) : '',
+          ),
         );
 
         let prevMove: ReturnType<typeof selectFramingMove> | undefined;
@@ -1518,7 +1611,9 @@ async function run(): Promise<void> {
             frameCount,
             visualKind,
             assetPath: resolvedAssetPath,
-            ...(visualKind === 'stock-clip' && { videoClipPath: resolvedAssetPath }),
+            ...((visualKind === 'stock-clip' || visualKind === 'video-clip') && {
+              videoClipPath: resolvedVideoClipPaths[idx] || resolvedAssetPath,
+            }),
             ...(replayPlan.focalBoxes?.[idx] && { focalBox: replayPlan.focalBoxes[idx]! }),
             move,
             ...(framingHint?.disclosureOffsetMs !== undefined && { disclosureOffsetMs: framingHint.disclosureOffsetMs }),
@@ -1632,6 +1727,343 @@ async function run(): Promise<void> {
         };
         console.log(
           `[benchmark] video (--render-only, remotion) ok duration=${remotionRes.durationSeconds.toFixed(1)}s renderWallMs=${remotionRes.renderDurationMs}ms ($0.0000)`,
+        );
+        await persistState();
+      } else if (activeRenderer === 'remotion' && bible.visualPlan) {
+        const workDir = path.join(runDir, 'work');
+        await fs.mkdir(workDir, { recursive: true });
+        const narration = await narrateChapters({
+          chapters: scriptOutput.chapters,
+          voice: config.audioDefaultVoice,
+          multiVoice: true,
+          presetKey: config.direction.presetKey,
+          workDir: path.join(workDir, 'narration'),
+          outputPath: path.join(workDir, 'narration-1.mp3'),
+          onPaid: async (paid) => {
+            if (opts.stub) return;
+            costBreakdown.ttsUsd = roundUsd(costBreakdown.ttsUsd + paid.ttsCostUsd);
+            costBreakdown.transcriptionUsd = roundUsd(
+              costBreakdown.transcriptionUsd + paid.transcriptionCostUsd,
+            );
+            stages.video.costUsd = roundUsd(
+              costBreakdown.ttsUsd +
+                costBreakdown.transcriptionUsd +
+                costBreakdown.stillsUsd +
+                costBreakdown.aiVideoUsd,
+            );
+          },
+        });
+
+        const transcriptJsonPath = path.join(runDir, '1.transcript.json');
+        await fs.writeFile(
+          transcriptJsonPath,
+          JSON.stringify(
+            { audioDurationSeconds: narration.durationSeconds, segments: narration.words },
+            null,
+            2,
+          ),
+          'utf8',
+        );
+        const { srt, cues: srtCues } = buildSrtFromScript(scriptOutput.scriptText, narration.words);
+        await fs.writeFile(subtitlesPath, srt, 'utf8');
+        summary.subtitlesPath = subtitlesPath;
+
+        const visualPlan = bible.visualPlan as {
+          audioDirection?: { audioLayer?: string };
+          beats: Array<{
+            beatId: string;
+            chapterIndex: number;
+            clauseText: string;
+            spokenAnchor: string;
+            visualStrategy: 'generative-video' | 'editorial-card' | 'ai-still' | 'stock-clip';
+            cameraIntent?: string;
+            transitionOut?: string;
+            focalBox?: { x0: number; y0: number; x1: number; y1: number };
+            cardSpec?: Record<string, unknown>;
+            videoPrompt?: string;
+            stillPrompt?: string;
+            pacingIntent?: string;
+          }>;
+        };
+
+        const totalDurationSec = narration.durationSeconds + END_TAIL_SECONDS;
+        const aligned = alignSceneStarts({
+          scenes: visualPlan.beats.map((b) => ({
+            chapterIndex: b.chapterIndex,
+            words: b.spokenAnchor,
+          })),
+          chapterTimings: narration.chapterTimings,
+          words: narration.words,
+          chapters: scriptOutput.chapters,
+        });
+        const timedBeats = aligned.map((a, idx) => ({
+          ...a,
+          endSec: idx + 1 < aligned.length ? aligned[idx + 1].startSec : totalDurationSec,
+        }));
+
+        const assetRes = await resolveAssetsForVisualPlan(bible as never, {
+          stub: opts.stub,
+          maxRunCostUsd: opts.maxUsd,
+          priorSpentUsd: sumCostBreakdown(costBreakdown),
+          onSpend: async (deltaUsd, kind) => {
+            if (opts.stub) return;
+            if (kind === 'video') {
+              costBreakdown.aiVideoUsd = roundUsd(costBreakdown.aiVideoUsd + deltaUsd);
+            } else {
+              costBreakdown.stillsUsd = roundUsd(costBreakdown.stillsUsd + deltaUsd);
+            }
+            stages.video.costUsd = roundUsd(
+              costBreakdown.ttsUsd +
+                costBreakdown.transcriptionUsd +
+                costBreakdown.stillsUsd +
+                costBreakdown.aiVideoUsd,
+            );
+          },
+        });
+
+        const updatedBible = applyAssetRouterResultToBible(bible as never, assetRes);
+        bible.renderedAssets = {
+          ...(updatedBible.renderedAssets ?? {
+            narrationSegments: [],
+            wordTimestamps: [],
+            shotAssets: [],
+            musicTracks: [],
+            sfxCues: [],
+          }),
+          narrationSegments: narration.chapterTimings as unknown as Array<Record<string, unknown>>,
+          wordTimestamps: narration.words as unknown as Array<Record<string, unknown>>,
+        };
+        bible.qaReports = updatedBible.qaReports;
+
+        const profileSpec = qualityProfileFor('long', config.visualSecondsPerStill);
+        const fps = profileSpec.fps;
+        const frames = allocateSceneFrames(
+          timedBeats.map((t) => t.endSec),
+          fps,
+        );
+
+        const silenceWindows: Array<{ startSec: number; endSec: number; fadeSec: number }> = [];
+        for (let ci = 1; ci < narration.chapterTimings.length; ci += 1) {
+          const prevEnd = narration.chapterTimings[ci - 1].endSec;
+          const nextStart = narration.chapterTimings[ci].startSec;
+          if (nextStart - prevEnd >= 0.8) {
+            silenceWindows.push({
+              startSec: Math.max(0, nextStart - 1.4),
+              endSec: nextStart,
+              fadeSec: 0.35,
+            });
+          }
+        }
+
+        const audioLayerRaw = String(visualPlan.audioDirection?.audioLayer ?? audioLayerOverride ?? 'calm');
+        const audioLayer = (AUDIO_LAYERS as readonly string[]).includes(audioLayerRaw)
+          ? (audioLayerRaw as (typeof AUDIO_LAYERS)[number])
+          : 'calm';
+        const bedTracks =
+          audioLayer !== 'none' ? pickAudioBedTracks(audioLayer, { seed: runTag }) : undefined;
+
+        let runningFrame = 0;
+        const remotionScenes = timedBeats.map((tb, idx) => {
+          const beat = visualPlan.beats[idx];
+          const asset = assetRes.shotAssets[idx];
+          const isFirstInChapter =
+            idx === 0 || beat.chapterIndex !== visualPlan.beats[idx - 1].chapterIndex;
+          const isLastInChapter =
+            idx === timedBeats.length - 1 ||
+            beat.chapterIndex !== visualPlan.beats[idx + 1].chapterIndex;
+          const card =
+            asset.strategy === 'editorial-card' && beat.cardSpec
+              ? (beat.cardSpec as EditorialCardSpec)
+              : null;
+          const compositeMode = card ? resolveCardCompositeMode(card) : undefined;
+          const visualKind =
+            asset.strategy === 'generative-video'
+              ? ('video-clip' as const)
+              : asset.strategy === 'stock-clip'
+                ? ('stock-clip' as const)
+                : asset.strategy === 'editorial-card'
+                  ? ('editorial-card' as const)
+                  : ('ai-still' as const);
+          const frameCount = frames[idx];
+          const frameStart = runningFrame;
+          runningFrame += frameCount;
+
+          const prevBeat = idx > 0 ? visualPlan.beats[idx - 1] : undefined;
+          const transitionIn =
+            isFirstInChapter && beat.chapterIndex > 0
+              ? prevBeat?.transitionOut === 'dip-to-black'
+                ? ('dip-to-black' as const)
+                : ('cross-dissolve' as const)
+              : ('hard-cut' as const);
+          const transitionOut =
+            isLastInChapter && beat.chapterIndex < scriptOutput.chapters.length - 1
+              ? beat.transitionOut === 'dip-to-black'
+                ? ('dip-to-black' as const)
+                : ('cross-dissolve' as const)
+              : ('hard-cut' as const);
+
+          return {
+            sceneIndex: idx,
+            sceneId: beat.beatId,
+            chapterIndex: beat.chapterIndex,
+            chapterTitle: scriptOutput.chapters[beat.chapterIndex]?.title,
+            startSec: tb.startSec,
+            endSec: tb.endSec,
+            frameStart,
+            frameCount,
+            visualKind,
+            assetPath:
+              visualKind === 'editorial-card' && compositeMode === 'standalone'
+                ? ''
+                : (asset.stillFallbackPath ?? asset.filePath ?? ''),
+            ...((visualKind === 'video-clip' || visualKind === 'stock-clip') && asset.filePath
+              ? {
+                  videoClipPath: asset.filePath,
+                  ...(asset.durationSec && { clipDurationSec: asset.durationSec }),
+                }
+              : {}),
+            ...(beat.focalBox && { focalBox: beat.focalBox }),
+            move: cameraIntentToFramingMove(beat.cameraIntent, beat.focalBox),
+            ...(card && { editorialCard: card, cardCompositeMode: compositeMode }),
+            isChapterStart: isFirstInChapter,
+            ...(isFirstInChapter && { chapterTransitionIn: transitionIn }),
+            ...(isLastInChapter && { chapterTransitionOut: transitionOut }),
+          };
+        });
+
+        const chapterTransitions = scriptOutput.chapters.map((_, ci) => {
+          const firstScene = remotionScenes.find((s) => s.chapterIndex === ci);
+          return {
+            startSec: firstScene?.startSec ?? narration.chapterTimings[ci]?.startSec ?? 0,
+            transitionIn: firstScene?.chapterTransitionIn,
+            hasChapterSlateCard: Boolean(firstScene?.editorialCard?.kind === 'chapter-slate'),
+          };
+        });
+        const audioCues = buildAudioCueSheet({
+          chapterTransitions,
+          scenes: remotionScenes.map((rs, idx) => ({
+            startSec: rs.startSec,
+            endSec: rs.endSec,
+            hasRevealEvent: visualPlan.beats[idx]?.pacingIntent === 'reveal-hold',
+            revealOffsetSec: 0,
+          })),
+          silenceWindows,
+          totalDurationSec: narration.durationSeconds,
+        });
+        const sfxDir = path.join(runDir, 'remotion-work', 'sfx');
+        const resolvedSfxCues: Array<{ filePath: string; delayMs: number; gainDb: number }> = [];
+        for (const cue of audioCues) {
+          const sfxAsset = findSfxAsset(cue.kind);
+          if (!sfxAsset) continue;
+          const filePath = await ensureSfxAssetFile(sfxAsset, sfxDir).catch(() => undefined);
+          if (filePath) {
+            resolvedSfxCues.push({
+              filePath,
+              delayMs: Math.round(cue.timestampSec * 1000),
+              gainDb: cue.gainDb,
+            });
+          }
+        }
+
+        const remotionRes = await renderExplainerWithRemotion({
+          outputPath: outputMp4Path,
+          workDir: path.join(runDir, 'remotion-work'),
+          width: profileSpec.width,
+          height: profileSpec.height,
+          fps,
+          scenes: remotionScenes,
+          narrationAudioPath: narration.audioPath,
+          narrationDurationSeconds: narration.durationSeconds,
+          tailSeconds: END_TAIL_SECONDS,
+          bedTracks,
+          ...(silenceWindows.length > 0 && { silenceWindows }),
+          ...(resolvedSfxCues.length > 0 && { sfxCues: resolvedSfxCues }),
+          speechWords: narration.words,
+          palette: config.visualCardPalette ?? undefined,
+          captions: {
+            enabled: opts.burnCaptions,
+            cues: srtCues,
+          },
+        });
+
+        const sceneMappingPath = path.join(runDir, '1.scene-mapping.json');
+        const sceneMappingPayload = {
+          version: 1 as const,
+          fps,
+          audioDurationSeconds: remotionRes.durationSeconds,
+          silenceWindows: silenceWindows.map((w) => ({ startSec: w.startSec, endSec: w.endSec })),
+          cutIdentity: {
+            attemptNumber: 1,
+            videoPath: outputMp4Path,
+            frameCount: remotionRes.frameCount,
+            durationSec: remotionRes.durationSeconds,
+            visualSource: String(activePlan.visualSource ?? 'hybrid'),
+            videoKind: 'long',
+          },
+          scenes: remotionScenes.map((rs, idx) => {
+            const beat = visualPlan.beats[idx];
+            const asset = assetRes.shotAssets[idx];
+            return {
+              sceneId: rs.sceneId,
+              chapterIndex: rs.chapterIndex,
+              purpose: 'illustration',
+              anchor: beat.spokenAnchor,
+              plannedPrompt: beat.stillPrompt ?? beat.videoPrompt ?? beat.clauseText,
+              visualKind: rs.visualKind,
+              ...(rs.editorialCard && { editorialCard: summarizeEditorialCard(rs.editorialCard) }),
+              startSec: rs.startSec,
+              endSec: rs.endSec,
+              matchKind: timedBeats[idx].matchKind,
+              imagePath: rs.assetPath,
+              ...(rs.videoClipPath && { videoClipPath: rs.videoClipPath }),
+              ...(asset.contentHash && { imageSha256: asset.contentHash }),
+              frameStart: rs.frameStart,
+              frameEndExclusive: rs.frameStart + rs.frameCount,
+            };
+          }),
+        };
+        await fs.writeFile(sceneMappingPath, JSON.stringify(sceneMappingPayload, null, 2), 'utf8');
+
+        const stageUsd = opts.stub
+          ? 0
+          : roundUsd(
+              narration.ttsCostUsd +
+                narration.transcriptionCostUsd +
+                assetRes.totalCostUsd,
+            );
+        summary.outputMp4Path = outputMp4Path;
+        checkpoint.video = {
+          videoPath: outputMp4Path,
+          subtitlesPath,
+          durationSeconds: remotionRes.durationSeconds,
+          narrationSeconds: narration.durationSeconds,
+          chapterTimings: narration.chapterTimings,
+          sceneMappingPath,
+          transcriptJsonPath,
+          plan: activePlan,
+        };
+        bible.finalArtifact = {
+          mp4Path: outputMp4Path,
+          srtPath: subtitlesPath,
+          totalCostUsd: opts.stub ? 0 : sumCostBreakdown(costBreakdown),
+        };
+        stages.video = {
+          status: 'ok',
+          durationMs: Date.now() - stageStartMs,
+          costUsd: stageUsd,
+          details: {
+            renderer: 'remotion',
+            visualDirector: true,
+            durationSeconds: remotionRes.durationSeconds,
+            narrationSeconds: narration.durationSeconds,
+            frameCount: remotionRes.frameCount,
+            sceneCount: remotionScenes.length,
+            generativeVideoSecondsUsed: assetRes.generativeVideoSecondsUsed,
+            downgradesCount: assetRes.downgrades.length,
+          },
+        };
+        console.log(
+          `[benchmark] video (remotion + VisualDirector/AssetRouter) ok duration=${remotionRes.durationSeconds.toFixed(1)}s beats=${remotionScenes.length} genVideoSec=${assetRes.generativeVideoSecondsUsed}s (${stages.video.durationMs}ms, $${stageUsd.toFixed(4)})`,
         );
         await persistState();
       } else {

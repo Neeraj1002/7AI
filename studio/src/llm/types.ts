@@ -35,6 +35,8 @@ export const PURPOSES = [
   'story-architect',
   // Path B Task P2-T1: Gemini Google Search Grounding for fact verification and open-question retrieval.
   'research-grounding',
+  // Path B Task B2-3 / P2-T2: Clause-aligned Visual Director with rolling ContinuityBible.
+  'visual-director',
 ] as const;
 export type Purpose = (typeof PURPOSES)[number];
 

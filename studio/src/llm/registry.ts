@@ -230,6 +230,15 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     reasoning: "adaptive",
   },
 
+  // Path B Task B2-3 / P2-T2: Clause-aligned Visual Director with rolling ContinuityBible.
+  "visual-director": {
+    provider: "anthropic",
+    model: "claude-sonnet-5-5",
+    label: "Visual Director",
+    maxOutputTokens: 16_000,
+    reasoning: "adaptive",
+  },
+
 };
 
 export function resolvePurpose(purpose: Purpose): RegistryEntry {
