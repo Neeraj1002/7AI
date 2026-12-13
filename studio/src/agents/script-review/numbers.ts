@@ -73,14 +73,14 @@ export function sentenceSpans(text:string): {text:string; start:number; end:numb
   for(let i=0;i<text.length;i++)if(/[.!?]/.test(text[i])&&!(/\d/.test(text[i-1]??'')&&/\d/.test(text[i+1]??''))){spans.push({text:text.slice(start,i+1),start,end:i+1});start=i+1;}
   if(start<text.length)spans.push({text:text.slice(start),start,end:text.length});return spans;
 }
-const hedgeWords='roughly|about|around|approximately|nearly|almost|estimated?|estimates|mostly|largely|at most|at least|more than|less than|over|up to|capped|maximum|minimum|ceiling|no more than|no less than';
+const hedgeWords='roughly|about|around|approximately|nearly|almost|estimated?|estimates|mostly|largely|at most|at least|more than|less than|over|exceeding|up to|capped|maximum|minimum|ceiling|no more than|no less than|ranging\\s+from|between';
 const hedgeDirect=new RegExp('\\b(?:'+hedgeWords+')(?:\\s+(?:of|a|an|the))*$','i');
 // Estimation words reach over a short verb phrase: "estimates range from forty", "capped at three". Particles that
 // double as hedges ("around", "over", "about") get no such reach.
 const hedgeReach=/\b(?:estimates?|estimated|mostly|largely|capped)(?:\s+[\p{L}']+){0,2}$/iu;
 /**
  * A hedge covers a figure only when it sits directly before it (with at most a currency sign or an article between:
- * "about $5", "almost a thousand"), before the opening figure of a range ("about 1,200 to 1,500"), or is an estimation
+ * "about $5", "almost a thousand"), before the opening figure of a range ("about 1,200 to 1,500", "between 62 and 63"), or is an estimation
  * word within two words ("estimates range from forty"). A hedge elsewhere in the sentence does not count:
  * "Turned Around Its $220M" and "Around the same time, it lost $220 million" are unhedged.
  */
@@ -91,7 +91,7 @@ function hedgedFigure(sentence:string,index:number,end:number):boolean{
   for(let hop=0;hop<2;hop++){
     const stripped=before.replace(/[$\u00a3\s]+$/,'');
     if(hedgeDirect.test(stripped)||hedgeReach.test(stripped))return true;
-    const joiner=stripped.match(/\s(?:to|and|or)$|[-\u2013]$/i);
+    const joiner=stripped.match(/\s(?:to|and|or)$|[-\u2013\u2014]$/i);
     if(!joiner)return false;
     const rest=stripped.slice(0,stripped.length-joiner[0].length),prior=numberMentions(rest).at(-1);
     if(!prior||rest.slice(prior.end).trim()!=='')return false;

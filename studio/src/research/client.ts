@@ -283,7 +283,18 @@ export function researchDossierToEvidencePacket(dossier: ResearchDossier): Evide
     dossier.verifiedFacts.some((f) => f.origin === 'search-grounding')
       ? `\n\nVerified Research Facts (from grounded sources):\n${dossier.verifiedFacts
           .filter((f) => f.origin === 'search-grounding')
-          .map((f) => `- ${f.claim}${f.value ? ` [${f.value}${f.unit ? ` ${f.unit}` : ''}]` : ''} (${f.sourceUrl ?? f.sourceCitation})`)
+          .map((f) => {
+            const normClaim = f.claim.toLowerCase().replace(/\s+/g, ' ');
+            const normVal = f.value?.trim().toLowerCase().replace(/\s+/g, ' ');
+            const hasValInClaim = Boolean(normVal && normClaim.includes(normVal));
+            const valTag =
+              f.value && !hasValInClaim
+                ? ` [${f.uncertain ? 'approx. ' : ''}${f.value}${f.unit ? ` ${f.unit}` : ''}]`
+                : '';
+            const hasDateInClaim = Boolean(f.date && normClaim.includes(f.date.trim().toLowerCase()));
+            const dateTag = f.date && !hasDateInClaim ? ` (date ${f.date})` : '';
+            return `- ${f.claim}${valTag}${dateTag} (${f.sourceUrl ?? f.sourceCitation})`;
+          })
           .join('\n')}`
       : '';
 

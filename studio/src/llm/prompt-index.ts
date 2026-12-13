@@ -27,4 +27,5 @@ export const PROMPT_INDEX: Record<Purpose, string[]> = {
   'script-patch': [SYSTEM_PROMPTS, 'agents/script-generation/patch.ts', 'api/routers/runs.ts'],
   'story-architect': [SYSTEM_PROMPTS, 'story-tests/story-architect.ts', 'channel-direction/presets.ts'],
   'research-grounding': [SYSTEM_PROMPTS, 'research/client.ts'],
+  'visual-director': [SYSTEM_PROMPTS, 'agents/visual-director/index.ts', 'editorial-cards/schema-prompt.ts', 'channel-direction/presets.ts'],
 };

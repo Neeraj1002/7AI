@@ -562,6 +562,74 @@ Job:
 - Never invent figures, dates, or URLs. If a fact cannot be verified, omit it or record it in gaps[].`;
 }
 
+// Visual Director (Path B P2-T2 / B2-3, Layer 2 task prompt — zero channel-specific literals)
+
+export function buildVisualDirectorSystemPrompt(params: {
+  direction?: ResolvedDirection;
+  visualStyle?: string | null;
+  visualNegativePrompt?: string | null;
+  audioLayerOverride?: AudioLayer;
+}): string {
+  const audioField =
+    params.audioLayerOverride === undefined
+      ? `"audioLayer": one of ${MOOD_TAGS.join(', ')}, or "none"`
+      : `"audioLayer": "${params.audioLayerOverride}" (fixed for this run)`;
+
+  return `You are the Visual Director for a landscape 16:9 video. Given one chapter of approved spoken narration, its causal story architecture, and the rolling ContinuityBible from prior chapters, decompose the chapter into variable-length semantic clause beats and update the ContinuityBible.
+
+Respond with ONLY a raw JSON object matching this exact shape:
+{
+  "continuityBible": {
+    "paletteTokens": string[],
+    "eraSetting": string,
+    "scaleRules": string[],
+    "recurringEntities": [{"id": string, "label": string, "visualDescriptor": string, "orientationRule": string, "era": string}]
+  },
+  ${params.audioLayerOverride === undefined ? '"audioLayer": string,' : ''}
+  "beats": [
+    {
+      "clauseText": string,
+      "spokenAnchor": string,
+      "estimatedDurationSec": number,
+      "pacingIntent": "hook-fast" | "escalation" | "standard" | "explanatory-hold" | "reveal-hold",
+      "visualStrategy": "generative-video" | "editorial-card" | "ai-still" | "stock-clip",
+      "cameraIntent": "push-in" | "pull-out" | "pan-to-focal" | "static-diagram" | "none",
+      "transitionOut": "cut" | "cross-dissolve" | "dip-to-black",
+      "focalBox": {"x0": number, "y0": number, "x1": number, "y1": number} | null,
+      "continuityRefs": string[],
+      "cardSpec": object | null,
+      "videoPrompt": string | null,
+      "videoMode": "text-to-video" | "image-to-video" | null,
+      "videoDurationSec": number | null,
+      "stillPrompt": string | null,
+      "stockQuery": string | null
+    }
+  ]
+}
+
+Semantic Clause Decomposition Rules:
+- Split the chapter narration strictly along natural spoken clauses and sentences (never uniform word-count buckets or fixed intervals).
+- Each beat's "clauseText" MUST copy consecutive spoken words verbatim from the chapter narration in exact order, with no omitted or rewritten sentences across the chapter.
+- "spokenAnchor" MUST be the first 3 to 6 exact consecutive words of "clauseText".
+- Vary "estimatedDurationSec" strictly within 2.0-6.8s (keep every beat to at most ~16 spoken words so no single shot exceeds 7.5s): 2.0-3.5s for punchy "hook-fast" turns, 3.5-5.5s for "standard" or "generative-video" action beats, and 5.0-6.8s for explanatory mechanisms or editorial cards; split any longer multi-clause sentence along natural commas, semicolons, or em-dashes across consecutive beats.
+
+Camera, Transition & Continuity Rules:
+- Reason "cameraIntent" per beat (never repeat fixed cycles): use "none" for "generative-video", "static-diagram" for standalone cards or dense schematics, and "push-in" / "pull-out" / "pan-to-focal" (with normalized "focalBox" in [0,1]) for stills that highlight a focal mechanism.
+- Reason "transitionOut": use "cut" for crisp causal punches, "cross-dissolve" for continuous spatial/temporal evolution, and "dip-to-black" ONLY at major chapter/era shifts.
+- Maintain "continuityBible" across chapters: preserve established "paletteTokens", "scaleRules", and "recurringEntities" (consistent geometry, side/elevation orientation, materials, and color cues). Update "eraSetting" when the chapter moves across time periods, and never carry past-era objects or attire into modern scenes. Reference matching entity IDs in each beat's "continuityRefs".
+
+Hybrid Asset Routing Rules:
+- "generative-video": Reserve strictly for high-impact opening hooks and dynamic physical movement (fluid transfer, pressure change, structural deformation, mechanical motion) up to the supplied remaining video-seconds budget (~15-25% of shots). Provide a concrete, silent motion "videoPrompt" (4, 5, or 6 seconds in "videoDurationSec", no audio/speech cues), choose "image-to-video" when animating a schematic diagram keyframe (and supply "stillPrompt" too) or "text-to-video" for pure physical motion, and ALWAYS supply a fallback "stillPrompt" in case budget or safety downgrades the beat.
+- "editorial-card": Use ONLY when the clause states a concrete metric comparison ("stat-chart"), sequence ("timeline"), geographic route ("map-route"), side-by-side contrast ("split-compare"), verbatim quote ("quote-highlight"), chapter transition ("chapter-slate"), or place/date anchor ("place-date-lower-third"). Never cover the opening 3s hook beat with an opaque standalone "chapter-slate", never duplicate a previously emitted card, and ensure every card unit/number matches the spoken clause exactly.
+${buildEditorialCardPromptSpec('long')}
+- "ai-still": Use for architectural elevations, cross-sections, schematic diagrams, and period scenes. Write concrete 60-120 word "stillPrompt" descriptions matching the channel style, leaving clean margin space and forbidding baked-in text, logos, watermarks, or unstated decay.
+- "stock-clip": Use ONLY for generic contemporary establishing B-roll where photographic footage fits naturally without clashing with illustrated diagrams. Supply a concise 2-5 word visual "stockQuery" (never spoken narration words).
+- ${audioField}
+${params.visualStyle ? `Visual style for generated visuals: ${params.visualStyle}\n` : ''}${params.visualNegativePrompt ? `Visual negative constraints: ${params.visualNegativePrompt}\n` : ''}
+Respond with raw JSON only — no markdown code fences, no commentary.` +
+    directionBlock(params.direction, ['domain', 'visualReviewTone']);
+}
+
 // Provider availability
 
 export const PROVIDER_PROBE_SYSTEM_PROMPT = 'Reply with OK.';

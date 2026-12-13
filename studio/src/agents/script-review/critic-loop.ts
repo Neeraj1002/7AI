@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { LLMResponse, Purpose, RetryGuard } from '../../llm';
 import { PART_B_CAP_USD } from '../../story-tests/constants';
 import { runScriptCheck, type ScriptCheckDeps } from '../../story-tests/run-script-check';
+import { findNormalizedLine, LATE_SWIPE_POLISH_PERCENT } from '../../story-tests/script-check';
 import type { StoredCall, StoredScriptCheck } from '../../story-tests/schemas';
 import {
   generateScript,
@@ -9,7 +10,7 @@ import {
   type ScriptGenerationOutput,
   type ScriptGenerationResult,
 } from '../script-generation';
-import { countWords } from '../script-generation/long-form';
+import { countWords, type ScriptChapter } from '../script-generation/long-form';
 import {
   findBannedPhraseViolations,
   lintScriptOutput,
@@ -225,10 +226,24 @@ export function runDeterministicScriptAudit(params: {
   };
 }
 
+function findChapterForQuote(
+  chapters: ScriptChapter[] | undefined,
+  quote: string | undefined,
+): string | undefined {
+  if (!chapters?.length || !quote?.trim()) return undefined;
+  for (let i = 0; i < chapters.length; i += 1) {
+    if (findNormalizedLine(chapters[i].text, quote) >= 0) {
+      return `Chapter ${i + 1}: ${chapters[i].title}`;
+    }
+  }
+  return undefined;
+}
+
 function collectBlockingIssues(params: {
   audit: DeterministicScriptAudit;
   review: ReviewResult | null;
   coldReader: StoredScriptCheck | null;
+  chapters?: ScriptChapter[];
 }): { blocking: CriticBlockingIssue[]; advisory: string[] } {
   const blocking: CriticBlockingIssue[] = [...params.audit.blockingIssues];
   const advisory: string[] = [];
@@ -285,14 +300,33 @@ function collectBlockingIssues(params: {
           suggestedEdit: 'Open directly inside a concrete real-world stake, paradox, or scale contrast grounded in the brief.',
         });
       } else if (reason === 'swipe_early') {
-        blocking.push({
-          key: normalizeIssueKey('cold_reader', reason),
-          category: 'cold_reader',
-          title: `Early retention drop (${params.coldReader.swipeAtPercent ?? 0}% in)`,
-          detail: `Cold reader swiped away early at ${JSON.stringify(reader?.swipe_line ?? '')}.`,
-          ...(reader?.swipe_line && { quote: reader.swipe_line }),
-          suggestedEdit: 'Tighten causal momentum and replace slow setup with concrete physical consequence.',
-        });
+        const pct = params.coldReader.swipeAtPercent ?? 0;
+        const chapterLoc = findChapterForQuote(params.chapters, reader?.swipe_line);
+        const isLatePolishOnly =
+          pct >= LATE_SWIPE_POLISH_PERCENT &&
+          reader?.first_sentence_keeps_me.keeps === 'yes' &&
+          !params.coldReader.reasons.includes('cant_tell') &&
+          !params.coldReader.reasons.includes('promise_mismatch');
+        if (isLatePolishOnly) {
+          advisory.push(
+            `Late-script pacing note (${pct}% in${chapterLoc ? `, ${chapterLoc}` : ''}): Cold reader flagged ${JSON.stringify(reader?.swipe_line ?? '')} — tighten transitions here if revising.`,
+          );
+        } else {
+          const isTrueEarly = pct < 20;
+          blocking.push({
+            key: normalizeIssueKey('cold_reader', reason),
+            category: 'cold_reader',
+            title: isTrueEarly
+              ? `Early retention drop (${pct}% in)`
+              : `Mid-script retention drop (${pct}% in)`,
+            detail: `Cold reader swiped away at ${JSON.stringify(reader?.swipe_line ?? '')}.`,
+            ...(reader?.swipe_line && { quote: reader.swipe_line }),
+            ...(chapterLoc && { location: chapterLoc }),
+            suggestedEdit: isTrueEarly
+              ? 'Tighten the opening hook and replace slow setup with concrete physical consequence.'
+              : `Tighten causal momentum${chapterLoc ? ` in ${chapterLoc}` : ''} around the quoted line and connect it directly to the physical mechanism.`,
+          });
+        }
       } else if (reason === 'cant_tell') {
         blocking.push({
           key: normalizeIssueKey('cold_reader', reason),
@@ -415,6 +449,8 @@ export async function runScriptCriticLoop(
   let finalReview: ReviewResult | null = null;
   let finalColdReader: StoredScriptCheck | null = null;
   let fixNotes: string | undefined = params.writerParams.fixNotes;
+  let previousScriptHash: string | undefined;
+  let previousRoundEchoed = false;
   let previousBlockingKeys = new Set<string>();
   let previousBlockingByKey = new Map<string, CriticBlockingIssue>();
 
@@ -448,14 +484,24 @@ export async function runScriptCriticLoop(
       const prevOutput = currentScriptResult?.output;
       const genRes = await runGen({
         ...params.writerParams,
-        ...(prevOutput && {
-          priorDraft: {
-            scriptText: prevOutput.scriptText,
-            chapters: prevOutput.chapters,
-          },
+        ...(prevOutput &&
+          !previousRoundEchoed && {
+            priorDraft: {
+              scriptText: prevOutput.scriptText,
+              chapters: prevOutput.chapters,
+            },
+          }),
+        ...(fixNotes && {
+          fixNotes: previousRoundEchoed
+            ? `CRITICAL: Your previous revision returned the prior draft unchanged. Rewrite the flagged sections from scratch:\n${fixNotes}`
+            : fixNotes,
         }),
-        ...(fixNotes && { fixNotes }),
       });
+      const candidateHash = createHash('sha256').update(genRes.output.scriptText, 'utf8').digest('hex');
+      previousRoundEchoed = Boolean(round > 1 && previousScriptHash && candidateHash === previousScriptHash);
+      if (previousRoundEchoed) {
+        console.warn(`[critic-loop] round ${round} writer returned unchanged scriptHash=${candidateHash.slice(0, 12)}`);
+      }
       currentScriptResult = genRes;
       scriptCalls.push(...genRes.calls);
       roundScriptUsd = roundUsd(sumLlmCosts(genRes.calls));
@@ -594,6 +640,7 @@ export async function runScriptCriticLoop(
       audit,
       review: finalReview,
       coldReader: coldResult,
+      chapters: scriptOut.chapters,
     });
     advisory.push(...dismissedNotes);
     const currentKeys = new Set(blocking.map((b) => b.key));
@@ -645,6 +692,7 @@ export async function runScriptCriticLoop(
       break;
     }
 
+    previousScriptHash = scriptHash;
     previousBlockingKeys = currentKeys;
     previousBlockingByKey = new Map(blocking.map((b) => [b.key, b]));
     fixNotes = synthesizeCriticFixNotes({

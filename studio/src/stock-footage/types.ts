@@ -5,7 +5,7 @@
 export const STOCK_FOOTAGE_PURPOSES = ['stock-search'] as const;
 export type StockFootagePurpose = (typeof STOCK_FOOTAGE_PURPOSES)[number];
 
-export const STOCK_FOOTAGE_PROVIDERS = ['pexels'] as const;
+export const STOCK_FOOTAGE_PROVIDERS = ['pexels', 'pixabay'] as const;
 export type StockFootageProvider = (typeof STOCK_FOOTAGE_PROVIDERS)[number];
 
 export type SearchClipParams = {
@@ -22,6 +22,10 @@ export type StockClip = {
   clipPath: string;
   durationSeconds: number;
   sourceId: string; // provider's own video id, for traceability
-  sourceUrl: string; // provider's page URL — Pexels doesn't require attribution, kept anyway
-  costUsd: string; // NUMERIC as string, matching UsageEvent.costUsd's DB representation — always '0.000000', Pexels is free
+  sourceUrl: string; // provider's page URL — Pexels/Pixabay attribution metadata
+  costUsd: string; // NUMERIC as string, matching UsageEvent.costUsd's DB representation — always '0.000000'
+  provider?: StockFootageProvider;
+  thumbnailUrl?: string;
+  width?: number;
+  height?: number;
 };

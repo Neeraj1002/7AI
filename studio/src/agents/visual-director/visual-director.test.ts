@@ -1,0 +1,277 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { callLLM, LLMResponse } from '../../llm';
+import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
+import type { ProductionBible } from '../../types/production-bible';
+import { buildStubVisualPlan, planVisualsForBible, splitIntoSemanticClauses } from './index';
+
+function makeApprovedBible(overrides?: Partial<ProductionBible>): ProductionBible {
+  return {
+    version: 1,
+    runId: 'vd-test-run',
+    targetSeconds: 180,
+    budgetUsd: 2.5,
+    channelProfile: {
+      offeredFormatKeys: ['chaptered-explainer'],
+      direction: { preset: 'explainer', note: 'Trace real physical mechanisms.' },
+      visual: {
+        defaultSource: 'hybrid',
+        stylePrompt: 'Architectural field-diagram illustrations on warm ivory and slate backgrounds.',
+        negativePrompt: 'no text in generated images, logos',
+      },
+      audio: { defaultVoice: 'cedar', defaultMoodTag: 'calm' },
+    },
+    storyArchitecture: {
+      hookParadox: 'A basin sinks faster than the pipes meant to drain it.',
+      centralQuestion: 'Why does pumping groundwater deform the surface below?',
+      chapters: [
+        {
+          chapterIndex: 0,
+          title: 'The Sinking Paradox',
+          causalRole: 'Establish physical stake',
+          turn: 'Clay pores collapse permanently',
+          mechanismVisualAnchor: 'Porous clay cross-section compressing as water drains',
+          factIds: [],
+          targetSeconds: 90,
+        },
+        {
+          chapterIndex: 1,
+          title: 'Slope Reversal',
+          causalRole: 'Consequence on drainage',
+          turn: 'Gravity canal reverses flow',
+          mechanismVisualAnchor: 'Cross-section of tilted drainage canal',
+          factIds: [],
+          targetSeconds: 90,
+        },
+      ],
+      verifiedAnchors: [],
+      consistencyRules: [],
+      channelMemoryApplied: [],
+    },
+    script: {
+      status: 'approved',
+      sanctionedScriptText:
+        'Every year, the ground beneath the district drops several centimeters. Water leaves the microscopic clay pores; the soil skeleton collapses permanently. Decades later, the main drainage canal actually slopes uphill.',
+      sanctionedChapters: [
+        {
+          title: 'The Sinking Paradox',
+          text: 'Every year, the ground beneath the district drops several centimeters. Water leaves the microscopic clay pores; the soil skeleton collapses permanently.',
+        },
+        {
+          title: 'Slope Reversal',
+          text: 'Decades later, the main drainage canal actually slopes uphill. Pumps must lift wastewater over the rim instead of letting gravity carry it out.',
+        },
+      ],
+      drafts: [],
+    },
+    ...overrides,
+  };
+}
+
+describe('VisualDirector clause alignment, ContinuityBible & budget rules', () => {
+  it('enforces approved script precondition', async () => {
+    const unapproved = makeApprovedBible({
+      script: { status: 'rejected', rejectionReason: 'unverified rate', drafts: [] },
+    });
+    await expect(planVisualsForBible({ bible: unapproved, stub: true })).rejects.toBeInstanceOf(
+      NonTransientStageError,
+    );
+  });
+
+  it('splits narration on semantic clauses and sentences rather than fixed word-count slices', () => {
+    const clauses = splitIntoSemanticClauses(
+      'Water leaves the microscopic clay pores; the soil skeleton collapses permanently. Pumps then lift every liter uphill.',
+    );
+    expect(clauses).toEqual([
+      'Water leaves the microscopic clay pores;',
+      'the soil skeleton collapses permanently.',
+      'Pumps then lift every liter uphill.',
+    ]);
+
+    const longClauses = splitIntoSemanticClauses(
+      'Beneath the surface lies a saturated layer of compressible clay, approximately 100 meters thick, sitting above a productive deep sand aquifer.',
+    );
+    expect(longClauses.length).toBeGreaterThanOrEqual(2);
+    expect(longClauses.every((c) => c.split(/\s+/).length <= 16)).toBe(true);
+
+    const res = buildStubVisualPlan({ bible: makeApprovedBible(), maxGenerativeVideoSeconds: 8 });
+    expect(res.visualPlan.beats.length).toBeGreaterThanOrEqual(4);
+    expect(res.generativeVideoSecondsPlanned).toBeLessThanOrEqual(8);
+    // Beat durations vary by clause length & role rather than fixed 5s intervals
+    const durations = new Set(res.visualPlan.beats.map((b) => b.estimatedDurationSec));
+    expect(durations.size).toBeGreaterThan(1);
+    // Every beat carries an explicit spokenAnchor copied from clauseText
+    for (const beat of res.visualPlan.beats) {
+      expect(beat.clauseText.startsWith(beat.spokenAnchor)).toBe(true);
+    }
+  });
+
+  it('propagates rolling ContinuityBible across chapters, deduplicates cards, and enforces video seconds cap', async () => {
+    const bible = makeApprovedBible();
+    const seenUserMessages: string[] = [];
+
+    const mockComplete = vi.fn(async (req: { messages: Array<{ content: string }> }) => {
+      const userMsg = req.messages[0]?.content ?? '';
+      seenUserMessages.push(userMsg);
+      const isCh0 = userMsg.includes('Chapter 1 of 2');
+
+      const payload = isCh0
+        ? {
+            continuityBible: {
+              paletteTokens: ['warm-ivory #F6F2E9', 'slate #1E293B'],
+              eraSetting: 'modern-aquifer-system',
+              scaleRules: ['Basin cross-section West left, East right'],
+              recurringEntities: [
+                {
+                  id: 'basin_clay_strata',
+                  label: 'Basin Clay Cross-Section',
+                  visualDescriptor: 'Layered ivory-and-slate clay strata with vertical well shaft',
+                  orientationRule: 'Left-to-right cross-section elevation',
+                  era: 'modern-aquifer-system',
+                },
+              ],
+            },
+            audioLayer: 'calm',
+            beats: [
+              {
+                clauseText: 'Every year, the ground beneath the district drops several centimeters.',
+                spokenAnchor: 'Every year, the ground beneath',
+                estimatedDurationSec: 3.1,
+                pacingIntent: 'hook-fast',
+                visualStrategy: 'generative-video',
+                cameraIntent: 'push-in', // should normalize to 'none' for generative-video
+                transitionOut: 'cut',
+                focalBox: null,
+                continuityRefs: ['basin_clay_strata'],
+                cardSpec: null,
+                videoPrompt: 'Slow cross-section time-lapse of clay layer subsiding downward',
+                videoMode: 'text-to-video',
+                videoDurationSec: 5,
+                stillPrompt: 'Cross-section of subsiding basin strata',
+                stockQuery: null,
+              },
+              {
+                clauseText: 'Water leaves the microscopic clay pores; the soil skeleton collapses permanently.',
+                spokenAnchor: 'Water leaves the microscopic clay',
+                estimatedDurationSec: 6.2,
+                pacingIntent: 'explanatory-hold',
+                visualStrategy: 'editorial-card',
+                cameraIntent: 'static-diagram',
+                transitionOut: 'dip-to-black',
+                focalBox: null,
+                continuityRefs: ['basin_clay_strata'],
+                cardSpec: {
+                  kind: 'stat-chart',
+                  title: 'Annual Surface Drop',
+                  unit: 'cm/yr',
+                  items: [
+                    { label: '1900', value: 5, displayValue: '5 cm/yr' },
+                    { label: '2020', value: 40, displayValue: '40 cm/yr', highlight: true },
+                  ],
+                },
+                videoPrompt: null,
+                videoMode: null,
+                videoDurationSec: null,
+                stillPrompt: 'Diagram of clay pore compaction',
+                stockQuery: null,
+              },
+            ],
+          }
+        : {
+            continuityBible: {
+              paletteTokens: ['warm-ivory #F6F2E9'],
+              eraSetting: 'modern-drainage-network',
+              scaleRules: ['West-to-East canal profile'],
+              recurringEntities: [
+                {
+                  id: 'grand_canal_profile',
+                  label: 'Grand Drainage Canal',
+                  visualDescriptor: 'Slate-lined open drainage channel sloping right',
+                  orientationRule: 'Left-to-right flow profile',
+                  era: 'modern-drainage-network',
+                },
+              ],
+            },
+            beats: [
+              {
+                clauseText: 'Decades later, the main drainage canal actually slopes uphill.',
+                spokenAnchor: 'Decades later, the main drainage',
+                estimatedDurationSec: 4.5,
+                pacingIntent: 'reveal-hold',
+                visualStrategy: 'generative-video', // exceeds 6s cap (5 + 4 > 6) -> downgrades to ai-still!
+                cameraIntent: 'none',
+                transitionOut: 'cut',
+                focalBox: { x0: 0.2, y0: 0.3, x1: 0.8, y1: 0.7 },
+                continuityRefs: ['basin_clay_strata', 'grand_canal_profile'],
+                cardSpec: null,
+                videoPrompt: 'Tilting drainage canal water pooling backward',
+                videoMode: 'image-to-video',
+                videoDurationSec: 4,
+                stillPrompt: 'Side elevation of drainage canal sloping uphill',
+                stockQuery: null,
+              },
+              {
+                clauseText: 'Pumps must lift wastewater over the rim instead of letting gravity carry it out.',
+                spokenAnchor: 'Pumps must lift wastewater over',
+                estimatedDurationSec: 5.5,
+                pacingIntent: 'standard',
+                visualStrategy: 'editorial-card',
+                cameraIntent: 'static-diagram',
+                transitionOut: 'cut',
+                focalBox: null,
+                continuityRefs: ['grand_canal_profile'],
+                // Exact duplicate of Ch0 stat-chart -> deduplicated to ai-still!
+                cardSpec: {
+                  kind: 'stat-chart',
+                  title: 'Annual Surface Drop',
+                  unit: 'cm/yr',
+                  items: [
+                    { label: '1900', value: 5, displayValue: '5 cm/yr' },
+                    { label: '2020', value: 40, displayValue: '40 cm/yr', highlight: true },
+                  ],
+                },
+                videoPrompt: null,
+                videoMode: null,
+                videoDurationSec: null,
+                stillPrompt: 'Pumping station lifting water over basin rim',
+                stockQuery: null,
+              },
+            ],
+          };
+
+      return {
+        text: JSON.stringify(payload),
+        provider: 'anthropic',
+        model: 'claude-sonnet-5-5',
+        usage: { inputTokens: 100, outputTokens: 200 },
+        stopReason: 'stop',
+        costUsd: '0.010000',
+      } as unknown as LLMResponse;
+    });
+
+    const result = await planVisualsForBible(
+      { bible, maxGenerativeVideoSeconds: 6 },
+      mockComplete as unknown as typeof callLLM,
+    );
+
+    expect(mockComplete).toHaveBeenCalledTimes(2);
+    // Chapter 2 prompt received the ContinuityBible from Chapter 1
+    expect(seenUserMessages[1]).toContain('basin_clay_strata');
+    expect(seenUserMessages[1]).toContain('Annual Surface Drop');
+
+    // Rolling ContinuityBible retained BOTH entities across chapters
+    expect(result.continuityBible.recurringEntities.map((e) => e.id)).toEqual([
+      'basin_clay_strata',
+      'grand_canal_profile',
+    ]);
+    expect(result.generativeVideoSecondsPlanned).toBe(5);
+    expect(result.visualPlan.beats[0].visualStrategy).toBe('generative-video');
+    expect(result.visualPlan.beats[0].cameraIntent).toBe('none');
+    // Chapter 1 beat 0 exceeded remaining 1s video budget -> downgraded to ai-still
+    expect(result.visualPlan.beats[2].visualStrategy).toBe('ai-still');
+    expect(result.visualPlan.beats[2].cameraIntent).toBe('push-in');
+    // Duplicate stat-chart on beat 3 downgraded to ai-still
+    expect(result.visualPlan.beats[3].visualStrategy).toBe('ai-still');
+    expect(result.visualPlan.beats[3].cardSpec).toBeUndefined();
+    expect(result.costUsd).toBe(0.02);
+  });
+});

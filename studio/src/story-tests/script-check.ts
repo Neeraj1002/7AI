@@ -7,6 +7,9 @@ import type { ColdReaderReply, PromiseMatchReply, ScriptCheckReasonCode } from '
 
 export type SwipeScope = 'early-only' | 'full-script';
 
+/** Swipes at or past this script percentage are treated as late-script polish notes in Critic Loop when opening/promise pass. */
+export const LATE_SWIPE_POLISH_PERCENT = 65;
+
 export type SwipePosition =
   | { kind: 'none' }
   | { kind: 'not_found' }

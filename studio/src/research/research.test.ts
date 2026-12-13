@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { runDeterministicScriptAudit } from '../agents/script-review/critic-loop';
 import { AUTHORIZED_EXCERPT_PRODUCER } from '../content-evidence/fetcher';
 import type { LLMResponse } from '../llm';
 import { TransientStageError } from '../run-pipeline/retry-with-backoff';
@@ -133,5 +134,51 @@ describe('research grounding module', () => {
     });
     expect(wrapped).toContain('<untrusted_source_excerpt id="source-1" source="https://example.com">');
     expect(wrapped).toContain('</untrusted_source_excerpt>');
+  });
+
+  it('preserves grounded ranges, hedges, and dates in researchDossierToEvidencePacket without false SR-1/SR-8', () => {
+    const packet = researchDossierToEvidencePacket({
+      version: 1,
+      topic: 'Basin drainage tunnel',
+      narrativeBrief: 'Engineers built deep drainage tunnels across the basin.',
+      factPolicy: 'brief-only',
+      verifiedFacts: [
+        {
+          id: 'grounded-fact-1',
+          claim: 'The main tunnel stretches roughly 62 to 63 kilometers underground.',
+          value: '62-63',
+          unit: 'km',
+          sourceCitation: 'Engineering Digest',
+          uncertain: false,
+          origin: 'search-grounding',
+        },
+        {
+          id: 'grounded-fact-2',
+          claim: 'The monument column stands 36 meters tall.',
+          value: '36',
+          unit: 'meters',
+          date: '1910',
+          sourceCitation: 'Survey Archive',
+          uncertain: false,
+          origin: 'search-grounding',
+        },
+      ],
+      sources: [{ id: 'source-1', citation: 'Engineering Digest', status: 'grounded-snippet' }],
+      openQuestions: [],
+      gaps: [],
+      groundingUsed: true,
+      costUsd: 0.001,
+    });
+
+    expect(packet.briefText).toContain('date 1910');
+    const audit = runDeterministicScriptAudit({
+      scriptOutput: {
+        scriptText:
+          'Completed in 1910, the 36-meter column sits above a tunnel stretching roughly 62 to 63 kilometers.',
+      },
+      briefText: packet.briefText,
+      factPolicy: 'brief-only',
+    });
+    expect(audit.blockingIssues).toEqual([]);
   });
 });

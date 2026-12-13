@@ -246,21 +246,39 @@ async function extractSampleFramesBase64(
 ): Promise<{ framesBase64: string[]; uniqueTimestamps: number[] }> {
   const points = timestamps ?? FRAME_REVIEW_SAMPLE_FRACTIONS.map((f) => durationSeconds * f);
   const extracted: Array<{ dataBase64: string; timestampSec: number; frameIndex: number; reason: string }> = [];
+  const safeMaxTs = Math.max(0, durationSeconds - 0.25);
   for (const [index, point] of points.entries()) {
-    const timestamp = Math.max(0, point);
+    let timestamp = Math.max(0, Math.min(point, safeMaxTs));
     const framePath = `${videoPath}.frame${index}.jpg`;
-    await execFileAsync(env.FFMPEG_PATH, [
-      "-y",
-      "-ss",
-      timestamp.toFixed(2),
-      "-i",
-      videoPath,
-      "-frames:v",
-      "1",
-      "-q:v",
-      "3",
-      framePath,
-    ]);
+    try {
+      await execFileAsync(env.FFMPEG_PATH, [
+        "-y",
+        "-ss",
+        timestamp.toFixed(2),
+        "-i",
+        videoPath,
+        "-frames:v",
+        "1",
+        "-q:v",
+        "3",
+        framePath,
+      ]);
+    } catch (err) {
+      if (timestamp <= 0) throw err;
+      timestamp = Math.max(0, timestamp - 0.5);
+      await execFileAsync(env.FFMPEG_PATH, [
+        "-y",
+        "-ss",
+        timestamp.toFixed(2),
+        "-i",
+        videoPath,
+        "-frames:v",
+        "1",
+        "-q:v",
+        "3",
+        framePath,
+      ]);
+    }
     const buffer = await fs.readFile(framePath);
     extracted.push({
       dataBase64: buffer.toString("base64"),

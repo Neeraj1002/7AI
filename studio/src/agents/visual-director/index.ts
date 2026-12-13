@@ -1,0 +1,640 @@
+import { resolveChannelConfig } from '../../channel-profile/resolve';
+import {
+  EditorialCardSpecSchema,
+  validateCardLayout,
+  type EditorialCardSpec,
+} from '../../editorial-cards';
+import {
+  buildJsonRepairMessages,
+  callLLM,
+  CallLedger,
+  describeJsonError,
+  extractJsonObjectText,
+  LLMCutOffError,
+  type LLMResponse,
+  type RetryGuard,
+} from '../../llm';
+import { buildVisualDirectorSystemPrompt } from '../../prompts/system-prompts';
+import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
+import type {
+  ProductionBible,
+  VisualPlan,
+  VisualPlanBeat,
+} from '../../types/production-bible';
+import type { AiVideoModelKey } from '../../ai-video/types';
+import { AUDIO_LAYERS, type AudioLayer } from '../video-generation/plan';
+import {
+  mergeContinuityBible,
+  VisualDirectorChapterReplySchema,
+  type CameraIntent,
+  type ContinuityBible,
+  type TransitionOut,
+  type VisualDirectorBeatReply,
+  type VisualDirectorChapterReply,
+  type VisualStrategy,
+} from './schema';
+
+export * from './schema';
+
+const DEFAULT_GENERATIVE_VIDEO_FRACTION = 0.22;
+const DEFAULT_VIDEO_CLIP_SEC = 4;
+
+export type PlanVisualsParams = {
+  bible: ProductionBible;
+  maxGenerativeVideoSeconds?: number;
+  defaultVideoModel?: AiVideoModelKey;
+  audioLayerOverride?: AudioLayer;
+  briefVisualDirectives?: string[];
+  stub?: boolean;
+  retryGuard?: RetryGuard;
+  beforeCall?: () => Promise<void>;
+  onCall?: (llm: LLMResponse, chapterIndex: number) => Promise<void>;
+};
+
+export type PlanVisualsResult = {
+  visualPlan: VisualPlan;
+  continuityBible: ContinuityBible;
+  calls: LLMResponse[];
+  costUsd: number;
+  generativeVideoSecondsPlanned: number;
+};
+
+function sumCallsUsd(calls: LLMResponse[]): number {
+  return calls.reduce((sum, llm) => {
+    const prior = (llm.priorAttempts ?? []).reduce((pSum, a) => pSum + Number(a.costUsd || 0), 0);
+    return sum + Number(llm.costUsd || 0) + prior;
+  }, 0);
+}
+
+function splitLongSegmentAtNaturalBoundary(seg: string, maxWords = 16): string[] {
+  const words = seg.split(/\s+/).filter(Boolean);
+  if (words.length <= maxWords) return [seg];
+
+  const conjunctionParts = seg
+    .split(/,\s+(?=(?:but|so|yet|while|because|which|where|until|although|though|and|with)\b)/i)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (
+    conjunctionParts.length > 1 &&
+    conjunctionParts.every((p) => p.split(/\s+/).length >= 4)
+  ) {
+    return conjunctionParts.flatMap((p) => splitLongSegmentAtNaturalBoundary(p, maxWords));
+  }
+
+  // Fall back to the comma boundary closest to the midpoint where both clauses have >= 4 words
+  const commaMatches = [...seg.matchAll(/,\s+/g)];
+  if (commaMatches.length > 0) {
+    const midChar = seg.length / 2;
+    let bestIdx = -1;
+    let bestLen = 0;
+    let bestDist = Infinity;
+    for (const m of commaMatches) {
+      if (m.index === undefined) continue;
+      const left = seg.slice(0, m.index + 1).trim();
+      const right = seg.slice(m.index + m[0].length).trim();
+      if (left.split(/\s+/).length < 4 || right.split(/\s+/).length < 4) continue;
+      const dist = Math.abs(m.index - midChar);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = m.index;
+        bestLen = m[0].length;
+      }
+    }
+    if (bestIdx >= 0) {
+      const left = seg.slice(0, bestIdx + 1).trim();
+      const right = seg.slice(bestIdx + bestLen).trim();
+      return [
+        ...splitLongSegmentAtNaturalBoundary(left, maxWords),
+        ...splitLongSegmentAtNaturalBoundary(right, maxWords),
+      ];
+    }
+  }
+
+  return [seg];
+}
+
+/**
+ * Splits spoken chapter text into variable-length semantic clauses along sentence
+ * boundaries and natural clause punctuation (never uniform word-count buckets).
+ */
+export function splitIntoSemanticClauses(text: string): string[] {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized) return [];
+
+  const rawSentences = normalized.match(/[^.!?…]+(?:[.!?…]+["'”’)\]]*|$)/g) ?? [normalized];
+  const clauses: string[] = [];
+
+  for (const raw of rawSentences) {
+    const sentence = raw.trim();
+    if (!sentence) continue;
+    // Always split on explicit semicolon / em-dash pauses when each half has >= 3 words
+    const strongSplit = sentence
+      .split(/(?<=[;—–])\s+/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const segments =
+      strongSplit.length > 1 && strongSplit.every((p) => p.split(/\s+/).length >= 3)
+        ? strongSplit
+        : [sentence];
+
+    for (const seg of segments) {
+      clauses.push(...splitLongSegmentAtNaturalBoundary(seg, 16));
+    }
+  }
+
+  return clauses.filter(Boolean);
+}
+
+export function extractSpokenAnchor(clauseText: string, maxWords = 5): string {
+  const words = clauseText.trim().split(/\s+/).filter(Boolean);
+  return words.slice(0, Math.min(maxWords, Math.max(1, words.length))).join(' ');
+}
+
+function estimateClauseDurationSec(clauseText: string, isHook: boolean): number {
+  const words = clauseText.trim().split(/\s+/).filter(Boolean).length;
+  const rawSec = words / 2.6;
+  if (isHook) {
+    return Number(Math.max(2.2, Math.min(4.5, rawSec)).toFixed(2));
+  }
+  return Number(Math.max(2.4, Math.min(6.8, rawSec)).toFixed(2));
+}
+
+function deriveInitialContinuityBible(bible: ProductionBible): ContinuityBible {
+  const style = bible.channelProfile.visual?.stylePrompt?.trim();
+  const tokens: string[] = [];
+  if (style) {
+    tokens.push(style);
+  }
+  return {
+    paletteTokens: tokens,
+    eraSetting: 'present-day',
+    eraProgression: [],
+    scaleRules: ['Preserve consistent spatial elevation orientation and real-world scale cues across chapters'],
+    recurringEntities: [],
+  };
+}
+
+function cardFingerprint(card: EditorialCardSpec): string {
+  return JSON.stringify(card);
+}
+
+function normalizeFocalBox(
+  box: VisualDirectorBeatReply['focalBox'],
+): { x0: number; y0: number; x1: number; y1: number } | undefined {
+  if (!box) return undefined;
+  const clamp = (v: number) => Math.max(0, Math.min(1, v));
+  const x0 = clamp(box.x0);
+  const y0 = clamp(box.y0);
+  const x1 = clamp(box.x1);
+  const y1 = clamp(box.y1);
+  return {
+    x0: Math.min(x0, x1),
+    y0: Math.min(y0, y1),
+    x1: Math.max(x0, x1),
+    y1: Math.max(y0, y1),
+  };
+}
+
+function buildChapterUserMessage(params: {
+  bible: ProductionBible;
+  chapterIndex: number;
+  chapterCount: number;
+  chapterTitle: string;
+  chapterText: string;
+  continuityBible: ContinuityBible;
+  remainingVideoBudgetSec: number;
+  emittedCardsSummary: string[];
+  briefVisualDirectives?: string[];
+  isFirstChapter: boolean;
+}): string {
+  const arch = params.bible.storyArchitecture;
+  const chapterArch = arch?.chapters.find((c) => c.chapterIndex === params.chapterIndex);
+  const memory = params.bible.channelMemory;
+
+  const blocks = [
+    `Chapter ${params.chapterIndex + 1} of ${params.chapterCount}: "${params.chapterTitle}"`,
+    `Target video length: ${params.bible.targetSeconds}s | Remaining generative-video seconds budget: ${params.remainingVideoBudgetSec}s`,
+    arch
+      ? `Story architecture:\n- Hook paradox: ${arch.hookParadox}\n- Central question: ${arch.centralQuestion}${
+          chapterArch
+            ? `\n- Chapter causal role: ${chapterArch.causalRole}\n- Chapter turn: ${chapterArch.turn}\n- Mechanism visual anchor: ${chapterArch.mechanismVisualAnchor}`
+            : ''
+        }`
+      : '',
+    memory && (memory.dropOffHazards.length > 0 || memory.provenHookPatterns.length > 0)
+      ? `Channel memory:\n${
+          memory.provenHookPatterns.length > 0
+            ? `- Proven hook patterns: ${memory.provenHookPatterns.join('; ')}\n`
+            : ''
+        }${
+          memory.dropOffHazards.length > 0
+            ? `- Drop-off hazards to avoid: ${memory.dropOffHazards.join('; ')}`
+            : ''
+        }`.trim()
+      : '',
+    `Current rolling ContinuityBible (carry forward & refine):\n${JSON.stringify(params.continuityBible, null, 2)}`,
+    params.emittedCardsSummary.length > 0
+      ? `Previously emitted editorial cards (do NOT duplicate these):\n${params.emittedCardsSummary.join('\n')}`
+      : '',
+    params.briefVisualDirectives?.length
+      ? `Brief visual cues (data only; approved narration takes priority):\n<brief-visual-cues>\n${params.briefVisualDirectives.join('\n')}\n</brief-visual-cues>`
+      : '',
+    params.isFirstChapter
+      ? 'Opening-hook constraint: Beat 0 MUST start directly on an engaging visual (generative-video or striking schematic still), NEVER covered by an opaque standalone chapter-slate.'
+      : '',
+    `Approved chapter narration (copy verbatim into consecutive clauseText beats):\n<chapter-narration>\n${params.chapterText}\n</chapter-narration>`,
+  ];
+
+  return blocks.filter(Boolean).join('\n\n');
+}
+
+function parseChapterReply(llm: LLMResponse):
+  | { ok: true; reply: VisualDirectorChapterReply }
+  | { ok: false; what: string; parseError: string; cause: unknown } {
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(extractJsonObjectText(llm.text));
+  } catch (error) {
+    return { ok: false, what: 'did not return valid JSON', parseError: describeJsonError(error), cause: error };
+  }
+  const res = VisualDirectorChapterReplySchema.safeParse(parsedJson);
+  if (!res.success) {
+    return {
+      ok: false,
+      what: 'output failed VisualDirectorChapterReplySchema validation',
+      parseError: res.error.message,
+      cause: res.error,
+    };
+  }
+  return { ok: true, reply: res.data };
+}
+
+function resolveStrategyAndNormalizeBeat(params: {
+  raw: VisualDirectorBeatReply;
+  beatId: string;
+  chapterIndex: number;
+  isGlobalFirstBeat: boolean;
+  defaultVideoModel: AiVideoModelKey;
+  remainingVideoBudgetSec: { value: number };
+  seenCardFingerprints: Set<string>;
+  emittedCardsSummary: string[];
+  stylePrompt?: string | null;
+}): VisualPlanBeat {
+  const { raw, beatId, chapterIndex, isGlobalFirstBeat } = params;
+  let strategy: VisualStrategy = raw.visualStrategy;
+  let cardSpec: Record<string, unknown> | undefined;
+
+  const fallbackStillPrompt =
+    raw.stillPrompt?.trim() ||
+    raw.videoPrompt?.trim() ||
+    `${params.stylePrompt ? `${params.stylePrompt}. ` : ''}Clean elevation diagram illustrating: ${raw.clauseText.slice(0, 140)}`;
+
+  if (strategy === 'editorial-card') {
+    const parsedCard = raw.cardSpec ? EditorialCardSpecSchema.safeParse(raw.cardSpec) : null;
+    if (!parsedCard || !parsedCard.success) {
+      strategy = 'ai-still';
+    } else {
+      const card = parsedCard.data;
+      const layout = validateCardLayout(card, { format: 'long' });
+      const fp = cardFingerprint(card);
+      const isOpaqueHookBlocker =
+        isGlobalFirstBeat && card.kind === 'chapter-slate' && (card.compositeMode ?? 'standalone') === 'standalone';
+      if (!layout.ok || params.seenCardFingerprints.has(fp) || isOpaqueHookBlocker) {
+        strategy = 'ai-still';
+      } else {
+        params.seenCardFingerprints.add(fp);
+        params.emittedCardsSummary.push(`- ${card.kind}: ${'title' in card && card.title ? card.title : beatId}`);
+        cardSpec = card as unknown as Record<string, unknown>;
+      }
+    }
+  }
+
+  let videoDurationSec: number | undefined;
+  let videoMode: 'text-to-video' | 'image-to-video' | undefined;
+  let videoPrompt: string | undefined;
+
+  if (strategy === 'generative-video') {
+    const requestedDur = Math.max(4, Math.min(6, Math.round(raw.videoDurationSec ?? DEFAULT_VIDEO_CLIP_SEC)));
+    if (params.remainingVideoBudgetSec.value >= requestedDur) {
+      params.remainingVideoBudgetSec.value -= requestedDur;
+      videoDurationSec = requestedDur;
+      videoMode = raw.videoMode ?? (raw.stillPrompt ? 'image-to-video' : 'text-to-video');
+      videoPrompt = raw.videoPrompt?.trim() || fallbackStillPrompt;
+    } else {
+      strategy = 'ai-still';
+    }
+  }
+
+  if (strategy === 'stock-clip' && !raw.stockQuery?.trim()) {
+    strategy = 'ai-still';
+  }
+
+  let cameraIntent: CameraIntent = raw.cameraIntent;
+  if (strategy === 'generative-video') {
+    cameraIntent = 'none';
+  } else if (strategy === 'editorial-card' && cameraIntent === 'none') {
+    cameraIntent = 'static-diagram';
+  } else if (strategy === 'ai-still' && cameraIntent === 'none') {
+    cameraIntent = raw.focalBox ? 'push-in' : 'static-diagram';
+  }
+
+  const transitionOut: TransitionOut = raw.transitionOut;
+  const focalBox = normalizeFocalBox(raw.focalBox);
+  const anchorWords = extractSpokenAnchor(raw.clauseText);
+
+  return {
+    beatId,
+    chapterIndex,
+    clauseText: raw.clauseText,
+    spokenAnchor: raw.spokenAnchor.trim() || anchorWords,
+    visualStrategy: strategy,
+    cameraIntent,
+    transitionOut,
+    pacingIntent: raw.pacingIntent,
+    estimatedDurationSec: raw.estimatedDurationSec,
+    ...(focalBox && { focalBox }),
+    ...(raw.continuityRefs.length > 0 && { continuityRefs: raw.continuityRefs }),
+    ...(cardSpec && { cardSpec }),
+    ...(videoPrompt && { videoPrompt }),
+    ...(videoMode && { videoMode }),
+    ...(videoDurationSec !== undefined && { videoDurationSec }),
+    ...(strategy === 'generative-video' && { videoModel: raw.videoModel ?? params.defaultVideoModel }),
+    stillPrompt: fallbackStillPrompt,
+    ...(strategy === 'stock-clip' && raw.stockQuery?.trim() ? { stockQuery: raw.stockQuery.trim() } : {}),
+  };
+}
+
+export function buildStubVisualPlan(params: PlanVisualsParams): PlanVisualsResult {
+  const { bible } = params;
+  if (bible.script?.status !== 'approved') {
+    throw new NonTransientStageError(
+      `VisualDirector requires an approved script (current status: '${bible.script?.status ?? 'missing'}').`,
+    );
+  }
+
+  const chapters =
+    bible.script.sanctionedChapters && bible.script.sanctionedChapters.length > 0
+      ? bible.script.sanctionedChapters
+      : [{ title: 'Chapter 1', text: bible.script.sanctionedScriptText ?? '' }];
+
+  const config = resolveChannelConfig({
+    profile: bible.channelProfile,
+    runOverrideTargetSeconds: bible.targetSeconds,
+    runOverrideVideoKind: 'long',
+    formatKey: 'chaptered-explainer',
+  });
+
+  const maxVideoSec =
+    params.maxGenerativeVideoSeconds ??
+    Math.max(8, Math.round(bible.targetSeconds * DEFAULT_GENERATIVE_VIDEO_FRACTION));
+  let remainingVideoSec = maxVideoSec;
+  const defaultVideoModel = params.defaultVideoModel ?? 'veo-lite';
+
+  let continuityBible = deriveInitialContinuityBible(bible);
+  const beats: VisualPlanBeat[] = [];
+  let generativeVideoSecondsPlanned = 0;
+
+  for (let ci = 0; ci < chapters.length; ci += 1) {
+    const ch = chapters[ci];
+    const clauses = splitIntoSemanticClauses(ch.text);
+    const chapterArch = bible.storyArchitecture?.chapters.find((c) => c.chapterIndex === ci);
+    const entityId = `chapter_${ci}_system`;
+    continuityBible = mergeContinuityBible(
+      continuityBible,
+      {
+        paletteTokens: config.visualStylePrompt ? [config.visualStylePrompt] : ['clean technical schematic'],
+        eraSetting: ci === 0 ? 'initial-state' : 'system-evolution',
+        scaleRules: continuityBible.scaleRules,
+        recurringEntities: [
+          {
+            id: entityId,
+            label: ch.title,
+            visualDescriptor:
+              chapterArch?.mechanismVisualAnchor ?? `Cross-section diagram representing ${ch.title}`,
+            orientationRule: 'Consistent left-to-right elevation view across chapters',
+            era: ci === 0 ? 'initial-state' : 'system-evolution',
+          },
+        ],
+      },
+      ci,
+    );
+
+    clauses.forEach((clauseText, bi) => {
+      const beatId = `${ci}:${bi}`;
+      const isGlobalFirst = ci === 0 && bi === 0;
+      const isMechanismTurn = bi === Math.floor(clauses.length / 2);
+      const wantsVideo = (isGlobalFirst || isMechanismTurn) && remainingVideoSec >= DEFAULT_VIDEO_CLIP_SEC;
+
+      let visualStrategy: VisualStrategy = 'ai-still';
+      let cameraIntent: CameraIntent = isGlobalFirst ? 'push-in' : 'static-diagram';
+      const transitionOut: TransitionOut =
+        bi === clauses.length - 1 && ci < chapters.length - 1 ? 'dip-to-black' : 'cut';
+
+      if (wantsVideo) {
+        visualStrategy = 'generative-video';
+        cameraIntent = 'none';
+        remainingVideoSec -= DEFAULT_VIDEO_CLIP_SEC;
+        generativeVideoSecondsPlanned += DEFAULT_VIDEO_CLIP_SEC;
+      } else if (bi === clauses.length - 1 && clauses.length >= 3) {
+        cameraIntent = 'pull-out';
+      } else if (/where|shift|edge|pressure|layer/i.test(clauseText)) {
+        cameraIntent = 'pan-to-focal';
+      }
+
+      const estimatedDurationSec = estimateClauseDurationSec(clauseText, isGlobalFirst);
+      const stillPrompt = `Clean schematic cross-section for ${ch.title}: ${clauseText.slice(0, 140)}`;
+
+      beats.push({
+        beatId,
+        chapterIndex: ci,
+        clauseText,
+        spokenAnchor: extractSpokenAnchor(clauseText),
+        visualStrategy,
+        cameraIntent,
+        transitionOut,
+        pacingIntent: isGlobalFirst ? 'hook-fast' : isMechanismTurn ? 'explanatory-hold' : 'standard',
+        estimatedDurationSec,
+        continuityRefs: [entityId],
+        ...(visualStrategy === 'generative-video' && {
+          videoPrompt: `Smooth silent physical motion showing ${chapterArch?.mechanismVisualAnchor ?? clauseText.slice(0, 120)}`,
+          videoMode: isGlobalFirst ? ('text-to-video' as const) : ('image-to-video' as const),
+          videoDurationSec: DEFAULT_VIDEO_CLIP_SEC,
+          videoModel: defaultVideoModel,
+        }),
+        stillPrompt,
+      });
+    });
+  }
+
+  const audioLayer: AudioLayer =
+    params.audioLayerOverride ??
+    ((AUDIO_LAYERS as readonly string[]).includes(config.audioDefaultMoodTag ?? '')
+      ? (config.audioDefaultMoodTag as AudioLayer)
+      : 'calm');
+
+  const visualPlan: VisualPlan = {
+    continuityBible: continuityBible as unknown as Record<string, unknown>,
+    audioDirection: { audioLayer },
+    beats,
+  };
+
+  return {
+    visualPlan,
+    continuityBible,
+    calls: [],
+    costUsd: 0,
+    generativeVideoSecondsPlanned,
+  };
+}
+
+export async function planVisualsForBible(
+  params: PlanVisualsParams,
+  complete: typeof callLLM = callLLM,
+): Promise<PlanVisualsResult> {
+  const { bible } = params;
+  const approvedScript = bible.script;
+  if (approvedScript?.status !== 'approved') {
+    throw new NonTransientStageError(
+      `VisualDirector requires an approved script (current status: '${approvedScript?.status ?? 'missing'}').`,
+    );
+  }
+  if (params.stub) {
+    return buildStubVisualPlan(params);
+  }
+
+  const chapters =
+    approvedScript.sanctionedChapters && approvedScript.sanctionedChapters.length > 0
+      ? approvedScript.sanctionedChapters
+      : [{ title: 'Chapter 1', text: approvedScript.sanctionedScriptText ?? '' }];
+  if (chapters.every((c) => !c.text.trim())) {
+    throw new NonTransientStageError('VisualDirector received an approved script with empty narration text.');
+  }
+
+  const config = resolveChannelConfig({
+    profile: bible.channelProfile,
+    runOverrideTargetSeconds: bible.targetSeconds,
+    runOverrideVideoKind: 'long',
+    formatKey: 'chaptered-explainer',
+  });
+  const audioLayerOverride =
+    params.audioLayerOverride ??
+    ((AUDIO_LAYERS as readonly string[]).includes(config.audioDefaultMoodTag ?? '')
+      ? (config.audioDefaultMoodTag as AudioLayer)
+      : undefined);
+
+  const system = buildVisualDirectorSystemPrompt({
+    direction: config.direction,
+    visualStyle: config.visualStylePrompt,
+    visualNegativePrompt: config.visualNegativePrompt,
+    audioLayerOverride,
+  });
+
+  const maxVideoSec =
+    params.maxGenerativeVideoSeconds ??
+    Math.max(8, Math.round(bible.targetSeconds * DEFAULT_GENERATIVE_VIDEO_FRACTION));
+  const remainingVideoBudgetSec = { value: maxVideoSec };
+  const defaultVideoModel = params.defaultVideoModel ?? 'veo-lite';
+
+  let continuityBible = deriveInitialContinuityBible(bible);
+  let resolvedAudioLayer: AudioLayer = audioLayerOverride ?? 'calm';
+  const allBeats: VisualPlanBeat[] = [];
+  const calls: LLMResponse[] = [];
+  const seenCardFingerprints = new Set<string>();
+  const emittedCardsSummary: string[] = [];
+
+  for (let ci = 0; ci < chapters.length; ci += 1) {
+    const ch = chapters[ci];
+    const userMessage = buildChapterUserMessage({
+      bible,
+      chapterIndex: ci,
+      chapterCount: chapters.length,
+      chapterTitle: ch.title,
+      chapterText: ch.text,
+      continuityBible,
+      remainingVideoBudgetSec: remainingVideoBudgetSec.value,
+      emittedCardsSummary,
+      briefVisualDirectives: params.briefVisualDirectives,
+      isFirstChapter: ci === 0,
+    });
+
+    const ledger = new CallLedger({ guard: params.retryGuard });
+    const invoke = async (messages: Array<{ role: 'user' | 'assistant'; content: string }>): Promise<LLMResponse> => {
+      await params.beforeCall?.();
+      try {
+        const llm = await complete({
+          purpose: 'visual-director',
+          system,
+          messages,
+          ledger,
+        });
+        calls.push(llm);
+        await params.onCall?.(llm, ci);
+        return llm;
+      } catch (error) {
+        if (error instanceof LLMCutOffError) {
+          calls.push(error.response);
+          await params.onCall?.(error.response, ci);
+        }
+        throw error;
+      }
+    };
+
+    const first = await invoke([{ role: 'user', content: userMessage }]);
+    let parsed = parseChapterReply(first);
+    if (!parsed.ok) {
+      const taken = await ledger.take('visual-director', 'bad-json');
+      if (!taken.ok) {
+        throw new NonTransientStageError(
+          `VisualDirector chapter ${ci + 1} reply could not be parsed: ${parsed.parseError}`,
+          parsed.cause,
+        );
+      }
+      const second = await invoke(
+        buildJsonRepairMessages(userMessage, { what: parsed.what, parseError: parsed.parseError }, first.text),
+      );
+      parsed = parseChapterReply(second);
+      if (!parsed.ok) {
+        throw new NonTransientStageError(
+          `VisualDirector chapter ${ci + 1} reply failed schema validation after repair: ${parsed.parseError}`,
+          parsed.cause,
+        );
+      }
+    }
+
+    const reply = parsed.reply;
+    continuityBible = mergeContinuityBible(continuityBible, reply.continuityBible, ci);
+    if (ci === 0 && reply.audioLayer && audioLayerOverride === undefined) {
+      resolvedAudioLayer = reply.audioLayer;
+    }
+
+    reply.beats.forEach((rawBeat, bi) => {
+      const beat = resolveStrategyAndNormalizeBeat({
+        raw: rawBeat,
+        beatId: `${ci}:${bi}`,
+        chapterIndex: ci,
+        isGlobalFirstBeat: ci === 0 && bi === 0,
+        defaultVideoModel,
+        remainingVideoBudgetSec,
+        seenCardFingerprints,
+        emittedCardsSummary,
+        stylePrompt: config.visualStylePrompt,
+      });
+      allBeats.push(beat);
+    });
+  }
+
+  const generativeVideoSecondsPlanned = maxVideoSec - remainingVideoBudgetSec.value;
+  const visualPlan: VisualPlan = {
+    continuityBible: continuityBible as unknown as Record<string, unknown>,
+    audioDirection: { audioLayer: resolvedAudioLayer },
+    beats: allBeats,
+  };
+
+  return {
+    visualPlan,
+    continuityBible,
+    calls,
+    costUsd: Number(sumCallsUsd(calls).toFixed(6)),
+    generativeVideoSecondsPlanned,
+  };
+}

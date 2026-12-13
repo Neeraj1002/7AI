@@ -21,6 +21,7 @@ import {
   layoutMapLabels,
   projectToMapViewport,
 } from '../math';
+import { buildProjectedVectorMapLayers } from '../map-geometry';
 import type { ExplainerWordTiming } from '../types';
 
 const SANS_FONT = `'Montserrat ExtraBold', 'Montserrat', 'Segoe UI', system-ui, sans-serif`;
@@ -34,16 +35,6 @@ function hexToRgba(hex: string, alpha: number): string {
   const b = parseInt(clean.slice(4, 6), 16);
   return `rgba(${r}, ${g}, ${b}, ${clamp(alpha, 0, 1).toFixed(3)})`;
 }
-
-// Simplified continental polygons (lon, lat) used only when zoomed out wide enough to show continents
-const LANDMASS_POLYGONS: ReadonlyArray<ReadonlyArray<readonly [number, number]>> = [
-  [[-168, 65], [-140, 70], [-95, 72], [-55, 52], [-75, 35], [-82, 25], [-98, 18], [-115, 30], [-125, 48]],
-  [[-80, 10], [-60, 10], [-35, -6], [-42, -23], [-68, -54], [-75, -45], [-81, -5]],
-  [[-10, 36], [-9, 43], [2, 51], [10, 58], [28, 70], [42, 66], [40, 45], [26, 38], [12, 42]],
-  [[-17, 15], [-6, 36], [32, 31], [43, 12], [51, 12], [40, -10], [28, -33], [18, -34], [12, -6], [-8, 5]],
-  [[40, 42], [42, 66], [105, 74], [170, 66], [142, 45], [122, 30], [105, 10], [78, 8], [60, 24]],
-  [[114, -22], [130, -12], [142, -11], [153, -28], [146, -38], [130, -32], [115, -34]],
-];
 
 const CardPlate: React.FC<{
   palette: EditorialCardPalette;
@@ -663,8 +654,9 @@ const MapRouteView: React.FC<{
   const frame = useCurrentFrame();
   const { fps, durationInFrames } = useVideoConfig();
 
-  const plateW = compositeMode === 'over-still' ? Math.round(width * 0.84) - 92 : Math.round(width * 0.944) - 112;
-  const plateH = compositeMode === 'over-still' ? Math.round(height * 0.83) - 76 : Math.round(height * 0.944) - 88;
+  const inset = Math.round(Math.min(width, height) * 0.028);
+  const plateW = compositeMode === 'over-still' ? Math.round(width * 0.84) - 92 : width - 2 * inset - 112;
+  const plateH = compositeMode === 'over-still' ? Math.round(height * 0.83) - 76 : height - 2 * inset - 88;
   const headerH = card.title ? 88 : 16;
   const mapW = Math.max(400, plateW);
   const mapH = Math.max(260, plateH - headerH - 12);
@@ -723,7 +715,38 @@ const MapRouteView: React.FC<{
     extrapolateRight: 'clamp',
   });
 
-  const showLandmasses = bounds.maxLon - bounds.minLon > 18;
+  const vectorLayers = React.useMemo(
+    () => buildProjectedVectorMapLayers(bounds),
+    [bounds],
+  );
+  const needsRegionalLocator = !vectorLayers.hasCoastlineInView && vectorLayers.borderPaths.length === 0;
+  const overviewW = 248;
+  const overviewH = 152;
+  const regionalLocator = React.useMemo(() => {
+    if (!needsRegionalLocator || card.waypoints.length === 0) return null;
+    const overviewBounds = computeMapViewport(card.waypoints, overviewW, overviewH, {
+      minLatSpanDeg: 18,
+      minLonSpanDeg: 24,
+    });
+    const layers = buildProjectedVectorMapLayers(overviewBounds);
+    const tl = projectToMapViewport(bounds.maxLat, bounds.minLon, overviewBounds);
+    const br = projectToMapViewport(bounds.minLat, bounds.maxLon, overviewBounds);
+    const centerPt = projectToMapViewport(bounds.centerLat, bounds.centerLon, overviewBounds);
+    const topLeftBlocked =
+      projected.some((p) => p.x < overviewW + 52 && p.y < overviewH + 44) ||
+      labels.some((lbl) => lbl.boxX < overviewW + 44 && lbl.boxY < overviewH + 40);
+    return {
+      bounds: overviewBounds,
+      layers,
+      boxX: Math.max(2, Math.min(overviewW - 14, Math.min(tl.x, br.x))),
+      boxY: Math.max(2, Math.min(overviewH - 14, Math.min(tl.y, br.y))),
+      boxW: Math.max(12, Math.abs(br.x - tl.x)),
+      boxH: Math.max(10, Math.abs(br.y - tl.y)),
+      centerPt,
+      insetX: 18,
+      insetY: topLeftBlocked ? Math.max(18, mapH - overviewH - 42) : 18,
+    };
+  }, [needsRegionalLocator, card.waypoints, bounds, projected, labels, mapH]);
   const coordDecimals = bounds.gridStepDeg < 0.5 ? 2 : bounds.gridStepDeg < 2 ? 1 : 0;
 
   return (
@@ -766,10 +789,40 @@ const MapRouteView: React.FC<{
           borderRadius: 14,
           overflow: 'hidden',
           border: `1.5px solid ${palette.border}`,
-          backgroundColor: hexToRgba(palette.surface, 0.55),
+          backgroundColor: '#DCE8F2',
         }}
       >
-        <svg width={mapW} height={mapH} viewBox={`0 0 ${mapW} ${mapH}`} style={{ display: 'block' }}>
+        <svg
+          width={mapW}
+          height={mapH}
+          viewBox={`0 0 ${mapW} ${mapH}`}
+          preserveAspectRatio="xMidYMid slice"
+          style={{ width: '100%', height: '100%', display: 'block' }}
+        >
+          {/* Offline Natural Earth 1:50m land polygons & coastlines */}
+          {vectorLayers.landPaths.map((d, li) => (
+            <path
+              key={`ne-land-${li}`}
+              d={d}
+              fill={palette.surface}
+              stroke={hexToRgba(palette.muted, 0.62)}
+              strokeWidth={1.6}
+              strokeLinejoin="round"
+            />
+          ))}
+
+          {/* Offline Natural Earth country borders */}
+          {vectorLayers.borderPaths.map((d, bi) => (
+            <path
+              key={`ne-border-${bi}`}
+              d={d}
+              fill="none"
+              stroke={hexToRgba(palette.muted, 0.45)}
+              strokeWidth={1.25}
+              strokeDasharray="5 4"
+            />
+          ))}
+
           {/* Coordinate graticule */}
           {lonLines.map((lon) => {
             const { x } = projectToMapViewport(bounds.centerLat, lon, bounds);
@@ -824,28 +877,8 @@ const MapRouteView: React.FC<{
             );
           })}
 
-          {/* Continental landmass vectors when viewport spans multi-country scale */}
-          {showLandmasses &&
-            LANDMASS_POLYGONS.map((poly, pi) => {
-              const pts = poly
-                .map(([lon, lat]) => {
-                  const { x, y } = projectToMapViewport(lat, lon, bounds);
-                  return `${x.toFixed(1)},${y.toFixed(1)}`;
-                })
-                .join(' ');
-              return (
-                <polygon
-                  key={`land-${pi}`}
-                  points={pts}
-                  fill={hexToRgba(palette.surface, 0.85)}
-                  stroke={palette.border}
-                  strokeWidth={1.5}
-                />
-              );
-            })}
-
-          {/* Subtle field-contour rings around the waypoint cluster at local scale */}
-          {!showLandmasses &&
+          {/* Subtle field-contour rings around the waypoint cluster at inland local scale */}
+          {!vectorLayers.hasCoastlineInView &&
             projected.map((p, idx) => (
               <circle
                 key={`ring-${idx}`}
@@ -853,7 +886,7 @@ const MapRouteView: React.FC<{
                 cy={p.y}
                 r={54 + idx * 14}
                 fill="none"
-                stroke={hexToRgba(palette.muted, 0.14)}
+                stroke={hexToRgba(palette.muted, 0.16)}
                 strokeWidth={1.2}
                 strokeDasharray="6 6"
               />
@@ -1006,6 +1039,75 @@ const MapRouteView: React.FC<{
               {bounds.scaleBarKm} km
             </text>
           </g>
+
+          {/* Regional Natural Earth locator inset when zoomed deeply into an inland zone */}
+          {regionalLocator && (
+            <g transform={`translate(${regionalLocator.insetX}, ${regionalLocator.insetY})`}>
+              <defs>
+                <clipPath id="ne-locator-clip">
+                  <rect x={0} y={0} width={overviewW} height={overviewH} rx={8} />
+                </clipPath>
+              </defs>
+              <rect
+                x={0}
+                y={0}
+                width={overviewW}
+                height={overviewH}
+                rx={8}
+                fill="#DCE8F2"
+                stroke={palette.border}
+                strokeWidth={1.5}
+              />
+              <g clipPath="url(#ne-locator-clip)">
+                {regionalLocator.layers.landPaths.map((d, li) => (
+                  <path
+                    key={`loc-land-${li}`}
+                    d={d}
+                    fill={palette.surface}
+                    stroke={hexToRgba(palette.muted, 0.72)}
+                    strokeWidth={1.1}
+                    strokeLinejoin="round"
+                  />
+                ))}
+                {regionalLocator.layers.borderPaths.map((d, bi) => (
+                  <path
+                    key={`loc-border-${bi}`}
+                    d={d}
+                    fill="none"
+                    stroke={hexToRgba(palette.muted, 0.5)}
+                    strokeWidth={0.9}
+                    strokeDasharray="3 2"
+                  />
+                ))}
+                <rect
+                  x={regionalLocator.boxX}
+                  y={regionalLocator.boxY}
+                  width={regionalLocator.boxW}
+                  height={regionalLocator.boxH}
+                  rx={2}
+                  fill={hexToRgba(palette.accent, 0.16)}
+                  stroke={palette.accent}
+                  strokeWidth={2}
+                />
+                <circle
+                  cx={regionalLocator.centerPt.x}
+                  cy={regionalLocator.centerPt.y}
+                  r={3.5}
+                  fill={palette.accent}
+                />
+              </g>
+              <rect
+                x={0}
+                y={0}
+                width={overviewW}
+                height={overviewH}
+                rx={8}
+                fill="none"
+                stroke={hexToRgba(palette.muted, 0.45)}
+                strokeWidth={1.2}
+              />
+            </g>
+          )}
 
           {/* Compass North indicator */}
           <g transform={`translate(${mapW - 44}, 42)`}>
