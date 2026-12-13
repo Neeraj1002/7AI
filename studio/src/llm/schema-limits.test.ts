@@ -15,6 +15,7 @@ import {
   PairReaderReplySchema,
   PromiseMatchReplySchema,
 } from '../story-tests/schemas';
+import { StoryArchitectReplySchema } from '../story-tests/story-architect';
 
 export const ANTHROPIC_OPTIONAL_PARAM_LIMIT = 24;
 
@@ -102,6 +103,7 @@ const AUDITED_OUTPUT_SCHEMAS: Array<{ name: string; schema: ZodType }> = [
   { name: 'story-tests (PairReaderReplySchema)', schema: PairReaderReplySchema },
   { name: 'story-tests (ColdReaderReplySchema)', schema: ColdReaderReplySchema },
   { name: 'story-tests (PromiseMatchReplySchema)', schema: PromiseMatchReplySchema },
+  { name: 'story-tests (StoryArchitectReplySchema)', schema: StoryArchitectReplySchema },
 ];
 
 // Every non-test file outside src/llm/ that sends an outputSchema to callLLM (directly,
@@ -115,6 +117,7 @@ const ALLOWED_STRUCTURED_OUTPUT_CALL_SITES = new Set([
   'packaging/vision.ts',
   'story-tests/angle-step.ts',
   'story-tests/run-script-check.ts',
+  'story-tests/story-architect.ts',
 ]);
 
 function sourceFiles(dir: string): string[] {

@@ -23,8 +23,10 @@ export type BenchmarkStageResult = {
 
 export type BenchmarkCostBreakdown = {
   intakeUsd: number;
+  storyArchitectUsd: number;
   scriptUsd: number;
   scriptReviewUsd: number;
+  coldReaderUsd: number;
   planUsd: number;
   ttsUsd: number;
   transcriptionUsd: number;
@@ -43,6 +45,7 @@ export type BenchmarkRunSummary = {
   renderer: 'ffmpeg' | 'remotion';
   renderOnly?: boolean;
   fromStage?: BenchmarkStage;
+  stopAfter?: BenchmarkStage;
   stages: Record<BenchmarkStage, BenchmarkStageResult>;
   costBreakdown: BenchmarkCostBreakdown;
   totalCostUsd: number;
@@ -63,6 +66,8 @@ type CliOptions = {
   brief?: string;
   seconds: number;
   fromStage?: BenchmarkStage;
+  stopAfter?: BenchmarkStage;
+  maxCriticRounds: number;
   manifest?: string;
   profile?: string;
   stub: boolean;
@@ -83,6 +88,7 @@ class SpendCapExceededError extends Error {
 function parseCliArgs(argv: string[]): CliOptions {
   const opts: CliOptions = {
     seconds: 180,
+    maxCriticRounds: 3,
     stub: false,
     renderOnly: false,
     burnCaptions: false,
@@ -138,6 +144,23 @@ function parseCliArgs(argv: string[]): CliOptions {
       i += 1;
       continue;
     }
+    if (arg === '--stop-after') {
+      if (!next || !(BENCHMARK_STAGES as readonly string[]).includes(next)) {
+        throw new Error(`Invalid --stop-after "${next}". Expected one of: ${BENCHMARK_STAGES.join(', ')}`);
+      }
+      opts.stopAfter = next as BenchmarkStage;
+      i += 1;
+      continue;
+    }
+    if (arg === '--max-critic-rounds') {
+      const val = Number(next);
+      if (!Number.isInteger(val) || val < 1 || val > 5) {
+        throw new Error(`Invalid --max-critic-rounds value: ${next} (expected 1-5)`);
+      }
+      opts.maxCriticRounds = val;
+      i += 1;
+      continue;
+    }
     if (arg === '--manifest') {
       if (!next) throw new Error('--manifest requires a file or directory path');
       opts.manifest = next;
@@ -175,6 +198,8 @@ Options:
   --brief <id|path>      Benchmark fixture ID (B1, B2, B3) or path to brief .txt file
   --seconds <number>     Target video duration in seconds (default: 180)
   --from-stage <stage>   Replay from stage: ${BENCHMARK_STAGES.join(' | ')}
+  --stop-after <stage>   Stop cleanly after stage: ${BENCHMARK_STAGES.join(' | ')}
+  --max-critic-rounds N  Max Writer <-> Critic loop iterations (default: 3)
   --manifest <path>      Saved checkpoint.json / manifest.json / run-summary.json path
   --profile <jsonPath>   Optional ChannelProfileData JSON override (default: docs/NORTH_STAR.md)
   --renderer <engine>    Video render backend: ffmpeg | remotion (default: ffmpeg, or remotion with --render-only)
@@ -199,8 +224,10 @@ function emptyStages(): Record<BenchmarkStage, BenchmarkStageResult> {
 function emptyCostBreakdown(): BenchmarkCostBreakdown {
   return {
     intakeUsd: 0,
+    storyArchitectUsd: 0,
     scriptUsd: 0,
     scriptReviewUsd: 0,
+    coldReaderUsd: 0,
     planUsd: 0,
     ttsUsd: 0,
     transcriptionUsd: 0,
@@ -214,8 +241,10 @@ function sumCostBreakdown(c: BenchmarkCostBreakdown): number {
   return Number(
     (
       c.intakeUsd +
+      c.storyArchitectUsd +
       c.scriptUsd +
       c.scriptReviewUsd +
+      c.coldReaderUsd +
       c.planUsd +
       c.ttsUsd +
       c.transcriptionUsd +
@@ -406,7 +435,8 @@ async function run(): Promise<void> {
     { ScriptContextSchema },
     { generateScript },
     { LONG_WORDS_PER_MINUTE, joinChapterTexts },
-    { reviewScript },
+    { designStorySpine, buildStubStorySpine },
+    { runDeterministicScriptAudit, runScriptCriticLoop },
     { planLongVideoProduction, longStillCount, allocateStillsToChapters, chapterSceneSlots },
     { generateLongVideo },
     { emptyVideoSpend },
@@ -433,7 +463,8 @@ async function run(): Promise<void> {
     import('../src/content-evidence/script-context'),
     import('../src/agents/script-generation'),
     import('../src/agents/script-generation/long-form'),
-    import('../src/agents/script-review'),
+    import('../src/story-tests/story-architect'),
+    import('../src/agents/script-review/critic-loop'),
     import('../src/agents/video-generation/plan-long'),
     import('../src/agents/video-generation/long-form'),
     import('../src/agents/video-generation/spend'),
@@ -508,6 +539,7 @@ async function run(): Promise<void> {
     renderer: activeRenderer,
     ...(opts.renderOnly && { renderOnly: true }),
     ...(opts.fromStage && { fromStage: opts.fromStage }),
+    ...(opts.stopAfter && { stopAfter: opts.stopAfter }),
     stages,
     costBreakdown,
     totalCostUsd: 0,
@@ -527,8 +559,11 @@ async function run(): Promise<void> {
     extractedSources: loadedCheckpoint?.extractedSources,
     fetchedSources: loadedCheckpoint?.fetchedSources,
     evidence: loadedCheckpoint?.evidence,
+    storySpine: loadedCheckpoint?.storySpine,
     script: loadedCheckpoint?.script,
     scriptReview: loadedCheckpoint?.scriptReview,
+    scriptColdReader: loadedCheckpoint?.scriptColdReader,
+    scriptCriticLoop: loadedCheckpoint?.scriptCriticLoop,
     plan: loadedCheckpoint?.plan,
     video: loadedCheckpoint?.video,
     videoReview: loadedCheckpoint?.videoReview,
@@ -584,10 +619,17 @@ async function run(): Promise<void> {
   };
 
   const startIndex = opts.fromStage ? BENCHMARK_STAGES.indexOf(opts.fromStage) : 0;
-  const shouldRun = (stage: BenchmarkStage): boolean => BENCHMARK_STAGES.indexOf(stage) >= startIndex;
+  const stopIndex = opts.stopAfter ? BENCHMARK_STAGES.indexOf(opts.stopAfter) : BENCHMARK_STAGES.length - 1;
+  if (stopIndex < startIndex) {
+    throw new Error(`--stop-after "${opts.stopAfter}" cannot come before --from-stage "${opts.fromStage}"`);
+  }
+  const shouldRun = (stage: BenchmarkStage): boolean => {
+    const idx = BENCHMARK_STAGES.indexOf(stage);
+    return idx >= startIndex && idx <= stopIndex;
+  };
 
   console.log(
-    `[benchmark] brief=${briefResolved.briefId} seconds=${targetSeconds} renderer=${activeRenderer} renderOnly=${opts.renderOnly} stub=${opts.stub} maxUsd=$${opts.maxUsd.toFixed(2)} from=${opts.fromStage ?? 'intake'} dir=${runDir}`,
+    `[benchmark] brief=${briefResolved.briefId} seconds=${targetSeconds} renderer=${activeRenderer} renderOnly=${opts.renderOnly} stub=${opts.stub} maxUsd=$${opts.maxUsd.toFixed(2)} from=${opts.fromStage ?? 'intake'} stopAfter=${opts.stopAfter ?? 'video_review'} dir=${runDir}`,
   );
   await persistState();
 
@@ -697,37 +739,60 @@ async function run(): Promise<void> {
       audienceGuidance: null,
     });
 
-    // 2. SCRIPT GENERATION
-    if (shouldRun('script')) {
-      activeStage = 'script';
-      stageStartMs = Date.now();
-      assertWithinCap(0.08);
+    // 2. STORY ARCHITECT + WRITER <-> AUTONOMOUS CRITIC LOOP (STAGES: script & script_review)
+    const writerBriefText = evidenceSel?.briefText ?? briefParts.narrativeBrief;
+    const writerFactPolicy = evidenceSel?.factPolicy ?? 'brief-only';
 
-      let scriptOutput: {
-        scriptText: string;
-        captions: string;
-        hashtags: string[];
-        chapters?: Array<{ title: string; text: string }>;
-        lengthOutOfRange?: boolean;
-        proseWarnings?: string[];
-      };
-      let stageUsd = 0;
+    if (shouldRun('script') || shouldRun('script_review')) {
+      let storySpine = checkpoint.storySpine as
+        | {
+            competingHooks: string[];
+            selectedHookIndex: number;
+            hookRationale?: string;
+            beats: unknown[];
+            [key: string]: unknown;
+          }
+        | undefined;
 
-      if (opts.stub) {
-        const chapters = buildStubChapters(
-          briefParts.topic,
-          briefParts.narrativeBrief,
-          targetSeconds,
-          LONG_WORDS_PER_MINUTE,
+      if (shouldRun('script')) {
+        activeStage = 'script';
+        stageStartMs = Date.now();
+        assertWithinCap(0.08);
+
+        let architectUsd = 0;
+        if (opts.stub) {
+          storySpine = buildStubStorySpine({
+            topic: briefParts.topic,
+            briefText: writerBriefText,
+            targetSeconds,
+            ...(evidenceSel?.evidence ? { evidence: evidenceSel.evidence as never } : {}),
+          }) as unknown as typeof storySpine;
+        } else {
+          const archRes = await designStorySpine({
+            retryGuard: makeRetryGuard(),
+            scriptContext,
+            topic: briefParts.topic,
+            constraints: briefParts.constraints,
+            styleGuide: config.scriptGuide,
+            direction: config.direction,
+            targetSeconds,
+            briefText: writerBriefText,
+            factPolicy: writerFactPolicy,
+            bannedOpeners: config.bannedOpeners,
+            ...(evidenceSel?.evidence ? { evidence: evidenceSel.evidence as never } : {}),
+            ...(evidenceSel?.sources ? { sources: evidenceSel.sources } : {}),
+            videoKind: 'long',
+          });
+          storySpine = archRes.storySpine as unknown as typeof storySpine;
+          architectUsd = roundUsd(archRes.costUsd);
+          costBreakdown.storyArchitectUsd = roundUsd(costBreakdown.storyArchitectUsd + architectUsd);
+        }
+        checkpoint.storySpine = storySpine;
+        console.log(
+          `[benchmark] story_architect ok hooks=${storySpine?.competingHooks.length ?? 0} beats=${storySpine?.beats.length ?? 0} ($${architectUsd.toFixed(4)})`,
         );
-        scriptOutput = {
-          scriptText: joinChapterTexts(chapters),
-          captions: '',
-          hashtags: config.hashtagsBase,
-          chapters,
-        };
-      } else {
-        const res = await generateScript({
+
+        const baseWriterParams = {
           retryGuard: makeRetryGuard(),
           scriptContext,
           topic: briefParts.topic,
@@ -736,42 +801,289 @@ async function run(): Promise<void> {
           direction: config.direction,
           hashtagsBase: config.hashtagsBase,
           targetSeconds,
-          briefText: evidenceSel?.briefText ?? briefParts.narrativeBrief,
-          factPolicy: evidenceSel?.factPolicy ?? 'brief-only',
+          briefText: writerBriefText,
+          factPolicy: writerFactPolicy,
           bannedOpeners: config.bannedOpeners,
           bannedEndings: config.bannedEndings,
           scriptStructure: config.formatScriptStructure,
           exactMandates: briefParts.exactMandates,
+          ...(storySpine ? { storySpine: storySpine as never } : {}),
           ...(evidenceSel?.evidence ? { evidence: evidenceSel.evidence as never } : {}),
           ...(evidenceSel?.sources ? { sources: evidenceSel.sources } : {}),
-          videoKind: 'long',
+          videoKind: 'long' as const,
           wordsPerMinute: LONG_WORDS_PER_MINUTE,
-        });
-        scriptOutput = res.output;
-        stageUsd = roundUsd(res.calls.reduce((sum, c) => sum + Number(c.costUsd ?? 0), 0));
-        costBreakdown.scriptUsd = roundUsd(costBreakdown.scriptUsd + stageUsd);
+        };
+
+        if (opts.stub) {
+          const chapters = buildStubChapters(
+            briefParts.topic,
+            briefParts.narrativeBrief,
+            targetSeconds,
+            LONG_WORDS_PER_MINUTE,
+          );
+          const scriptOut = {
+            scriptText: joinChapterTexts(chapters),
+            captions: '',
+            hashtags: config.hashtagsBase,
+            chapters,
+            ...(storySpine && { storySpine }),
+          };
+          checkpoint.script = scriptOut;
+          const formattedScript = chapters.map((c, idx) => `## ${idx + 1}. ${c.title}\n\n${c.text}`).join('\n\n');
+          await fs.writeFile(scriptPath, formattedScript, 'utf8');
+          summary.scriptPath = scriptPath;
+          stages.script = {
+            status: 'ok',
+            durationMs: Date.now() - stageStartMs,
+            costUsd: 0,
+            details: {
+              storyArchitectCostUsd: 0,
+              chaptersCount: chapters.length,
+              wordCount: scriptOut.scriptText.trim().split(/\s+/).length,
+              lengthOutOfRange: false,
+            },
+          };
+          console.log(`[benchmark] script ok (${stages.script.durationMs}ms, $0.0000)`);
+
+          if (shouldRun('script_review')) {
+            activeStage = 'script_review';
+            const reviewStartMs = Date.now();
+            const audit = runDeterministicScriptAudit({
+              scriptOutput: scriptOut,
+              briefText: writerBriefText,
+              factPolicy: 'brief-only',
+              bannedOpeners: config.bannedOpeners,
+              bannedEndings: config.bannedEndings,
+              exactMandates: briefParts.exactMandates,
+            });
+            const stubReview = {
+              version: 1,
+              generationAttemptId: 'stub-round-1',
+              outcome: audit.blockingIssues.length > 0 ? 'needs_attention' : 'ready',
+              findings: [],
+              rationale: 'Stub script critic check.',
+            };
+            checkpoint.scriptReview = stubReview;
+            checkpoint.scriptColdReader = { status: 'ran', verdict: 'pass', reasons: [], costUsd: 0 };
+            checkpoint.scriptCriticLoop = {
+              passed: audit.blockingIssues.length === 0,
+              stopReason: 'passed',
+              iterationsCompleted: 1,
+              maxIterations: opts.maxCriticRounds,
+              rounds: [
+                {
+                  round: 1,
+                  wordCount: scriptOut.scriptText.trim().split(/\s+/).length,
+                  deterministicBlockingCount: audit.blockingIssues.length,
+                  reviewOutcome: stubReview.outcome,
+                  coldReaderVerdict: 'pass',
+                  blockingIssues: audit.blockingIssues,
+                  resolvedFromPreviousRound: [],
+                  roundCostUsd: 0,
+                },
+              ],
+            };
+            stages.script_review = {
+              status: 'ok',
+              durationMs: Date.now() - reviewStartMs,
+              costUsd: 0,
+              details: {
+                outcome: stubReview.outcome,
+                iterationsCompleted: 1,
+                passed: audit.blockingIssues.length === 0,
+              },
+            };
+            console.log(`[benchmark] script_review ok outcome=${stubReview.outcome} ($0.0000)`);
+          }
+          await persistState();
+        } else if (shouldRun('script_review')) {
+          const selectedHook = storySpine?.competingHooks[storySpine.selectedHookIndex];
+          const loopRes = await runScriptCriticLoop({
+            writerParams: baseWriterParams,
+            nicheDescription: config.direction.note ?? config.scriptGuide ?? 'Explainer',
+            readerPersona: profile.storyTests?.readerPersona ?? null,
+            promiseUsed: selectedHook ? { title: briefParts.topic, promise: selectedHook } : null,
+            maxIterations: opts.maxCriticRounds,
+            maxTotalUsd: opts.maxUsd,
+            priorSpentUsd: sumCostBreakdown(costBreakdown),
+            runColdReader: true,
+          });
+
+          costBreakdown.scriptUsd = roundUsd(costBreakdown.scriptUsd + loopRes.scriptCostUsd);
+          costBreakdown.scriptReviewUsd = roundUsd(costBreakdown.scriptReviewUsd + loopRes.reviewCostUsd);
+          costBreakdown.coldReaderUsd = roundUsd(costBreakdown.coldReaderUsd + loopRes.coldReaderCostUsd);
+
+          checkpoint.script = loopRes.finalScript;
+          checkpoint.scriptReview = loopRes.finalReview;
+          checkpoint.scriptColdReader = loopRes.finalColdReader;
+          checkpoint.scriptCriticLoop = {
+            passed: loopRes.passed,
+            stopReason: loopRes.stopReason,
+            ...(loopRes.guardReason && { guardReason: loopRes.guardReason }),
+            iterationsCompleted: loopRes.iterationsCompleted,
+            maxIterations: loopRes.maxIterations,
+            rounds: loopRes.rounds,
+          };
+
+          const formattedScript = loopRes.finalScript.chapters?.length
+            ? loopRes.finalScript.chapters.map((c, idx) => `## ${idx + 1}. ${c.title}\n\n${c.text}`).join('\n\n')
+            : loopRes.finalScript.scriptText;
+          await fs.writeFile(scriptPath, formattedScript, 'utf8');
+          summary.scriptPath = scriptPath;
+
+          const totalDurationMs = Date.now() - stageStartMs;
+          stages.script = {
+            status: 'ok',
+            durationMs: totalDurationMs,
+            costUsd: roundUsd(architectUsd + loopRes.scriptCostUsd),
+            details: {
+              storyArchitectCostUsd: architectUsd,
+              writerCostUsd: loopRes.scriptCostUsd,
+              chaptersCount: loopRes.finalScript.chapters?.length ?? 0,
+              wordCount: loopRes.finalScript.scriptText.trim().split(/\s+/).length,
+              lengthOutOfRange: Boolean(loopRes.finalScript.lengthOutOfRange),
+              criticRounds: loopRes.iterationsCompleted,
+            },
+          };
+          stages.script_review = {
+            status: 'ok',
+            durationMs: 0,
+            costUsd: roundUsd(loopRes.reviewCostUsd + loopRes.coldReaderCostUsd),
+            details: {
+              passed: loopRes.passed,
+              stopReason: loopRes.stopReason,
+              outcome: loopRes.finalReview?.outcome ?? 'not_run',
+              coldReaderVerdict: loopRes.finalColdReader?.verdict ?? null,
+              iterationsCompleted: loopRes.iterationsCompleted,
+              remainingBlockingCount: loopRes.rounds.at(-1)?.blockingIssues.length ?? 0,
+            },
+          };
+          console.log(
+            `[benchmark] script+critic ok rounds=${loopRes.iterationsCompleted}/${loopRes.maxIterations} passed=${loopRes.passed} stopReason=${loopRes.stopReason} review=${String(loopRes.finalReview?.outcome)} coldReader=${String(loopRes.finalColdReader?.verdict)} (arch=$${architectUsd.toFixed(4)} writer=$${loopRes.scriptCostUsd.toFixed(4)} review=$${loopRes.reviewCostUsd.toFixed(4)} cold=$${loopRes.coldReaderCostUsd.toFixed(4)})`,
+          );
+          await persistState();
+        } else {
+          // --stop-after script (no script_review)
+          const res = await generateScript(baseWriterParams);
+          const writerUsd = roundUsd(res.calls.reduce((sum, c) => sum + Number(c.costUsd ?? 0), 0));
+          costBreakdown.scriptUsd = roundUsd(costBreakdown.scriptUsd + writerUsd);
+          checkpoint.script = res.output;
+          const formattedScript = res.output.chapters?.length
+            ? res.output.chapters.map((c, idx) => `## ${idx + 1}. ${c.title}\n\n${c.text}`).join('\n\n')
+            : res.output.scriptText;
+          await fs.writeFile(scriptPath, formattedScript, 'utf8');
+          summary.scriptPath = scriptPath;
+          stages.script = {
+            status: 'ok',
+            durationMs: Date.now() - stageStartMs,
+            costUsd: roundUsd(architectUsd + writerUsd),
+            details: {
+              storyArchitectCostUsd: architectUsd,
+              writerCostUsd: writerUsd,
+              chaptersCount: res.output.chapters?.length ?? 0,
+              wordCount: res.output.scriptText.trim().split(/\s+/).length,
+              lengthOutOfRange: Boolean(res.output.lengthOutOfRange),
+            },
+          };
+          console.log(`[benchmark] script ok ($${(architectUsd + writerUsd).toFixed(4)})`);
+          await persistState();
+        }
+      } else {
+        // --from-stage script_review --manifest <path>
+        if (!checkpoint.script) throw new Error('Checkpoint is missing script output');
+        const existingScript = checkpoint.script as {
+          scriptText: string;
+          captions: string;
+          hashtags: string[];
+          chapters?: Array<{ title: string; text: string }>;
+          lengthOutOfRange?: boolean;
+        };
+        const formatted = existingScript.chapters?.length
+          ? existingScript.chapters.map((c, idx) => `## ${idx + 1}. ${c.title}\n\n${c.text}`).join('\n\n')
+          : existingScript.scriptText;
+        await fs.writeFile(scriptPath, formatted, 'utf8');
+        summary.scriptPath = scriptPath;
+
+        activeStage = 'script_review';
+        stageStartMs = Date.now();
+        assertWithinCap(0.05);
+
+        if (opts.stub) {
+          checkpoint.scriptReview = { outcome: 'ready', findings: [], rationale: 'Stub script review pass.' };
+          stages.script_review = {
+            status: 'ok',
+            durationMs: Date.now() - stageStartMs,
+            costUsd: 0,
+            details: { outcome: 'ready' },
+          };
+          await persistState();
+        } else {
+          const selectedHook = storySpine?.competingHooks[storySpine.selectedHookIndex];
+          const loopRes = await runScriptCriticLoop({
+            writerParams: {
+              retryGuard: makeRetryGuard(),
+              scriptContext,
+              topic: briefParts.topic,
+              constraints: briefParts.constraints,
+              styleGuide: config.scriptGuide,
+              direction: config.direction,
+              hashtagsBase: config.hashtagsBase,
+              targetSeconds,
+              briefText: writerBriefText,
+              factPolicy: writerFactPolicy,
+              bannedOpeners: config.bannedOpeners,
+              bannedEndings: config.bannedEndings,
+              scriptStructure: config.formatScriptStructure,
+              exactMandates: briefParts.exactMandates,
+              ...(storySpine ? { storySpine: storySpine as never } : {}),
+              ...(evidenceSel?.evidence ? { evidence: evidenceSel.evidence as never } : {}),
+              ...(evidenceSel?.sources ? { sources: evidenceSel.sources } : {}),
+              videoKind: 'long',
+              wordsPerMinute: LONG_WORDS_PER_MINUTE,
+            },
+            initialScript: { output: existingScript, llm: {} as never, calls: [] },
+            nicheDescription: config.direction.note ?? config.scriptGuide ?? 'Explainer',
+            readerPersona: profile.storyTests?.readerPersona ?? null,
+            promiseUsed: selectedHook ? { title: briefParts.topic, promise: selectedHook } : null,
+            maxIterations: opts.maxCriticRounds,
+            maxTotalUsd: opts.maxUsd,
+            priorSpentUsd: sumCostBreakdown(costBreakdown),
+            runColdReader: true,
+          });
+          costBreakdown.scriptUsd = roundUsd(costBreakdown.scriptUsd + loopRes.scriptCostUsd);
+          costBreakdown.scriptReviewUsd = roundUsd(costBreakdown.scriptReviewUsd + loopRes.reviewCostUsd);
+          costBreakdown.coldReaderUsd = roundUsd(costBreakdown.coldReaderUsd + loopRes.coldReaderCostUsd);
+          checkpoint.script = loopRes.finalScript;
+          checkpoint.scriptReview = loopRes.finalReview;
+          checkpoint.scriptColdReader = loopRes.finalColdReader;
+          checkpoint.scriptCriticLoop = {
+            passed: loopRes.passed,
+            stopReason: loopRes.stopReason,
+            ...(loopRes.guardReason && { guardReason: loopRes.guardReason }),
+            iterationsCompleted: loopRes.iterationsCompleted,
+            maxIterations: loopRes.maxIterations,
+            rounds: loopRes.rounds,
+          };
+          const nextFormatted = loopRes.finalScript.chapters?.length
+            ? loopRes.finalScript.chapters.map((c, idx) => `## ${idx + 1}. ${c.title}\n\n${c.text}`).join('\n\n')
+            : loopRes.finalScript.scriptText;
+          await fs.writeFile(scriptPath, nextFormatted, 'utf8');
+          stages.script_review = {
+            status: 'ok',
+            durationMs: Date.now() - stageStartMs,
+            costUsd: roundUsd(loopRes.scriptCostUsd + loopRes.reviewCostUsd + loopRes.coldReaderCostUsd),
+            details: {
+              passed: loopRes.passed,
+              stopReason: loopRes.stopReason,
+              outcome: loopRes.finalReview?.outcome ?? 'not_run',
+              coldReaderVerdict: loopRes.finalColdReader?.verdict ?? null,
+              iterationsCompleted: loopRes.iterationsCompleted,
+            },
+          };
+          await persistState();
+        }
       }
-
-      checkpoint.script = scriptOutput;
-      const formattedScript = scriptOutput.chapters?.length
-        ? scriptOutput.chapters.map((c, idx) => `## ${idx + 1}. ${c.title}\n\n${c.text}`).join('\n\n')
-        : scriptOutput.scriptText;
-      await fs.writeFile(scriptPath, formattedScript, 'utf8');
-      summary.scriptPath = scriptPath;
-
-      stages.script = {
-        status: 'ok',
-        durationMs: Date.now() - stageStartMs,
-        costUsd: stageUsd,
-        details: {
-          chaptersCount: scriptOutput.chapters?.length ?? 0,
-          wordCount: scriptOutput.scriptText.trim().split(/\s+/).length,
-          lengthOutOfRange: Boolean(scriptOutput.lengthOutOfRange),
-        },
-      };
-      console.log(`[benchmark] script ok (${stages.script.durationMs}ms, $${stageUsd.toFixed(4)})`);
-      await persistState();
-    } else {
+    } else if (shouldRun('plan') || shouldRun('video') || shouldRun('video_review')) {
       if (!checkpoint.script) throw new Error('Checkpoint is missing script output');
       const existingScript = checkpoint.script as { scriptText: string; chapters?: Array<{ title: string; text: string }> };
       const formatted = existingScript.chapters?.length
@@ -781,66 +1093,18 @@ async function run(): Promise<void> {
       summary.scriptPath = scriptPath;
     }
 
-    const scriptOutput = checkpoint.script as {
+    const scriptOutput = (checkpoint.script ?? {
+      scriptText: '',
+      captions: '',
+      hashtags: [],
+      chapters: [],
+    }) as {
       scriptText: string;
       captions: string;
       hashtags: string[];
       chapters: Array<{ title: string; text: string }>;
       lengthOutOfRange?: boolean;
     };
-
-    // 3. SCRIPT REVIEW
-    if (shouldRun('script_review')) {
-      activeStage = 'script_review';
-      stageStartMs = Date.now();
-      assertWithinCap(0.05);
-
-      let reviewOut: Record<string, unknown>;
-      let stageUsd = 0;
-
-      if (opts.stub) {
-        reviewOut = {
-          outcome: 'pass',
-          overallScore: 8,
-          rationale: 'Stub script review pass.',
-        };
-      } else {
-        const res = await reviewScript({
-          direction: config.direction,
-          retryGuard: makeRetryGuard(),
-          scriptText: scriptOutput.scriptText,
-          captions: scriptOutput.captions,
-          nicheDescription: config.direction.note ?? config.scriptGuide ?? 'Explainer',
-          styleGuide: config.scriptGuide,
-          briefText: evidenceSel?.briefText ?? briefParts.narrativeBrief,
-          factPolicy: 'brief-only',
-          targetSeconds,
-          bannedOpeners: config.bannedOpeners,
-          bannedEndings: config.bannedEndings,
-          videoKind: 'long',
-          chapterTitles: scriptOutput.chapters.map((c) => c.title),
-          lengthOutOfRange: scriptOutput.lengthOutOfRange,
-          ...(evidenceSel?.evidence ? { evidence: evidenceSel.evidence as never } : {}),
-          scriptContext,
-        });
-        reviewOut = res.output as unknown as Record<string, unknown>;
-        stageUsd = roundUsd(res.calls.reduce((sum, c) => sum + Number(c.costUsd ?? 0), 0));
-        costBreakdown.scriptReviewUsd = roundUsd(costBreakdown.scriptReviewUsd + stageUsd);
-      }
-
-      checkpoint.scriptReview = reviewOut;
-      stages.script_review = {
-        status: 'ok',
-        durationMs: Date.now() - stageStartMs,
-        costUsd: stageUsd,
-        details: {
-          outcome: reviewOut.outcome,
-          overallScore: reviewOut.overallScore,
-        },
-      };
-      console.log(`[benchmark] script_review ok outcome=${String(reviewOut.outcome)} (${stages.script_review.durationMs}ms, $${stageUsd.toFixed(4)})`);
-      await persistState();
-    }
 
     // 4. VIDEO PRODUCTION PLAN
     const audioLayerOverride = (AUDIO_LAYERS as readonly string[]).includes(config.audioDefaultMoodTag ?? '')
@@ -947,7 +1211,7 @@ async function run(): Promise<void> {
       };
       console.log(`[benchmark] plan ok (${stages.plan.durationMs}ms, $${stageUsd.toFixed(4)})`);
       await persistState();
-    } else if (!checkpoint.plan) {
+    } else if ((shouldRun('video') || shouldRun('video_review')) && !checkpoint.plan) {
       throw new Error('Checkpoint is missing plan output');
     }
 
@@ -1337,7 +1601,7 @@ async function run(): Promise<void> {
         console.log(`[benchmark] video (${activeRenderer}) ok duration=${genRes.output.durationSeconds.toFixed(1)}s (${stages.video.durationMs}ms, $${stageUsd.toFixed(4)})`);
         await persistState();
       }
-    } else {
+    } else if (shouldRun('video_review')) {
       if (!checkpoint.video) throw new Error('Checkpoint is missing video output');
       const v = checkpoint.video as { videoPath?: string; subtitlesPath?: string };
       if (v.videoPath) summary.outputMp4Path = v.videoPath;

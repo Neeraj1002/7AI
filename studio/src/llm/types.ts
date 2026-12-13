@@ -31,6 +31,8 @@ export const PURPOSES = [
   'story-promise-match',
   // Sprint 7 Task 9: fast Gate 1 script patching from selected review findings.
   'script-patch',
+  // Path B Task B2-2: adaptive-reasoning Story Architect designing causal spine & anchors before drafting.
+  'story-architect',
 ] as const;
 export type Purpose = (typeof PURPOSES)[number];
 
