@@ -18,6 +18,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('ai', async (orig) => ({ ...(await orig<object>()), generateText: mocks.generateText, streamText: mocks.streamText }));
+vi.mock('../config/env', async (orig) => {
+  const actual = await orig<typeof import('../config/env')>();
+  return { ...actual, env: { ...actual.env, ANTHROPIC_API_KEY: 'test-key' } };
+});
 vi.mock('../models/prisma-client', () => ({
   prisma: { $transaction: async (fn: (tx: object) => unknown) => fn({}) },
 }));
@@ -108,7 +112,7 @@ describe('structured-output usage reaches usage_events', () => {
     mocks.generateText.mockRejectedValueOnce(cutOffCall(16000));
     mocks.streamText.mockReturnValueOnce(streamed('{"scriptText":"Hello there.","captions":"c","hashtags":["a"]}', 700, 'stop'));
     await runScriptGenerationStage(RUN_ID);
-    expect(mocks.generateText.mock.calls[0][0]).toMatchObject({ maxOutputTokens: 16000, providerOptions: { anthropic: { thinking: { type: 'disabled' } } } });
+    expect(mocks.generateText.mock.calls[0][0]).toMatchObject({ maxOutputTokens: 16000, providerOptions: { anthropic: { thinking: { type: 'adaptive' } } } });
     expect(mocks.streamText.mock.calls[0][0]).toMatchObject({ maxOutputTokens: 32000, providerOptions: { anthropic: { thinking: { type: 'disabled' } } } });
     expect(mocks.insertUsageEvent.mock.calls.map((c) => c[0].outputTokens)).toEqual([16000, 700]);
     expect(mocks.completeStage).toHaveBeenCalled();

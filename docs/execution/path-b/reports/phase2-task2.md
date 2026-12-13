@@ -4,8 +4,8 @@
 **Status**: Complete  
 **Branch / worktree / PR**: `PATH_B_P2_T2_BE` / `D:\Study Material\7AI\.claude\worktrees\PATH_B_P2_T2_BE` / *(PR opened below)*  
 **Files Created**: 5 (`studio/src/story-tests/story-architect.ts`, `studio/src/story-tests/story-architect.test.ts`, `studio/src/agents/script-review/critic-loop.ts`, `studio/src/agents/script-review/critic-loop.test.ts`, `docs/execution/path-b/reports/phase2-task2.md`)  
-**Files Modified**: 12 (`studio/src/story-tests/beat-sheet.ts`, `studio/src/llm/types.ts`, `studio/src/llm/registry.ts`, `studio/src/llm/prompt-index.ts`, `studio/src/llm/registry.config.test.ts`, `studio/src/llm/schema-limits.test.ts`, `studio/src/prompts/system-prompts.ts`, `studio/src/agents/script-generation/index.ts`, `studio/src/agents/script-generation/prose-lint.ts`, `studio/src/agents/script-review/index.ts`, `studio/scripts/benchmark-explainer.ts`, `docs/ROADMAP_TASKS.md`)  
-**Tests**: Passing (`typecheck`, `lint`, `build`, CLI `tsc`, 41 Vitest suites / 478 tests, `B1` `--stub --renderer remotion` E2E `$0.0000`, live `B1` Story Architect + Critic Loop `$0.1484`, live Run 1 checkpoint repair `$0.1339`, and live `--from-stage plan` Remotion E2E `$0.6608` / `$0.8092` combined)
+**Files Modified**: 14 (`studio/src/story-tests/beat-sheet.ts`, `studio/src/llm/types.ts`, `studio/src/llm/registry.ts`, `studio/src/llm/prompt-index.ts`, `studio/src/llm/registry.config.test.ts`, `studio/src/llm/schema-limits.test.ts`, `studio/src/prompts/system-prompts.ts`, `studio/src/agents/prompt-goldens.json`, `studio/src/agents/script-generation/index.ts`, `studio/src/agents/script-generation/prose-lint.ts`, `studio/src/agents/script-review/index.ts`, `studio/src/run-pipeline/state-machine.structured-usage.test.ts`, `studio/scripts/benchmark-explainer.ts`, `docs/ROADMAP_TASKS.md`)  
+**Tests**: Passing (`typecheck`, `lint`, `build`, CLI `tsc`, 43 targeted Vitest suites / 483 tests including `prompt-goldens.test.ts` and `state-machine.structured-usage.test.ts` under CI env, `B1` `--stub --renderer remotion` E2E `$0.0000`, live `B1` Story Architect + Critic Loop `$0.1484`, live Run 1 checkpoint repair `$0.1339`, and live `--from-stage plan` Remotion E2E `$0.6608` / `$0.8092` combined)
 
 ---
 
@@ -66,8 +66,8 @@
 > npm run lint                                             -> 0 errors, 0 warnings
 > npm run build                                            -> 0 errors
 > npx tsc --noEmit ... scripts/benchmark-explainer.ts      -> 0 errors
-> npx vitest run src/llm/ src/story-tests/ src/agents/script-generation/ src/agents/script-review/ src/run-pipeline/brief-preflight.test.ts src/run-pipeline/brief-separation.regression.test.ts
-  -> 41 files passed (41), 478 tests passed (478)
+> npx vitest run --maxWorkers=2 --testTimeout=30000 src/agents/prompt-goldens.test.ts src/run-pipeline/state-machine.structured-usage.test.ts src/llm/ src/story-tests/ src/agents/script-generation/ src/agents/script-review/ src/run-pipeline/brief-preflight.test.ts src/run-pipeline/brief-separation.regression.test.ts
+  -> 43 files passed (43), 483 tests passed (483)
 > npx tsx scripts/benchmark-explainer.ts --brief B1 --seconds 180 --stub --renderer remotion
   -> DONE totalCostUsd=$0.0000, verdict=stub_pass, duration=239.8s, 36 scenes (run 2026-12-12_20-16-51)
 ```
