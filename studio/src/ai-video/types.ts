@@ -6,11 +6,16 @@ export type AiVideoModelKey = (typeof AI_VIDEO_MODEL_KEYS)[number];
 
 export type VideoClipMode = 'text-to-video' | 'image-to-video';
 
+export const AI_VIDEO_RESOLUTIONS = ['720p', '1080p'] as const;
+export type VideoClipResolution = (typeof AI_VIDEO_RESOLUTIONS)[number];
+
 export type VideoClipRequest = {
   prompt: string;
   mode: VideoClipMode;
   durationSec: number;
   aspectRatio?: '16:9' | '9:16';
+  /** Defaults to '720p' on veo-lite / veo-fast unless explicitly overridden. */
+  resolution?: VideoClipResolution;
   model?: AiVideoModelKey;
   /** Default false so generated B-roll stays silent under narration. */
   audio?: boolean;
@@ -27,6 +32,7 @@ export type VideoClipResult = {
   model: string;
   modelKey: AiVideoModelKey;
   durationSec: number;
+  resolution?: VideoClipResolution;
   audio: boolean;
   costUsd: string;
   cached: boolean;

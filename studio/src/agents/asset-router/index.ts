@@ -4,6 +4,7 @@ import {
   estimateVideoClipCostUsd,
   fileSha256 as videoFileSha256,
   generateVideoClip,
+  resolveClipResolution,
   resolveVideoModel,
   snapDurationForModel,
   videoCacheDir,
@@ -42,7 +43,12 @@ import type {
   VisualPlanBeat,
 } from '../../types/production-bible';
 import { buildScenePromptForRequirement } from '../video-generation/scene-prompts';
-import type { ContinuityBible, ContinuityEntity, VisualStrategy } from '../visual-director/schema';
+import {
+  DEFAULT_GENERATIVE_VIDEO_FRACTION,
+  type ContinuityBible,
+  type ContinuityEntity,
+  type VisualStrategy,
+} from '../visual-director/schema';
 
 export const MAX_VIDEO_CLIP_ATTEMPTS = 2;
 export const MAX_VIDEO_CONCURRENCY = 3;
@@ -200,7 +206,8 @@ export async function resolveAssetsForVisualPlan(
   const stub = Boolean(options.stub);
   const defaultVideoModel: AiVideoModelKey = options.defaultVideoModel ?? 'veo-lite';
   const maxVideoSec =
-    options.maxGenerativeVideoSeconds ?? Math.max(8, Math.round(bible.targetSeconds * 0.22));
+    options.maxGenerativeVideoSeconds ??
+    Math.max(8, Math.round(bible.targetSeconds * DEFAULT_GENERATIVE_VIDEO_FRACTION));
   const maxRunCostUsd = options.maxRunCostUsd ?? bible.budgetUsd ?? 2.5;
   const priorSpentUsd = options.priorSpentUsd ?? 0;
   let remainingRunUsd = Math.max(0, maxRunCostUsd - priorSpentUsd);
@@ -257,16 +264,19 @@ export async function resolveAssetsForVisualPlan(
   const estLowStillUsd = resolvePlanningStillUsd(stillPricing, { landscape: true, quality: 'low' });
 
   const videoCandidates = beats
-    .map((beat, idx) => ({
-      idx,
-      beat,
-      modelKey: (beat.videoModel ?? defaultVideoModel) as AiVideoModelKey,
-      dur: snapDurationForModel(
-        (beat.videoModel ?? defaultVideoModel) as AiVideoModelKey,
-        beat.videoDurationSec ?? 4,
-      ),
-      priority: videoBeatPriority(beat, idx),
-    }))
+    .map((beat, idx) => {
+      const modelKey = (beat.videoModel ?? defaultVideoModel) as AiVideoModelKey;
+      const resolution = resolveClipResolution(modelKey);
+      const dur = snapDurationForModel(modelKey, beat.videoDurationSec ?? 4);
+      return {
+        idx,
+        beat,
+        modelKey,
+        resolution,
+        dur,
+        priority: videoBeatPriority(beat, idx),
+      };
+    })
     .filter((c) => activeStrategies[c.idx] === 'generative-video')
     .sort((a, b) => (b.priority !== a.priority ? b.priority - a.priority : a.idx - b.idx));
 
@@ -287,7 +297,8 @@ export async function resolveAssetsForVisualPlan(
     ).length;
     let projectedBaselineStillUsd = baselineStillBeatsCount * estLowStillUsd;
     let projectedVideoUsd = keptVideoCandidates.reduce(
-      (sum, c) => sum + Number(estimateVideoClipCostUsd(c.modelKey, c.dur)),
+      (sum, c) =>
+        sum + Number(estimateVideoClipCostUsd(c.modelKey, c.dur, { resolution: c.resolution, audio: false })),
       0,
     );
 
@@ -296,7 +307,9 @@ export async function resolveAssetsForVisualPlan(
       if (projectedVideoUsd + projectedBaselineStillUsd <= remainingRunUsd + 1e-6) break;
       const c = keptVideoCandidates[k];
       if (c.idx === 0 && keptVideoCandidates.length > 1) continue;
-      const clipEst = Number(estimateVideoClipCostUsd(c.modelKey, c.dur));
+      const clipEst = Number(
+        estimateVideoClipCostUsd(c.modelKey, c.dur, { resolution: c.resolution, audio: false }),
+      );
       if (projectedVideoUsd + projectedBaselineStillUsd > remainingRunUsd + 1e-6) {
         projectedVideoUsd = Math.max(0, projectedVideoUsd - clipEst);
         projectedBaselineStillUsd += estLowStillUsd;
@@ -484,8 +497,9 @@ export async function resolveAssetsForVisualPlan(
     const beat = beats[beatIdx];
     const modelKey = (beat.videoModel ?? defaultVideoModel) as AiVideoModelKey;
     const modelEntry = resolveVideoModel(modelKey);
+    const resolution = resolveClipResolution(modelKey);
     const durationSec = snapDurationForModel(modelKey, beat.videoDurationSec ?? 4);
-    const estClipUsd = Number(estimateVideoClipCostUsd(modelKey, durationSec));
+    const estClipUsd = Number(estimateVideoClipCostUsd(modelKey, durationSec, { resolution, audio: false }));
 
     const keyframePath = stillPathByBeat.get(beatIdx);
     const mode =
@@ -507,6 +521,7 @@ export async function resolveAssetsForVisualPlan(
       prompt: currentPrompt,
       durationSec,
       aspectRatio: '16:9',
+      ...(resolution && { resolution }),
       audio: false,
       ...(refSha && { referenceImageSha256: refSha }),
     });
@@ -540,6 +555,7 @@ export async function resolveAssetsForVisualPlan(
               mode,
               durationSec,
               aspectRatio: '16:9',
+              ...(resolution && { resolution }),
               model: modelKey,
               audio: false,
               ...(mode === 'image-to-video' && keyframePath ? { referenceImagePath: keyframePath } : {}),

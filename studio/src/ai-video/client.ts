@@ -11,9 +11,20 @@ import {
   videoCacheKey,
   videoCachePath,
 } from './cache';
-import { estimateVideoClipCostUsd, resolveVideoModel, snapDurationForModel } from './registry';
+import {
+  estimateVideoClipCostUsd,
+  resolveClipResolution,
+  resolveVideoModel,
+  snapDurationForModel,
+} from './registry';
 export { snapDurationForModel };
-import type { AiVideoModelKey, VideoClipMode, VideoClipRequest, VideoClipResult } from './types';
+import type {
+  AiVideoModelKey,
+  VideoClipMode,
+  VideoClipRequest,
+  VideoClipResolution,
+  VideoClipResult,
+} from './types';
 
 // Single boundary for fal.ai queue requests (text-to-video & image-to-video).
 // Call sites must go through studio/src/ai-video/index.ts.
@@ -189,6 +200,7 @@ export function buildFalInputPayload(params: {
   prompt: string;
   durationSec: number;
   aspectRatio: '16:9' | '9:16';
+  resolution?: VideoClipResolution;
   audio: boolean;
   referenceImageDataUri?: string;
 }): Record<string, unknown> {
@@ -203,10 +215,12 @@ export function buildFalInputPayload(params: {
         : { aspect_ratio: params.aspectRatio }),
     };
   }
+  const resolution = resolveClipResolution(params.modelKey, params.resolution);
   return {
     prompt: params.prompt,
     duration: `${snappedDuration}s`,
     aspect_ratio: params.aspectRatio,
+    ...(resolution && { resolution }),
     generate_audio: params.audio,
     ...(params.mode === 'image-to-video' ? { image_url: params.referenceImageDataUri } : {}),
   };
@@ -242,6 +256,7 @@ export async function generateVideoClipViaProvider(
   const modelKey: AiVideoModelKey = req.model ?? 'veo-lite';
   const entry = resolveVideoModel(modelKey);
   const aspectRatio = req.aspectRatio ?? '16:9';
+  const resolution = resolveClipResolution(modelKey, req.resolution);
   const audio = req.audio ?? false;
   const effectiveDurationSec = snapDurationForModel(modelKey, req.durationSec);
   const endpoint = resolveFalEndpoint(modelKey, req.mode);
@@ -272,6 +287,7 @@ export async function generateVideoClipViaProvider(
     prompt: req.prompt,
     durationSec: effectiveDurationSec,
     aspectRatio,
+    ...(resolution && { resolution }),
     audio,
     ...(referenceImageSha256 && { referenceImageSha256 }),
   });
@@ -285,6 +301,7 @@ export async function generateVideoClipViaProvider(
       model: entry.model,
       modelKey,
       durationSec: effectiveDurationSec,
+      ...(resolution && { resolution }),
       audio,
       costUsd: '0.000000',
       cached: true,
@@ -319,6 +336,7 @@ export async function generateVideoClipViaProvider(
     prompt: req.prompt,
     durationSec: effectiveDurationSec,
     aspectRatio,
+    ...(resolution && { resolution }),
     audio,
     referenceImageDataUri,
   });
@@ -475,8 +493,9 @@ export async function generateVideoClipViaProvider(
       model: entry.model,
       modelKey,
       durationSec: effectiveDurationSec,
+      ...(resolution && { resolution }),
       audio,
-      costUsd: estimateVideoClipCostUsd(modelKey, effectiveDurationSec),
+      costUsd: estimateVideoClipCostUsd(modelKey, effectiveDurationSec, { resolution, audio }),
       cached: false,
       contentHash,
     };

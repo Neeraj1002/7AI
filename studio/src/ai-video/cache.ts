@@ -21,6 +21,7 @@ export function videoCacheKey(params: {
   prompt: string;
   durationSec: number;
   aspectRatio: string;
+  resolution?: string;
   audio: boolean;
   referenceImageSha256?: string;
 }): string {
@@ -33,6 +34,9 @@ export function videoCacheKey(params: {
     params.aspectRatio,
     String(params.audio),
   ];
+  if (params.resolution) {
+    parts.push(`res:${params.resolution}`);
+  }
   if (params.referenceImageSha256) {
     parts.push(params.referenceImageSha256);
   }

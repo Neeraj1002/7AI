@@ -30,9 +30,27 @@ describe('ai-video contract & registry', () => {
       expect(entry.perSecondUsd).toBeGreaterThan(0);
       expect(VIDEO_MODELS_REGISTRY[key]).toEqual(entry);
     }
-    expect(estimateVideoClipCostUsd('veo-lite', 5)).toBe('0.350000');
-    expect(estimateVideoClipCostUsd('veo-fast', 4)).toBe('0.600000');
-    expect(estimateVideoClipCostUsd('kling-pro', 5)).toBe('0.450000');
+    expect(estimateVideoClipCostUsd('veo-lite', 4)).toBe('0.120000'); // 720p silent: $0.03/s
+    expect(estimateVideoClipCostUsd('veo-lite', 4, { resolution: '1080p' })).toBe('0.200000'); // 1080p silent: $0.05/s
+    expect(estimateVideoClipCostUsd('veo-lite', 4, { resolution: '720p', audio: true })).toBe('0.200000');
+    expect(estimateVideoClipCostUsd('veo-fast', 4)).toBe('0.400000'); // silent: $0.10/s
+    expect(estimateVideoClipCostUsd('veo-fast', 4, { audio: true })).toBe('0.600000');
+    expect(estimateVideoClipCostUsd('kling-pro', 5)).toBe('0.350000'); // silent: $0.07/s
+
+    const baseHash = hashVideoClipRequest({
+      prompt: 'Cross-section of clay layer',
+      mode: 'text-to-video',
+      durationSec: 4,
+      model: 'veo-lite',
+    });
+    const hdHash = hashVideoClipRequest({
+      prompt: 'Cross-section of clay layer',
+      mode: 'text-to-video',
+      durationSec: 4,
+      resolution: '1080p',
+      model: 'veo-lite',
+    });
+    expect(hdHash).not.toBe(baseHash);
   });
 
   it('produces deterministic stub clip output with audio=false by default', async () => {

@@ -48,8 +48,26 @@ describe('fal.ai client payload & endpoint routing', () => {
       prompt: 'Water flows down compacted clay slope',
       duration: '4s',
       aspect_ratio: '16:9',
+      resolution: '720p',
       generate_audio: false,
       image_url: 'data:image/png;base64,AAAA',
+    });
+
+    const veoHdPayload = buildFalInputPayload({
+      modelKey: 'veo-fast',
+      mode: 'text-to-video',
+      prompt: 'Slow river bend settling',
+      durationSec: 4,
+      aspectRatio: '16:9',
+      resolution: '1080p',
+      audio: false,
+    });
+    expect(veoHdPayload).toEqual({
+      prompt: 'Slow river bend settling',
+      duration: '4s',
+      aspect_ratio: '16:9',
+      resolution: '1080p',
+      generate_audio: false,
     });
 
     const klingPayload = buildFalInputPayload({
@@ -130,7 +148,8 @@ describe('fal.ai queue execution, SHA-256 cache, and error taxonomy', () => {
 
     expect(first.cached).toBe(false);
     expect(first.audio).toBe(false);
-    expect(first.costUsd).toBe('0.280000'); // 4s * $0.07/s
+    expect(first.resolution).toBe('720p');
+    expect(first.costUsd).toBe('0.120000'); // 4s * $0.03/s at 720p silent
     expect(sleepCalls).toEqual([100, 150]);
     expect(await fs.readFile(first.videoPath)).toEqual(fakeVideoBytes);
 
@@ -151,6 +170,24 @@ describe('fal.ai queue execution, SHA-256 cache, and error taxonomy', () => {
     expect(second.costUsd).toBe('0.000000');
     expect(second.videoPath).toBe(first.videoPath);
     expect((fetchFn as unknown as ReturnType<typeof vi.fn>).mock.calls.length).toBe(priorCalls);
+
+    // Changing resolution invalidates cache hash and uses 1080p rate ($0.05/s silent)
+    const hdCall = await generateVideoClipViaProvider(
+      {
+        prompt: 'Clay pore pressure drains and subsides',
+        mode: 'image-to-video',
+        durationSec: 4,
+        resolution: '1080p',
+        model: 'veo-lite',
+        referenceImagePath: refImg,
+        cacheDir: dir,
+      },
+      clientOptions,
+    );
+    expect(hdCall.cached).toBe(false);
+    expect(hdCall.resolution).toBe('1080p');
+    expect(hdCall.costUsd).toBe('0.200000');
+    expect(hdCall.contentHash).not.toBe(first.contentHash);
 
     // Changing reference image invalidates cache hash
     await fs.writeFile(refImg, Buffer.from('PNG_FRAME_V2_MODIFIED'));
