@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { pickTrackByMood, pickTracksByMood } from './client';
+import { listAvailableAudioBedTracks, pickDistinctChapterTracks, pickTrackByMood, pickTracksByMood } from './client';
 import { AUDIO_BED_MANIFEST } from './manifest';
 import { MOOD_TAGS, type AudioBedTrack } from './types';
 
@@ -127,5 +127,38 @@ describe('pickTrackByMood', () => {
       });
       expect(rotatedByLabel.label).not.toBe(first.label);
     }
+  });
+
+  it('skips missing optional N12 4+ min track slots gracefully and rotates distinct chapter tracks', () => {
+    const existingCalm = AUDIO_BED_MANIFEST.find((t) => t.moodTag === 'calm')!;
+    const existingTense = AUDIO_BED_MANIFEST.find((t) => t.moodTag === 'tense')!;
+    const withMissingOptional: AudioBedTrack[] = [
+      existingCalm,
+      existingTense,
+      {
+        id: 'calm-long-1',
+        moodTag: 'calm',
+        filePath: '/does/not/exist/calm-long-1.mp3',
+        label: 'Missing Optional Long Track',
+        durationSeconds: 260,
+        optional: true,
+        license: existingCalm.license,
+      },
+    ];
+
+    const available = listAvailableAudioBedTracks({ manifest: withMissingOptional });
+    expect(available.some((t) => t.id === 'calm-long-1')).toBe(false);
+    expect(available).toHaveLength(2);
+
+    const chapterPicks = pickDistinctChapterTracks({
+      chapterMoods: ['calm', 'tense', 'none', 'calm'],
+      seed: 'chapter-rotation-seed',
+      manifest: withMissingOptional,
+    });
+    expect(chapterPicks).toHaveLength(4);
+    expect(chapterPicks[0]?.moodTag).toBe('calm');
+    expect(chapterPicks[1]?.moodTag).toBe('tense');
+    expect(chapterPicks[2]).toBeNull();
+    expect(chapterPicks[3]?.moodTag).toBe('calm');
   });
 });

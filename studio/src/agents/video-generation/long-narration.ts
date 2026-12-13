@@ -9,6 +9,9 @@ import {
   transcribe,
   resolveMediaPurpose,
   resolveNarrationDirection,
+  validateAndNormalizeWordTimestamps,
+  type ElevenLabsVoiceSettings,
+  type MediaProvider,
   type TranscriptSegment,
 } from '../../media';
 import { resolvePairedQuoteVoice, type VoiceGender } from '../../media/voice-catalog.config';
@@ -206,9 +209,15 @@ export function chunkKey(
   effectiveDirection: string | null | undefined,
   text: string,
   speakerRole: SpeakerRole = 'narrator',
+  extraParts?: Array<string | undefined>,
 ): string {
   const parts = [voice ?? '', ttsModel, effectiveDirection ?? '', text];
   if (speakerRole !== 'narrator') parts.push(speakerRole);
+  if (extraParts) {
+    for (const p of extraParts) {
+      if (p) parts.push(p);
+    }
+  }
   return crypto
     .createHash('sha256')
     .update(parts.join('\u0000'))
@@ -315,10 +324,28 @@ async function synthesizeSegmentAudioChunk(params: {
   direction: string | null | undefined;
   speakerRole: SpeakerRole;
   workDir: string;
+  provider?: MediaProvider;
+  voiceSettings?: ElevenLabsVoiceSettings;
+  previousText?: string;
+  nextText?: string;
+  allowFallbackToOpenAi?: boolean;
+  normalizeToTargetLufs?: boolean;
+  signal?: AbortSignal;
   onTtsPaid?: (info: { characterCount: number; ttsCostUsd: number }) => Promise<void> | void;
 }): Promise<{ audioPath: string; characterCount: number; ttsCostUsd: number; key: string; cached: boolean }> {
-  const segTtsModel = resolveMediaPurpose('tts', params.voice).model;
-  const key = chunkKey(params.voice, segTtsModel, params.direction, params.text, params.speakerRole);
+  const segTts = resolveMediaPurpose('tts', params.voice, params.provider);
+  const segTtsModel = segTts.model;
+  const settingsSig = params.voiceSettings ? JSON.stringify(params.voiceSettings) : undefined;
+  const extraParts =
+    params.provider || settingsSig || params.previousText || params.nextText
+      ? [
+          params.provider,
+          settingsSig,
+          params.previousText ? params.previousText.slice(-160) : undefined,
+          params.nextText ? params.nextText.slice(0, 160) : undefined,
+        ]
+      : undefined;
+  const key = chunkKey(params.voice, segTtsModel, params.direction, params.text, params.speakerRole, extraParts);
   const audioPath = path.join(params.workDir, `${key}.mp3`);
   const ttsMetaPath = path.join(params.workDir, `${key}.tts.json`);
   let ttsMeta: { characterCount: number; ttsCostUsd: number } | undefined;
@@ -334,9 +361,20 @@ async function synthesizeSegmentAudioChunk(params: {
       synthesizeSpeech(params.text, {
         voice: params.voice,
         ...(params.direction ? { direction: params.direction } : {}),
+        ...(params.provider ? { provider: params.provider } : {}),
+        ...(params.voiceSettings ? { voiceSettings: params.voiceSettings } : {}),
+        ...(params.previousText ? { previousText: params.previousText } : {}),
+        ...(params.nextText ? { nextText: params.nextText } : {}),
+        ...(params.allowFallbackToOpenAi ? { allowFallbackToOpenAi: true } : {}),
       }),
     );
-    await fs.copyFile(tts.audioPath, audioPath);
+    if (params.normalizeToTargetLufs !== false) {
+      await normalizeSpeechAudio(tts.audioPath, audioPath, params.signal).catch(async () => {
+        await fs.copyFile(tts.audioPath, audioPath);
+      });
+    } else {
+      await fs.copyFile(tts.audioPath, audioPath);
+    }
     // MEDIA_STUB keeps the spoken text beside its audio; carry it along so the stub transcription still works.
     await fs.copyFile(`${tts.audioPath}.stub-text.txt`, `${audioPath}.stub-text.txt`).catch(() => undefined);
     ttsMeta = { characterCount: tts.characterCount, ttsCostUsd: Number(tts.costUsd) };
@@ -531,6 +569,13 @@ export async function synthesizeSegmentedNarration(params: {
   };
 }
 
+export type ChapterNarrationDirectionOverride = {
+  direction?: string | null;
+  voice?: string;
+  voiceSettings?: ElevenLabsVoiceSettings;
+  gapBeforeSec?: number;
+};
+
 export async function narrateChapters(params: {
   chapters: ScriptChapter[];
   voice?: string;
@@ -539,10 +584,16 @@ export async function narrateChapters(params: {
   direction?: string | null;
   presetKey?: string | null;
   chapterSceneRoles?: ChapterSceneRoleSummary[];
+  chapterDirections?: ChapterNarrationDirectionOverride[];
+  ttsProvider?: MediaProvider;
+  transcriptionProvider?: MediaProvider;
+  transcriptionModel?: string;
+  passChunkContext?: boolean;
+  allowOpenAiFallback?: boolean;
   // A folder under the run's own video folder; chunk audio and word timings are cached here.
   workDir: string;
   outputPath: string;
-  // Called as soon as each chunk's TTS and Whisper calls are paid for (never for a cache hit).
+  // Called as soon as each chunk's TTS and STT calls are paid for (never for a cache hit).
   onPaid?: (paid: NarrationPaid) => Promise<void> | void;
   signal?: AbortSignal;
 }): Promise<LongNarration> {
@@ -559,20 +610,27 @@ export async function narrateChapters(params: {
 
   for (let ci = 0; ci < params.chapters.length; ci += 1) {
     const chapter = params.chapters[ci];
+    const chOverride = params.chapterDirections?.[ci];
     if (ci > 0) {
-      const gapSec = chapterGapSecondsFor({
-        chapterIndex: ci,
-        prevChapterHasClue: params.chapterSceneRoles?.[ci - 1]?.hasClue,
-        nextChapterIsReveal: params.chapterSceneRoles?.[ci]?.opensReveal,
-        presetKey: params.presetKey,
-      });
-      pieces.push(await silenceFile(params.workDir, gapSec));
-      cursor += gapSec;
+      const gapSec =
+        chOverride?.gapBeforeSec !== undefined
+          ? Math.max(0, chOverride.gapBeforeSec)
+          : chapterGapSecondsFor({
+              chapterIndex: ci,
+              prevChapterHasClue: params.chapterSceneRoles?.[ci - 1]?.hasClue,
+              nextChapterIsReveal: params.chapterSceneRoles?.[ci]?.opensReveal,
+              presetKey: params.presetKey,
+            });
+      if (gapSec > 0) {
+        pieces.push(await silenceFile(params.workDir, gapSec));
+        cursor += gapSec;
+      }
     }
     const chapterStart = cursor;
+    const chapterVoice = chOverride?.voice ?? params.voice;
     const effectiveDirection = resolveNarrationDirection({
-      explicitDirection: params.direction,
-      voice: params.voice,
+      explicitDirection: chOverride?.direction ?? params.direction,
+      voice: chapterVoice,
       presetKey: params.presetKey,
       chapterIndex: ci,
       chapterCount: params.chapters.length,
@@ -588,9 +646,9 @@ export async function narrateChapters(params: {
           ? (explicitQuoteVoice ??
             (() => {
               const candidate = resolvePairedQuoteVoice(primaryForPairing, { speakerGender: seg.speakerGender });
-              return candidate !== primaryForPairing ? candidate : params.voice;
+              return candidate !== primaryForPairing ? candidate : chapterVoice;
             })())
-          : params.voice;
+          : chapterVoice;
       for (const piece of splitIntoChunks(seg.text)) {
         segmentChunks.push({ speakerRole: seg.speakerRole, text: piece, voice: segVoice });
       }
@@ -600,12 +658,36 @@ export async function narrateChapters(params: {
     for (let ki = 0; ki < segmentChunks.length; ki += 1) {
       params.signal?.throwIfAborted();
       const { text, speakerRole, voice: segVoice } = segmentChunks[ki];
-      const segTtsModel = resolveMediaPurpose('tts', segVoice).model;
+      const segTtsModel = resolveMediaPurpose('tts', segVoice, params.ttsProvider).model;
+      const previousText = params.passChunkContext
+        ? ki > 0
+          ? segmentChunks[ki - 1].text
+          : ci > 0
+            ? params.chapters[ci - 1].text.slice(-400)
+            : undefined
+        : undefined;
+      const nextText = params.passChunkContext
+        ? ki + 1 < segmentChunks.length
+          ? segmentChunks[ki + 1].text
+          : ci + 1 < params.chapters.length
+            ? params.chapters[ci + 1].text.slice(0, 400)
+            : undefined
+        : undefined;
+      const settingsSig = chOverride?.voiceSettings ? JSON.stringify(chOverride.voiceSettings) : undefined;
+      const extraParts =
+        params.ttsProvider || settingsSig || previousText || nextText
+          ? [
+              params.ttsProvider,
+              settingsSig,
+              previousText ? previousText.slice(-160) : undefined,
+              nextText ? nextText.slice(0, 160) : undefined,
+            ]
+          : undefined;
       if (ki > 0) {
         pieces.push(await silenceFile(params.workDir, CHUNK_GAP_SECONDS));
         cursor += CHUNK_GAP_SECONDS;
       }
-      const key = chunkKey(segVoice, segTtsModel, effectiveDirection, text, speakerRole);
+      const key = chunkKey(segVoice, segTtsModel, effectiveDirection, text, speakerRole, extraParts);
       const audioPath = path.join(params.workDir, `${key}.mp3`);
       const metaPath = path.join(params.workDir, `${key}.json`);
       let meta: CachedChunk | undefined;
@@ -618,8 +700,6 @@ export async function narrateChapters(params: {
       }
       if (!meta) {
         const label = `chapter ${ci + 1} chunk ${ki + 1}`;
-        // The TTS call is paid for as soon as it returns: the audio and its cost are kept and booked
-        // right away, so a failure in the Whisper call below cannot make a retry pay for it again.
         const ttsChunk = await synthesizeSegmentAudioChunk({
           label,
           text,
@@ -627,6 +707,12 @@ export async function narrateChapters(params: {
           direction: effectiveDirection,
           speakerRole,
           workDir: params.workDir,
+          provider: params.ttsProvider,
+          voiceSettings: chOverride?.voiceSettings,
+          previousText,
+          nextText,
+          allowFallbackToOpenAi: params.allowOpenAiFallback,
+          signal: params.signal,
           onTtsPaid: async (ttsMeta) => {
             totals.ttsCharacters += ttsMeta.characterCount;
             totals.ttsCostUsd += ttsMeta.ttsCostUsd;
@@ -646,11 +732,17 @@ export async function narrateChapters(params: {
             `Narration for chapter ${ci + 1} ("${chapter.title}") chunk ${ki + 1} is ${(size / 1024 / 1024).toFixed(1)} MB, over the 25 MB transcription limit. Shorten the chapter.`,
           );
         }
-        const asr = await withChunkRetry(`${label} transcription`, () => transcribe(audioPath));
+        const asr = await withChunkRetry(`${label} transcription`, () =>
+          transcribe(audioPath, {
+            ...(params.transcriptionProvider ? { provider: params.transcriptionProvider } : {}),
+            ...(params.transcriptionModel ? { model: params.transcriptionModel } : {}),
+          }),
+        );
+        const validatedWords = validateAndNormalizeWordTimestamps(asr.segments, asr.audioDurationSeconds);
         meta = {
           characterCount: ttsChunk.characterCount,
           ttsCostUsd: ttsChunk.ttsCostUsd,
-          words: asr.segments,
+          words: validatedWords,
           transcriptionSeconds: asr.audioDurationSeconds,
           transcriptionCostUsd: Number(asr.costUsd),
         };
@@ -679,5 +771,6 @@ export async function narrateChapters(params: {
 
   await joinAudio(pieces, params.outputPath, params.signal, true);
   const durationSeconds = await probeAudioDurationSeconds(params.outputPath);
-  return { audioPath: params.outputPath, durationSeconds, chapterTimings, chunks, words, ...totals };
+  const normalizedAllWords = validateAndNormalizeWordTimestamps(words, durationSeconds);
+  return { audioPath: params.outputPath, durationSeconds, chapterTimings, chunks, words: normalizedAllWords, ...totals };
 }

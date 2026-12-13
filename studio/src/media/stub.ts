@@ -1,26 +1,30 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { env } from '../config/env';
+import { ensureSfxAssetFile, findSfxAsset } from '../audio-bed/sfx-manifest';
 import { resolveMediaPurpose, resolveTranscriptionPricing, resolveTtsPricing } from './registry';
-import type { SynthesizeSpeechResult, TranscribeResult, TranscriptSegment, VoiceConfig } from './types';
+import type {
+  SfxGenerateParams,
+  SfxGenerateResult,
+  SynthesizeSpeechResult,
+  TranscribeOptions,
+  TranscribeResult,
+  TranscriptSegment,
+  VoiceConfig,
+} from './types';
 import { DATA_DIR } from '../config/paths';
 
-// Testing-only stand-ins for the real OpenAI-backed calls, used only when
-// MEDIA_STUB=1 — no OPENAI_API_KEY has been available in any session so far.
-// Same reasoning as Week 1's stubParseBrief: deliberately minimal, not a
-// realistic TTS/ASR engine, but real enough that downstream FFmpeg assembly
-// and caption-burning logic (Task 2+) has genuine audio and plausible
-// word-level timing to work with, not empty/fake-shaped data.
+// Testing-only stand-ins for the real provider-backed calls, used only when
+// MEDIA_STUB=1.
 
 const execFileAsync = promisify(execFile);
 const MEDIA_TMP_DIR = path.resolve(DATA_DIR, 'media-tmp');
+const SFX_STUB_CACHE_DIR = path.resolve(DATA_DIR, 'sfx-cache');
 
-// Roughly matches natural speaking pace (~150 words/minute at ~5 chars/word)
-// so the placeholder clip's duration is plausible relative to the input text
-// length, not an arbitrary fixed duration regardless of script length.
 const CHARS_PER_SECOND = 12.5;
 const MIN_DURATION_SECONDS = 1;
 
@@ -30,14 +34,12 @@ async function ensureTmpDir(): Promise<void> {
 
 export async function stubSynthesizeSpeech(
   text: string,
-  _voiceConfig: VoiceConfig,
+  voiceConfig: VoiceConfig,
 ): Promise<SynthesizeSpeechResult> {
   await ensureTmpDir();
   const durationSeconds = Math.max(MIN_DURATION_SECONDS, Math.round((text.length / CHARS_PER_SECOND) * 10) / 10);
   const audioPath = path.join(MEDIA_TMP_DIR, `${randomUUID()}.mp3`);
 
-  // A quiet, short tone clip — real, playable audio (not a zero-byte or
-  // silent file that could mask a broken FFmpeg pipeline downstream).
   await execFileAsync(env.FFMPEG_PATH, [
     '-y',
     '-f',
@@ -49,22 +51,25 @@ export async function stubSynthesizeSpeech(
     audioPath,
   ]);
 
-  // Sidecar file carrying the original text. The real transcribe() contract
-  // only takes an audioPath (matching OpenAI's real API shape — transcription
-  // is audio-in only), so this is how the stub recovers "what was actually
-  // said" to fabricate plausible word segments later, without changing
-  // transcribe()'s real signature to smuggle text through it.
   await fs.writeFile(`${audioPath}.stub-text.txt`, text, 'utf-8');
 
-  const ttsPricing = resolveTtsPricing(resolveMediaPurpose('tts', _voiceConfig.voice).model);
+  const resolved = resolveMediaPurpose('tts', voiceConfig.voice, voiceConfig.provider);
+  const model = voiceConfig.model ?? resolved.model;
+  const ttsPricing = resolveTtsPricing(model);
   return {
     audioPath,
     characterCount: text.length,
     costUsd: (text.length * ttsPricing.perCharacterUsd).toFixed(6),
+    costBasis: 'characters',
+    provider: resolved.provider,
+    model,
   };
 }
 
-export async function stubTranscribe(audioPath: string): Promise<TranscribeResult> {
+export async function stubTranscribe(
+  audioPath: string,
+  options: TranscribeOptions = {},
+): Promise<TranscribeResult> {
   const audioDurationSeconds = await probeDurationSeconds(audioPath);
 
   let sourceText: string;
@@ -76,12 +81,37 @@ export async function stubTranscribe(audioPath: string): Promise<TranscribeResul
 
   const words = sourceText.split(/\s+/).filter(Boolean);
   const segments = words.length > 0 ? spaceWordsOverDuration(words, audioDurationSeconds) : [];
-  const transcriptionPricing = resolveTranscriptionPricing(resolveMediaPurpose('transcription').model);
+  const resolved = resolveMediaPurpose('transcription', options.provider, options.provider);
+  const model = options.model ?? resolved.model;
+  const transcriptionPricing = resolveTranscriptionPricing(model);
 
   return {
     segments,
     audioDurationSeconds,
     costUsd: (audioDurationSeconds * transcriptionPricing.perSecondUsd).toFixed(6),
+    provider: resolved.provider,
+    model,
+  };
+}
+
+export async function stubGenerateSfx(params: SfxGenerateParams): Promise<SfxGenerateResult> {
+  const mappedKind =
+    params.kind === 'chapter-slate' || params.kind === 'ambient-transition'
+      ? 'chapter-slate'
+      : params.kind === 'reveal-swell' || params.kind === 'mechanism'
+        ? 'reveal-swell'
+        : 'card-tick';
+  const asset = findSfxAsset(mappedKind) ?? findSfxAsset('card-tick')!;
+  const audioPath = await ensureSfxAssetFile(asset, SFX_STUB_CACHE_DIR);
+  const contentHash = crypto.createHash('sha256').update(`stub-sfx|${params.prompt}|${asset.id}`).digest('hex');
+  return {
+    audioPath,
+    durationSeconds: asset.durationSec,
+    costUsd: '0.000000',
+    provider: 'procedural',
+    cached: true,
+    contentHash,
+    fallbackUsed: true,
   };
 }
 

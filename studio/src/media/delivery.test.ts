@@ -37,4 +37,36 @@ describe('resolveNarrationDirection', () => {
     });
     expect(cue).toContain('clues and reveals');
   });
+
+  it('varies delivery direction across chapterIndex and causalRole for multi-chapter explainers', () => {
+    const ch0 = resolveNarrationDirection({
+      voice: 'coral',
+      presetKey: 'explainer',
+      chapterIndex: 0,
+      chapterCount: 4,
+      causalRole: 'Hook puzzle',
+    });
+    const ch1 = resolveNarrationDirection({
+      voice: 'coral',
+      presetKey: 'explainer',
+      chapterIndex: 1,
+      chapterCount: 4,
+      causalRole: 'Physical mechanism',
+    });
+    const ch2 = resolveNarrationDirection({
+      voice: 'coral',
+      presetKey: 'explainer',
+      chapterIndex: 2,
+      chapterCount: 4,
+      causalRole: 'System failure turning point',
+    });
+    const ch3 = resolveNarrationDirection({
+      voice: 'coral',
+      presetKey: 'explainer',
+      chapterIndex: 3,
+      chapterCount: 4,
+      causalRole: 'Engineering resolution',
+    });
+    expect(new Set([ch0, ch1, ch2, ch3]).size).toBe(4);
+  });
 });

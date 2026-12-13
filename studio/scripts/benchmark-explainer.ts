@@ -30,6 +30,7 @@ export type BenchmarkCostBreakdown = {
   planUsd: number;
   ttsUsd: number;
   transcriptionUsd: number;
+  sfxUsd: number;
   stillsUsd: number;
   aiVideoUsd: number;
   stillCheckUsd: number;
@@ -73,6 +74,7 @@ type CliOptions = {
   profile?: string;
   stub: boolean;
   renderer?: 'ffmpeg' | 'remotion';
+  ttsProvider?: 'openai' | 'elevenlabs';
   renderOnly: boolean;
   burnCaptions: boolean;
   maxUsd: number;
@@ -121,6 +123,14 @@ function parseCliArgs(argv: string[]): CliOptions {
         throw new Error(`Invalid --renderer "${next}". Expected: ffmpeg | remotion`);
       }
       opts.renderer = next;
+      i += 1;
+      continue;
+    }
+    if (arg === '--tts-provider') {
+      if (next !== 'openai' && next !== 'elevenlabs') {
+        throw new Error(`Invalid --tts-provider "${next}". Expected: openai | elevenlabs`);
+      }
+      opts.ttsProvider = next;
       i += 1;
       continue;
     }
@@ -204,6 +214,7 @@ Options:
   --manifest <path>      Saved checkpoint.json / manifest.json / run-summary.json path
   --profile <jsonPath>   Optional ChannelProfileData JSON override (default: docs/NORTH_STAR.md)
   --renderer <engine>    Video render backend: ffmpeg | remotion (default: ffmpeg, or remotion with --render-only)
+  --tts-provider <name>  Narration provider: openai | elevenlabs (default: elevenlabs if ELEVENLABS_API_KEY is set, else openai)
   --render-only          Zero-API-spend replay: re-render saved narration, stills, and plan from --manifest
   --burn-captions        Optional burnt-in captions overlay (Remotion renderer only)
   --stub                 Zero-cost deterministic mode ($0.00, no external API calls)
@@ -232,6 +243,7 @@ function emptyCostBreakdown(): BenchmarkCostBreakdown {
     planUsd: 0,
     ttsUsd: 0,
     transcriptionUsd: 0,
+    sfxUsd: 0,
     stillsUsd: 0,
     aiVideoUsd: 0,
     stillCheckUsd: 0,
@@ -250,6 +262,7 @@ function sumCostBreakdown(c: BenchmarkCostBreakdown): number {
       c.planUsd +
       c.ttsUsd +
       c.transcriptionUsd +
+      c.sfxUsd +
       c.stillsUsd +
       c.aiVideoUsd +
       c.stillCheckUsd +
@@ -461,7 +474,9 @@ async function run(): Promise<void> {
     { saveProductionBible, scriptOutputToBibleScript, storySpineToStoryArchitecture },
     { planVisualsForBible },
     { applyAssetRouterResultToBible, resolveAssetsForVisualPlan },
-    { narrateChapters },
+    { planAudioDirection, applyAudioDirectionToBible, scheduleSpeechAwareSfxCues },
+    { generateSfx, probeAudioLoudnessAndPeak, validateAndNormalizeWordTimestamps },
+    { narrateChapters, normalizeSpeechAudio, TTS_TARGET_LUFS },
     { alignSceneStarts },
     { summarizeEditorialCard },
     { planLongVideoProduction, longStillCount, allocateStillsToChapters, chapterSceneSlots },
@@ -496,6 +511,8 @@ async function run(): Promise<void> {
     import('../src/types/production-bible'),
     import('../src/agents/visual-director'),
     import('../src/agents/asset-router'),
+    import('../src/agents/audio-director'),
+    import('../src/media'),
     import('../src/agents/video-generation/long-narration'),
     import('../src/agents/video-generation/scene-alignment'),
     import('../src/agents/video-generation/scene-mapping'),
@@ -1732,11 +1749,44 @@ async function run(): Promise<void> {
       } else if (activeRenderer === 'remotion' && bible.visualPlan) {
         const workDir = path.join(runDir, 'work');
         await fs.mkdir(workDir, { recursive: true });
+
+        const selectedTtsProvider: 'openai' | 'elevenlabs' =
+          opts.ttsProvider ?? (env.ELEVENLABS_API_KEY && !opts.stub ? 'elevenlabs' : 'openai');
+        const selectedTranscriptionProvider: 'openai' | 'elevenlabs' =
+          env.ELEVENLABS_API_KEY && !opts.stub ? 'elevenlabs' : 'openai';
+        const baseMoodTag =
+          audioLayerOverride ??
+          ((AUDIO_LAYERS as readonly string[]).includes(config.audioDefaultMoodTag ?? '')
+            ? (config.audioDefaultMoodTag as (typeof AUDIO_LAYERS)[number])
+            : 'calm');
+
+        const audioPlan = planAudioDirection({
+          storyArchitecture: bible.storyArchitecture as never,
+          chapters: scriptOutput.chapters,
+          visualPlan: bible.visualPlan as never,
+          presetKey: config.direction.presetKey,
+          defaultVoice: config.audioDefaultVoice,
+          defaultMoodTag: baseMoodTag,
+          ttsProvider: selectedTtsProvider,
+          transcriptionProvider: selectedTranscriptionProvider,
+          seed: runTag,
+        });
+        Object.assign(bible, applyAudioDirectionToBible(bible as never, audioPlan));
+
         const narration = await narrateChapters({
           chapters: scriptOutput.chapters,
-          voice: config.audioDefaultVoice,
+          voice: audioPlan.voice,
           multiVoice: true,
           presetKey: config.direction.presetKey,
+          ttsProvider: audioPlan.ttsProvider,
+          transcriptionProvider: audioPlan.transcriptionProvider,
+          passChunkContext: true,
+          allowOpenAiFallback: true,
+          chapterDirections: audioPlan.chapters.map((c) => ({
+            direction: c.deliveryCue,
+            voiceSettings: c.voiceSettings,
+            gapBeforeSec: c.gapBeforeSec,
+          })),
           workDir: path.join(workDir, 'narration'),
           outputPath: path.join(workDir, 'narration-1.mp3'),
           onPaid: async (paid) => {
@@ -1748,23 +1798,38 @@ async function run(): Promise<void> {
             stages.video.costUsd = roundUsd(
               costBreakdown.ttsUsd +
                 costBreakdown.transcriptionUsd +
+                costBreakdown.sfxUsd +
                 costBreakdown.stillsUsd +
                 costBreakdown.aiVideoUsd,
             );
           },
         });
 
+        // Verify -16 LUFS & zero clipped samples on the joined narration track.
+        const narrationStats = await probeAudioLoudnessAndPeak(narration.audioPath);
+        if (
+          narrationStats &&
+          (Math.abs(narrationStats.integratedLufs - TTS_TARGET_LUFS) > 1.5 ||
+            narrationStats.truePeakDb > -0.5)
+        ) {
+          await normalizeSpeechAudio(narration.audioPath, narration.audioPath);
+        }
+        const validatedWords = validateAndNormalizeWordTimestamps(
+          narration.words,
+          narration.durationSeconds,
+        );
+
         const transcriptJsonPath = path.join(runDir, '1.transcript.json');
         await fs.writeFile(
           transcriptJsonPath,
           JSON.stringify(
-            { audioDurationSeconds: narration.durationSeconds, segments: narration.words },
+            { audioDurationSeconds: narration.durationSeconds, segments: validatedWords },
             null,
             2,
           ),
           'utf8',
         );
-        const { srt, cues: srtCues } = buildSrtFromScript(scriptOutput.scriptText, narration.words);
+        const { srt, cues: srtCues } = buildSrtFromScript(scriptOutput.scriptText, validatedWords);
         await fs.writeFile(subtitlesPath, srt, 'utf8');
         summary.subtitlesPath = subtitlesPath;
 
@@ -1783,6 +1848,7 @@ async function run(): Promise<void> {
             videoPrompt?: string;
             stillPrompt?: string;
             pacingIntent?: string;
+            purpose?: string;
           }>;
         };
 
@@ -1793,7 +1859,7 @@ async function run(): Promise<void> {
             words: b.spokenAnchor,
           })),
           chapterTimings: narration.chapterTimings,
-          words: narration.words,
+          words: validatedWords,
           chapters: scriptOutput.chapters,
         });
         const timedBeats = aligned.map((a, idx) => ({
@@ -1822,18 +1888,6 @@ async function run(): Promise<void> {
         });
 
         const updatedBible = applyAssetRouterResultToBible(bible as never, assetRes);
-        bible.renderedAssets = {
-          ...(updatedBible.renderedAssets ?? {
-            narrationSegments: [],
-            wordTimestamps: [],
-            shotAssets: [],
-            musicTracks: [],
-            sfxCues: [],
-          }),
-          narrationSegments: narration.chapterTimings as unknown as Array<Record<string, unknown>>,
-          wordTimestamps: narration.words as unknown as Array<Record<string, unknown>>,
-        };
-        bible.qaReports = updatedBible.qaReports;
 
         const profileSpec = qualityProfileFor('long', config.visualSecondsPerStill);
         const fps = profileSpec.fps;
@@ -1855,12 +1909,27 @@ async function run(): Promise<void> {
           }
         }
 
+        const chapterBedTracks = narration.chapterTimings
+          .map((ct, ci) => {
+            const track = audioPlan.chapters[ci]?.bedTrack;
+            if (!track) return null;
+            return {
+              chapterIndex: ci,
+              startSec: ct.startSec,
+              endSec: ci === narration.chapterTimings.length - 1 ? totalDurationSec : ct.endSec,
+              track,
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
         const audioLayerRaw = String(visualPlan.audioDirection?.audioLayer ?? audioLayerOverride ?? 'calm');
         const audioLayer = (AUDIO_LAYERS as readonly string[]).includes(audioLayerRaw)
           ? (audioLayerRaw as (typeof AUDIO_LAYERS)[number])
           : 'calm';
         const bedTracks =
-          audioLayer !== 'none' ? pickAudioBedTracks(audioLayer, { seed: runTag }) : undefined;
+          chapterBedTracks.length === 0 && audioLayer !== 'none'
+            ? pickAudioBedTracks(audioLayer, { seed: runTag })
+            : undefined;
 
         let runningFrame = 0;
         const remotionScenes = timedBeats.map((tb, idx) => {
@@ -1934,36 +2003,88 @@ async function run(): Promise<void> {
         const chapterTransitions = scriptOutput.chapters.map((_, ci) => {
           const firstScene = remotionScenes.find((s) => s.chapterIndex === ci);
           return {
+            chapterIndex: ci,
             startSec: firstScene?.startSec ?? narration.chapterTimings[ci]?.startSec ?? 0,
             transitionIn: firstScene?.chapterTransitionIn,
             hasChapterSlateCard: Boolean(firstScene?.editorialCard?.kind === 'chapter-slate'),
           };
         });
-        const audioCues = buildAudioCueSheet({
-          chapterTransitions,
-          scenes: remotionScenes.map((rs, idx) => ({
+        const scheduledSfxCues = scheduleSpeechAwareSfxCues({
+          words: validatedWords,
+          beats: remotionScenes.map((rs, idx) => ({
+            beatId: rs.sceneId,
+            chapterIndex: rs.chapterIndex,
             startSec: rs.startSec,
             endSec: rs.endSec,
-            hasRevealEvent: visualPlan.beats[idx]?.pacingIntent === 'reveal-hold',
-            revealOffsetSec: 0,
+            visualStrategy: visualPlan.beats[idx]?.visualStrategy,
+            pacingIntent: visualPlan.beats[idx]?.pacingIntent,
+            purpose: visualPlan.beats[idx]?.purpose,
+            spokenAnchor: visualPlan.beats[idx]?.spokenAnchor,
           })),
+          chapterTransitions,
           silenceWindows,
           totalDurationSec: narration.durationSeconds,
         });
-        const sfxDir = path.join(runDir, 'remotion-work', 'sfx');
         const resolvedSfxCues: Array<{ filePath: string; delayMs: number; gainDb: number }> = [];
-        for (const cue of audioCues) {
-          const sfxAsset = findSfxAsset(cue.kind);
-          if (!sfxAsset) continue;
-          const filePath = await ensureSfxAssetFile(sfxAsset, sfxDir).catch(() => undefined);
-          if (filePath) {
+        const persistedSfxCues: Array<Record<string, unknown>> = [];
+        for (const cue of scheduledSfxCues) {
+          const sfxRes = await generateSfx({
+            prompt: cue.prompt,
+            kind: cue.kind,
+            durationSeconds: cue.durationSeconds,
+          }).catch(() => undefined);
+          if (sfxRes?.audioPath) {
+            if (!opts.stub && Number(sfxRes.costUsd) > 0) {
+              costBreakdown.sfxUsd = roundUsd(costBreakdown.sfxUsd + Number(sfxRes.costUsd));
+            }
             resolvedSfxCues.push({
-              filePath,
+              filePath: sfxRes.audioPath,
               delayMs: Math.round(cue.timestampSec * 1000),
               gainDb: cue.gainDb,
             });
+            persistedSfxCues.push({
+              assetId: cue.assetId,
+              kind: cue.kind,
+              timestampSec: cue.timestampSec,
+              gainDb: cue.gainDb,
+              placement: cue.placement,
+              provider: sfxRes.provider,
+              cached: sfxRes.cached,
+              filePath: sfxRes.audioPath,
+              reason: cue.reason,
+            });
           }
         }
+
+        bible.renderedAssets = {
+          ...(updatedBible.renderedAssets ?? {
+            narrationSegments: [],
+            wordTimestamps: [],
+            shotAssets: [],
+            musicTracks: [],
+            sfxCues: [],
+          }),
+          narrationSegments: narration.chapterTimings.map((ct, ci) => ({
+            ...ct,
+            chapterIndex: ci,
+            arcStage: audioPlan.chapters[ci]?.arcStage,
+            moodTag: audioPlan.chapters[ci]?.moodTag,
+            deliveryCue: audioPlan.chapters[ci]?.deliveryCue,
+          })) as unknown as Array<Record<string, unknown>>,
+          wordTimestamps: validatedWords as unknown as Array<Record<string, unknown>>,
+          musicTracks: chapterBedTracks.map((cb) => ({
+            chapterIndex: cb.chapterIndex,
+            startSec: cb.startSec,
+            endSec: cb.endSec,
+            id: cb.track.id,
+            moodTag: cb.track.moodTag,
+            label: cb.track.label,
+            filePath: cb.track.filePath,
+            license: cb.track.license,
+          })) as unknown as Array<Record<string, unknown>>,
+          sfxCues: persistedSfxCues,
+        };
+        bible.qaReports = updatedBible.qaReports;
 
         const remotionRes = await renderExplainerWithRemotion({
           outputPath: outputMp4Path,
@@ -1975,10 +2096,10 @@ async function run(): Promise<void> {
           narrationAudioPath: narration.audioPath,
           narrationDurationSeconds: narration.durationSeconds,
           tailSeconds: END_TAIL_SECONDS,
-          bedTracks,
+          ...(chapterBedTracks.length > 0 ? { chapterBedTracks } : { bedTracks }),
           ...(silenceWindows.length > 0 && { silenceWindows }),
           ...(resolvedSfxCues.length > 0 && { sfxCues: resolvedSfxCues }),
-          speechWords: narration.words,
+          speechWords: validatedWords,
           palette: config.visualCardPalette ?? undefined,
           captions: {
             enabled: opts.burnCaptions,
@@ -2029,6 +2150,7 @@ async function run(): Promise<void> {
           : roundUsd(
               narration.ttsCostUsd +
                 narration.transcriptionCostUsd +
+                costBreakdown.sfxUsd +
                 assetRes.totalCostUsd,
             );
         summary.outputMp4Path = outputMp4Path;

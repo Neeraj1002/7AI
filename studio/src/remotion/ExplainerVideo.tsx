@@ -16,6 +16,7 @@ export const ExplainerVideo: React.FC<ExplainerCompositionProps> = ({
   narrationDurationSec,
   bedUrl,
   bedGainDb = -15,
+  bedSegments,
   sfxCues,
   silenceWindows,
   speechWindows,
@@ -82,22 +83,59 @@ export const ExplainerVideo: React.FC<ExplainerCompositionProps> = ({
         <>
           {narrationUrl && <Audio src={narrationUrl} volume={1} />}
 
-          {bedUrl && (
-            <Audio
-              src={bedUrl}
-              loop
-              volume={(frame) =>
-                computeBedVolumeAtFrame({
-                  frame,
-                  fps,
-                  bedGainDb,
-                  narrationDurationSec,
-                  totalDurationSec: totalSec,
-                  speechWindows,
-                  silenceWindows,
-                })
-              }
-            />
+          {bedSegments && bedSegments.length > 0 ? (
+            bedSegments.map((seg, idx) => (
+              <Sequence
+                key={`bed-${idx}-${seg.startFrame}`}
+                from={seg.startFrame}
+                durationInFrames={Math.max(1, seg.durationInFrames)}
+              >
+                <Audio
+                  src={seg.url}
+                  loop
+                  volume={(localFrame) => {
+                    const absFrame = seg.startFrame + localFrame;
+                    const baseVol = computeBedVolumeAtFrame({
+                      frame: absFrame,
+                      fps,
+                      bedGainDb: seg.gainDb,
+                      narrationDurationSec,
+                      totalDurationSec: totalSec,
+                      speechWindows,
+                      silenceWindows,
+                    });
+                    const fadeIn =
+                      seg.fadeInFrames && seg.fadeInFrames > 0
+                        ? Math.min(1, localFrame / seg.fadeInFrames)
+                        : 1;
+                    const rem = seg.durationInFrames - localFrame;
+                    const fadeOut =
+                      seg.fadeOutFrames && seg.fadeOutFrames > 0
+                        ? Math.min(1, Math.max(0, rem / seg.fadeOutFrames))
+                        : 1;
+                    return baseVol * fadeIn * fadeOut;
+                  }}
+                />
+              </Sequence>
+            ))
+          ) : (
+            bedUrl && (
+              <Audio
+                src={bedUrl}
+                loop
+                volume={(frame) =>
+                  computeBedVolumeAtFrame({
+                    frame,
+                    fps,
+                    bedGainDb,
+                    narrationDurationSec,
+                    totalDurationSec: totalSec,
+                    speechWindows,
+                    silenceWindows,
+                  })
+                }
+              />
+            )
           )}
 
           {(sfxCues ?? []).map((cue, idx) => {

@@ -7,66 +7,193 @@ export type RegistryEntry = {
 };
 
 // tts-1-hd is retired from active routing (OpenAI shutdown 2027-01-06); all enabled
-// voices route through gpt-4o-mini-tts, which also supports spoken delivery instructions.
+// OpenAI voices route through gpt-4o-mini-tts, which also supports spoken delivery instructions.
 export const TTS_NEWER_MODEL = 'gpt-4o-mini-tts';
+export const ELEVENLABS_TTS_MODEL = 'eleven_multilingual_v2';
+export const ELEVENLABS_TTS_FLASH_MODEL = 'eleven_flash_v2_5';
+export const ELEVENLABS_SCRIBE_MODEL = 'scribe_v2';
+export const ELEVENLABS_SFX_MODEL = 'eleven_text_to_sound_v2';
+export const OPENAI_TRANSCRIBE_MODEL = 'gpt-transcribe';
+export const WHISPER_RETIREMENT_DATE = '2027-02-26';
+
 const NEWER_VOICES: ReadonlySet<string> = new Set(['ballad', 'verse', 'marin', 'cedar']);
 
-// Purpose -> provider+model, mirroring studio/src/llm/registry.ts's shape —
-// even with only one provider today, this keeps a later ElevenLabs (TTS) or
-// self-hosted WhisperX (transcription) swap a config change here, not a
-// call-site rewrite. Both named as future upgrades in
-// docs/execution/week1/reports/task8.md.
+export type ElevenLabsVoicePreset = {
+  id: string;
+  providerVoiceId: string;
+  label: string;
+  gender: 'male' | 'female' | 'neutral';
+  toneTags: string[];
+};
+
+// Curated ElevenLabs voices for documentary/explainer narration.
+// Any explicit `el:<voiceId>` or raw 16-36 char ElevenLabs voice ID also passes through directly.
+export const ELEVENLABS_VOICE_CATALOG: ElevenLabsVoicePreset[] = [
+  { id: 'el-brian', providerVoiceId: 'nPczCjzI2devNBz1zQrb', label: 'Brian (Deep Documentary)', gender: 'male', toneTags: ['grounded', 'deep', 'documentary'] },
+  { id: 'el-george', providerVoiceId: 'JBFqnCBsd6RMkjVDRZzb', label: 'George (Warm Narrator)', gender: 'male', toneTags: ['warm', 'measured', 'storyteller'] },
+  { id: 'el-daniel', providerVoiceId: 'onwK4e9ZLuTAKqWW03F9', label: 'Daniel (Authoritative Clear)', gender: 'male', toneTags: ['clear', 'authoritative'] },
+  { id: 'el-chris', providerVoiceId: 'iP95p4xoKVk53GoZ742B', label: 'Chris (Conversational Explainer)', gender: 'male', toneTags: ['approachable', 'clear'] },
+  { id: 'el-alice', providerVoiceId: 'Xb7hH8MSUJpSbSDYk0k2', label: 'Alice (Crisp Analytical)', gender: 'female', toneTags: ['clear', 'measured'] },
+  { id: 'el-rachel', providerVoiceId: '21m00Tcm4TlvDq8ikWAM', label: 'Rachel (Calm Documentary)', gender: 'female', toneTags: ['calm', 'steady'] },
+];
+
+const ELEVENLABS_PRESET_MAP = new Map(ELEVENLABS_VOICE_CATALOG.map((v) => [v.id, v]));
+
+// Maps existing OpenAI catalog voice ids to acoustically compatible ElevenLabs documentary voices
+// when a profile (like NORTH_STAR.md's defaultVoice: "cedar") runs with provider: 'elevenlabs'.
+const OPENAI_TO_ELEVENLABS_VOICE_MAP: Record<string, string> = {
+  cedar: 'nPczCjzI2devNBz1zQrb', // Brian
+  onyx: 'onwK4e9ZLuTAKqWW03F9', // Daniel
+  echo: 'JBFqnCBsd6RMkjVDRZzb', // George
+  ash: 'iP95p4xoKVk53GoZ742B', // Chris
+  ballad: 'JBFqnCBsd6RMkjVDRZzb',
+  'ballad-documentary': 'JBFqnCBsd6RMkjVDRZzb',
+  verse: 'iP95p4xoKVk53GoZ742B',
+  fable: 'JBFqnCBsd6RMkjVDRZzb',
+  alloy: 'onwK4e9ZLuTAKqWW03F9',
+  sage: 'Xb7hH8MSUJpSbSDYk0k2', // Alice
+  marin: '21m00Tcm4TlvDq8ikWAM', // Rachel
+  'marin-documentary': '21m00Tcm4TlvDq8ikWAM',
+  coral: 'Xb7hH8MSUJpSbSDYk0k2',
+  nova: 'Xb7hH8MSUJpSbSDYk0k2',
+  shimmer: '21m00Tcm4TlvDq8ikWAM',
+};
+
+export const DEFAULT_ELEVENLABS_VOICE_ID = 'nPczCjzI2devNBz1zQrb';
+
+export function isRawElevenLabsVoiceId(voice: string | null | undefined): boolean {
+  if (!voice) return false;
+  if (voice.startsWith('el:')) return voice.slice(3).trim().length >= 8;
+  if (ELEVENLABS_PRESET_MAP.has(voice)) return true;
+  if (ELEVENLABS_VOICE_CATALOG.some((v) => v.providerVoiceId === voice)) return true;
+  return /^[a-zA-Z0-9]{18,32}$/.test(voice);
+}
+
+export function resolveElevenLabsVoiceId(voice: string | null | undefined): string {
+  if (!voice) return DEFAULT_ELEVENLABS_VOICE_ID;
+  if (voice.startsWith('el:')) {
+    const raw = voice.slice(3).trim();
+    return raw || DEFAULT_ELEVENLABS_VOICE_ID;
+  }
+  const preset = ELEVENLABS_PRESET_MAP.get(voice);
+  if (preset) return preset.providerVoiceId;
+  if (ELEVENLABS_VOICE_CATALOG.some((v) => v.providerVoiceId === voice)) return voice;
+  if (/^[a-zA-Z0-9]{18,32}$/.test(voice)) return voice;
+  return OPENAI_TO_ELEVENLABS_VOICE_MAP[voice] ?? DEFAULT_ELEVENLABS_VOICE_ID;
+}
+
+// Purpose -> provider+model, mirroring studio/src/llm/registry.ts's shape.
+// `transcription` migrated off retiring `whisper-1` (2027-02-26) onto `gpt-transcribe`
+// for default OpenAI routing and `scribe_v2` when ElevenLabs is selected.
 export const MEDIA_REGISTRY: Record<MediaPurpose, RegistryEntry> = {
   tts: { provider: 'openai', model: TTS_NEWER_MODEL },
-  transcription: { provider: 'openai', model: 'whisper-1' },
+  transcription: { provider: 'openai', model: OPENAI_TRANSCRIBE_MODEL },
+  sfx: { provider: 'elevenlabs', model: ELEVENLABS_SFX_MODEL },
 };
 
 export type TranscriptionCapabilities = {
   supportsWordTimestamps: boolean;
   responseFormat: 'verbose_json' | 'json';
+  provider: MediaProvider;
+  deprecated?: boolean;
+  retirementDate?: string;
   notes: string;
 };
 
 export const TRANSCRIPTION_CAPABILITIES: Record<string, TranscriptionCapabilities> = {
+  scribe_v2: {
+    supportsWordTimestamps: true,
+    responseFormat: 'verbose_json',
+    provider: 'elevenlabs',
+    notes: 'ElevenLabs Scribe v2 batch STT with word-level timestamps (timestamps_granularity=word).',
+  },
+  scribe_v1: {
+    supportsWordTimestamps: true,
+    responseFormat: 'verbose_json',
+    provider: 'elevenlabs',
+    notes: 'ElevenLabs Scribe v1 batch STT with word-level timestamps (timestamps_granularity=word).',
+  },
+  scribe_v3: {
+    supportsWordTimestamps: true,
+    responseFormat: 'verbose_json',
+    provider: 'elevenlabs',
+    notes: 'ElevenLabs Scribe v3 batch STT with word-level timestamps (timestamps_granularity=word).',
+  },
+  'gpt-transcribe': {
+    supportsWordTimestamps: true,
+    responseFormat: 'verbose_json',
+    provider: 'openai',
+    notes: 'OpenAI gpt-transcribe in openai@7.10.0 supports verbose_json with timestamp_granularities: [word], replacing retiring whisper-1.',
+  },
   'whisper-1': {
     supportsWordTimestamps: true,
     responseFormat: 'verbose_json',
-    notes: 'Supports verbose_json with timestamp_granularities: [word]. Scheduled for deprecation 2027-02-26; gpt-4o-transcribe / gpt-4o-mini-transcribe only support json without word timestamps in the installed OpenAI SDK.',
+    provider: 'openai',
+    deprecated: true,
+    retirementDate: WHISPER_RETIREMENT_DATE,
+    notes: `DEPRECATED (OpenAI shutdown ${WHISPER_RETIREMENT_DATE}). Removed from active MEDIA_REGISTRY; migrate to scribe_v2 or gpt-transcribe.`,
   },
   'gpt-4o-transcribe': {
     supportsWordTimestamps: false,
     responseFormat: 'json',
+    provider: 'openai',
     notes: 'Installed OpenAI SDK supports json only; lacks verbose_json word timestamps required by captions-ass and scene-alignment.',
   },
   'gpt-4o-mini-transcribe': {
     supportsWordTimestamps: false,
     responseFormat: 'json',
+    provider: 'openai',
     notes: 'Installed OpenAI SDK supports json only; lacks verbose_json word timestamps required by captions-ass and scene-alignment.',
   },
 };
 
 export function resolveTranscriptionCapabilities(model: string): TranscriptionCapabilities {
-  return TRANSCRIPTION_CAPABILITIES[model] ?? {
-    supportsWordTimestamps: false,
-    responseFormat: 'json',
-    notes: `Unverified transcription model '${model}'.`,
-  };
+  return (
+    TRANSCRIPTION_CAPABILITIES[model] ?? {
+      supportsWordTimestamps: false,
+      responseFormat: 'json',
+      provider: 'openai',
+      notes: `Unverified transcription model '${model}'.`,
+    }
+  );
 }
 
-// Pass the voice to get the model that can actually speak it.
-export function resolveMediaPurpose(purpose: MediaPurpose, voice?: string | null): RegistryEntry {
-  if (purpose === 'tts' && voice && NEWER_VOICES.has(providerVoiceFor(voice))) {
-    return { provider: 'openai', model: TTS_NEWER_MODEL };
+// Pass the voice (or provider hint) to resolve provider + model.
+export function resolveMediaPurpose(
+  purpose: MediaPurpose,
+  voiceOrProvider?: string | null,
+  explicitProvider?: MediaProvider,
+): RegistryEntry {
+  if (purpose === 'tts') {
+    if (explicitProvider === 'elevenlabs' || (explicitProvider === undefined && isRawElevenLabsVoiceId(voiceOrProvider))) {
+      return { provider: 'elevenlabs', model: ELEVENLABS_TTS_MODEL };
+    }
+    if (voiceOrProvider && NEWER_VOICES.has(providerVoiceFor(voiceOrProvider))) {
+      return { provider: 'openai', model: TTS_NEWER_MODEL };
+    }
+    return MEDIA_REGISTRY.tts;
   }
+
+  if (purpose === 'transcription') {
+    if (
+      explicitProvider === 'elevenlabs' ||
+      voiceOrProvider === 'elevenlabs' ||
+      isRawElevenLabsVoiceId(voiceOrProvider)
+    ) {
+      return { provider: 'elevenlabs', model: ELEVENLABS_SCRIBE_MODEL };
+    }
+    return MEDIA_REGISTRY.transcription;
+  }
+
   return MEDIA_REGISTRY[purpose];
 }
 
 // Fail before any spend: an unknown voice would only be rejected by the provider after the script,
 // stills and earlier chunks were already paid for.
 export function assertSupportedVoice(voice: string | null | undefined): void {
-  if (voice && !(voice in TTS_VOICES)) {
-    throw new Error(`Voice '${voice}' is not supported. Choose one of: ${Object.keys(TTS_VOICES).join(', ')}.`);
-  }
+  if (!voice) return;
+  if (voice in TTS_VOICES || isRawElevenLabsVoiceId(voice)) return;
+  throw new Error(`Voice '${voice}' is not supported. Choose one of: ${Object.keys(TTS_VOICES).join(', ')}.`);
 }
 
 // Sprint 5 Task 8 (R10 Part B): the choosable voices come from the catalog (voice-catalog.config.ts), built and
@@ -123,10 +250,6 @@ export type TtsVoice = string;
 // hand-maintains its own copy.
 export const TTS_VOICE_KEYS = Object.keys(TTS_VOICES) as [TtsVoice, ...TtsVoice[]];
 
-// Today's previously-hardcoded voice (client.ts used to inline `?? 'alloy'`
-// directly) — now named here so it's one source of truth, matching every
-// other DEFAULT_* constant this project already has (e.g. publishing/
-// types.ts's DEFAULT_PRIVACY_STATUS).
 export const DEFAULT_TTS_VOICE: TtsVoice = 'alloy';
 
 // The spoken-style direction a catalog voice is sent with, or null (only the newer model takes one).
@@ -141,38 +264,36 @@ export function providerVoiceFor(voice: string | null | undefined): string | und
   return voice ? TTS_VOICES[voice]?.providerVoiceId ?? voice : undefined;
 }
 
-// The three-step "creation option resolution" rule this sprint establishes
-// (sprint2/BUSINESS_LOGIC.md) — explicit per-run override wins, else the
-// channel's own default, else today's unchanged hardcoded fallback. Pure and
-// DB-free on purpose, so it's directly unit-testable (registry.test.ts) the
-// same way Week 5 Task 4's computeChannelBudgetCeilings was — this exact
-// precedence order is what Task 2 (visualSource) and Task 3 (audioLayer)
-// will each reuse verbatim, so getting it right once here matters beyond
-// just voice.
 export function resolveVoice(params: { overrideVoice?: string | null; channelDefaultVoice?: string | null }): string {
   return params.overrideVoice ?? params.channelDefaultVoice ?? DEFAULT_TTS_VOICE;
 }
 
-// Pricing, sitting alongside the registry (same reasoning as
-// studio/src/llm/registry.ts's MODEL_PRICING). Sourced from OpenAI's own
-// published rates (2026-09): tts-1-hd $30/1M characters; whisper-1 $0.006/minute.
-// perCharacterUsd prices the pre-flight estimate (and tts-1-hd's bill). perMinuteUsd, when set, is how
-// that model is billed: the cost booked for a real call is the measured audio duration x this rate.
 export type TtsPricingEntry = { perCharacterUsd: number; perMinuteUsd?: number };
 export type TranscriptionPricingEntry = { perSecondUsd: number };
+export type SfxPricingEntry = { perSecondUsd: number };
 
 export const TTS_PRICING: Record<string, TtsPricingEntry> = {
   // Retired from active routing in Sprint 6 Task 9 (OpenAI shutdown 2027-01-06);
   // retained for historical usage decoding and test backward compatibility.
   'tts-1-hd': { perCharacterUsd: 30 / 1_000_000 },
-  // OpenAI lists gpt-4o-mini-tts at ~$0.015/minute of audio; expressed per character at the
-  // estimate's pace (155 words/min x 6 chars/word) so the same arithmetic applies. About half
-  // of tts-1-hd's ~$0.028/min, so the estimate (priced on tts-1-hd) stays an upper bound.
   [TTS_NEWER_MODEL]: { perCharacterUsd: 0.015 / (155 * 6), perMinuteUsd: 0.015 },
+  // ElevenLabs Creator tier (~$0.18 per 1k chars for multilingual v2, ~$0.09 per 1k chars for flash/turbo).
+  [ELEVENLABS_TTS_MODEL]: { perCharacterUsd: 0.18 / 1_000 },
+  [ELEVENLABS_TTS_FLASH_MODEL]: { perCharacterUsd: 0.09 / 1_000 },
+  'eleven_turbo_v2_5': { perCharacterUsd: 0.09 / 1_000 },
 };
 
 export const TRANSCRIPTION_PRICING: Record<string, TranscriptionPricingEntry> = {
   'whisper-1': { perSecondUsd: 0.006 / 60 },
+  [OPENAI_TRANSCRIBE_MODEL]: { perSecondUsd: 0.0045 / 60 },
+  [ELEVENLABS_SCRIBE_MODEL]: { perSecondUsd: 0.22 / 3_600 },
+  scribe_v1: { perSecondUsd: 0.22 / 3_600 },
+  scribe_v3: { perSecondUsd: 0.22 / 3_600 },
+};
+
+export const SFX_PRICING: Record<string, SfxPricingEntry> = {
+  [ELEVENLABS_SFX_MODEL]: { perSecondUsd: 0.12 / 60 },
+  eleven_text_to_sound_v3: { perSecondUsd: 0.12 / 60 },
 };
 
 export function resolveTtsPricing(model: string): TtsPricingEntry {
@@ -189,6 +310,14 @@ export function resolveTranscriptionPricing(model: string): TranscriptionPricing
     throw new Error(
       `No transcription pricing entry for model '${model}' — add one to registry.ts's TRANSCRIPTION_PRICING.`,
     );
+  }
+  return entry;
+}
+
+export function resolveSfxPricing(model: string): SfxPricingEntry {
+  const entry = SFX_PRICING[model];
+  if (!entry) {
+    throw new Error(`No SFX pricing entry for model '${model}' — add one to registry.ts's SFX_PRICING.`);
   }
   return entry;
 }
