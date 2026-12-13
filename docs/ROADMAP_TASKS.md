@@ -1,6 +1,7 @@
 # 7AI Engineering Roadmap — Path B (Intelligence-First, No Salvage)
 
 **Governed by:** [`AGENTS.md`](../AGENTS.md) and [`docs/NORTH_STAR.md`](./NORTH_STAR.md)  
+**Detailed Path B Specs:** [`MASTER_IMPLEMENTATION_PLAN.md`](./execution/path-b/MASTER_IMPLEMENTATION_PLAN.md) · [`STATUS.md`](./execution/path-b/STATUS.md) · [`tasks/`](./execution/path-b/tasks/) · [`DEPENDENCY_AND_EXECUTION_MAP.md`](./execution/path-b/DEPENDENCY_AND_EXECUTION_MAP.md)  
 **Core Principle:** Treat asset generation (Veo/Kling, Imagen/GPT-Image, ElevenLabs/TTS) and video rendering (Remotion) as **commodities**. Focus **80% of engineering effort** on the **Creative Director + Multimodal Video/Audio Critic + Channel Memory** loop.
 
 ---
