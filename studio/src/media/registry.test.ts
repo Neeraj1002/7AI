@@ -62,11 +62,11 @@ describe('TTS model per voice', () => {
   });
 
   it('tracks transcription word-timestamp capabilities explicitly and routes away from retiring whisper-1', () => {
-    expect(resolveMediaPurpose('transcription').model).toBe('gpt-transcribe');
-    expect(resolveMediaPurpose('transcription', 'elevenlabs').model).toBe('scribe_v2');
-    expect(resolveTranscriptionCapabilities('gpt-transcribe').supportsWordTimestamps).toBe(true);
+    expect(resolveMediaPurpose('transcription')).toEqual({ provider: 'elevenlabs', model: 'scribe_v2' });
+    expect(resolveMediaPurpose('transcription', 'openai')).toEqual({ provider: 'openai', model: 'gpt-transcribe' });
     expect(resolveTranscriptionCapabilities('scribe_v2').supportsWordTimestamps).toBe(true);
     expect(resolveTranscriptionCapabilities('scribe_v1').supportsWordTimestamps).toBe(true);
+    expect(resolveTranscriptionCapabilities('gpt-transcribe').supportsWordTimestamps).toBe(false);
     expect(resolveTranscriptionCapabilities('whisper-1').deprecated).toBe(true);
     expect(resolveTranscriptionCapabilities('gpt-4o-transcribe').supportsWordTimestamps).toBe(false);
     expect(resolveTranscriptionCapabilities('gpt-4o-mini-transcribe').supportsWordTimestamps).toBe(false);

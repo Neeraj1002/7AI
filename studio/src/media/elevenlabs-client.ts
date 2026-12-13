@@ -7,6 +7,7 @@ import { DATA_DIR } from '../config/paths';
 import { NonTransientStageError, TransientStageError } from '../run-pipeline/retry-with-backoff';
 import { probeAudioSeconds } from './probe';
 import {
+  DEFAULT_ELEVENLABS_VOICE_ID,
   ELEVENLABS_SCRIBE_MODEL,
   ELEVENLABS_SFX_MODEL,
   ELEVENLABS_TTS_MODEL,
@@ -493,8 +494,36 @@ export async function probeElevenLabsProvider(options: ElevenLabsClientOptions =
     });
   }
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw mapElevenLabsHttpError(res.status, errText, { provider: 'elevenlabs' });
+  if (res.ok) return;
+
+  const errText = await res.text().catch(() => '');
+  // Scoped ElevenLabs API keys may omit `user_read` while having `text_to_speech` enabled;
+  // fall back to a minimal 1-character TTS probe in that case, matching OpenAI's probeSpeechProvider.
+  if (res.status === 401 && /missing_permissions|user_read/i.test(errText)) {
+    let ttsRes: Response;
+    try {
+      ttsRes = await fetchFn(
+        `${ELEVENLABS_API_BASE}/text-to-speech/${encodeURIComponent(DEFAULT_ELEVENLABS_VOICE_ID)}?output_format=mp3_44100_128`,
+        {
+          method: 'POST',
+          headers: {
+            'xi-api-key': apiKey,
+            'Content-Type': 'application/json',
+            Accept: 'audio/mpeg',
+          },
+          body: JSON.stringify({ text: '.', model_id: ELEVENLABS_TTS_MODEL }),
+          signal: AbortSignal.timeout(15_000),
+        },
+      );
+    } catch (error) {
+      throw new TransientStageError('ElevenLabs TTS probe failed due to network error', error, {
+        provider: 'elevenlabs',
+      });
+    }
+    if (ttsRes.ok) return;
+    const ttsErrText = await ttsRes.text().catch(() => '');
+    throw mapElevenLabsHttpError(ttsRes.status, ttsErrText, { provider: 'elevenlabs', model: ELEVENLABS_TTS_MODEL });
   }
+
+  throw mapElevenLabsHttpError(res.status, errText, { provider: 'elevenlabs' });
 }

@@ -13,6 +13,7 @@ import {
 import {
   buildSfxCacheKey,
   generateElevenLabsSfx,
+  probeElevenLabsProvider,
   synthesizeElevenLabsSpeech,
   transcribeElevenLabsScribe,
   validateAndNormalizeWordTimestamps,
@@ -29,21 +30,22 @@ describe('whisper-1 deprecation migration & STT capability contracts', () => {
   it('removes whisper-1 from active MEDIA_REGISTRY routing ahead of 2027-02-26', () => {
     expect(WHISPER_RETIREMENT_DATE).toBe('2027-02-26');
     expect(MEDIA_REGISTRY.transcription.model).not.toBe('whisper-1');
-    expect(MEDIA_REGISTRY.transcription).toEqual({ provider: 'openai', model: 'gpt-transcribe' });
-    expect(resolveMediaPurpose('transcription').model).toBe('gpt-transcribe');
-    expect(resolveMediaPurpose('transcription', 'elevenlabs')).toEqual({
-      provider: 'elevenlabs',
-      model: 'scribe_v2',
+    expect(MEDIA_REGISTRY.transcription).toEqual({ provider: 'elevenlabs', model: 'scribe_v2' });
+    expect(resolveMediaPurpose('transcription')).toEqual({ provider: 'elevenlabs', model: 'scribe_v2' });
+    expect(resolveMediaPurpose('transcription', 'openai')).toEqual({
+      provider: 'openai',
+      model: 'gpt-transcribe',
     });
   });
 
-  it('verifies word-timestamp support for Scribe v1/v2 and OpenAI gpt-transcribe', () => {
-    for (const model of ['scribe_v1', 'scribe_v2', 'scribe_v3', 'gpt-transcribe']) {
+  it('verifies word-timestamp support for Scribe v1/v2/v3 and rejects OpenAI gpt-transcribe pre-network', () => {
+    for (const model of ['scribe_v1', 'scribe_v2', 'scribe_v3']) {
       const caps = resolveTranscriptionCapabilities(model);
       expect(caps.supportsWordTimestamps).toBe(true);
       expect(caps.responseFormat).toBe('verbose_json');
       expect(caps.deprecated).not.toBe(true);
     }
+    expect(resolveTranscriptionCapabilities('gpt-transcribe').supportsWordTimestamps).toBe(false);
     expect(resolveTranscriptionCapabilities('whisper-1').deprecated).toBe(true);
   });
 
@@ -236,5 +238,21 @@ describe('ElevenLabs TTS, Scribe STT, and SHA-256 SFX adapters', () => {
     expect(fallback.provider).toBe('procedural');
     expect(fallback.fallbackUsed).toBe(true);
     expect(fallback.costUsd).toBe('0.000000');
+  });
+
+  it('probes scoped ElevenLabs keys via minimal TTS when user_read permission is omitted', async () => {
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: { status: 'missing_permissions' } }), { status: 401 }),
+      )
+      .mockResolvedValueOnce(new Response(Buffer.from('ok'), { status: 200 }));
+
+    await expect(
+      probeElevenLabsProvider({ apiKey: 'scoped-key', fetchFn: fetchFn as unknown as typeof fetch }),
+    ).resolves.toBeUndefined();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(String(fetchFn.mock.calls[0][0])).toContain('/user');
+    expect(String(fetchFn.mock.calls[1][0])).toContain('/text-to-speech/');
   });
 });

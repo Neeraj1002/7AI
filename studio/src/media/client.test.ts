@@ -127,28 +127,10 @@ describe('transcribeViaProvider word-timestamp contract & probeSpeechProvider', 
     expect(r.audioDurationSeconds).toBe(2.0);
   });
 
-  it('supports OpenAI gpt-transcribe with verbose_json word timestamps as whisper-1 replacement', async () => {
-    transcriptionsCreateMock.mockResolvedValue({
-      duration: 1.5,
-      words: [
-        { word: 'steel', start: 0.05, end: 0.45 },
-        { word: 'gate', start: 0.5, end: 0.95 },
-      ],
-    });
-    const r = await transcribeViaProvider({ audioPath: __filename, model: 'gpt-transcribe' });
-    expect(transcriptionsCreateMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        model: 'gpt-transcribe',
-        response_format: 'verbose_json',
-        timestamp_granularities: ['word'],
-      }),
-    );
-    expect(r.provider).toBe('openai');
-    expect(r.model).toBe('gpt-transcribe');
-    expect(r.segments).toEqual([
-      { text: 'steel', startMs: 50, endMs: 450 },
-      { text: 'gate', startMs: 500, endMs: 950 },
-    ]);
+  it('rejects OpenAI gpt-transcribe pre-network because live OpenAI API lacks verbose_json word timestamps', async () => {
+    await expect(transcribeViaProvider({ audioPath: __filename, model: 'gpt-transcribe' }))
+      .rejects.toBeInstanceOf(NonTransientStageError);
+    expect(transcriptionsCreateMock).not.toHaveBeenCalled();
   });
 
   it('probeSpeechProvider uses active TTS model (gpt-4o-mini-tts)', async () => {

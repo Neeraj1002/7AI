@@ -83,11 +83,12 @@ export function resolveElevenLabsVoiceId(voice: string | null | undefined): stri
 }
 
 // Purpose -> provider+model, mirroring studio/src/llm/registry.ts's shape.
-// `transcription` migrated off retiring `whisper-1` (2027-02-26) onto `gpt-transcribe`
-// for default OpenAI routing and `scribe_v2` when ElevenLabs is selected.
+// `transcription` migrated off retiring `whisper-1` (2027-02-26) onto ElevenLabs `scribe_v2`
+// because OpenAI `gpt-transcribe`, `gpt-4o-transcribe`, and `gpt-4o-mini-transcribe` all
+// reject `response_format: 'verbose_json'` on OpenAI's API (verified live 2026-12-14).
 export const MEDIA_REGISTRY: Record<MediaPurpose, RegistryEntry> = {
   tts: { provider: 'openai', model: TTS_NEWER_MODEL },
-  transcription: { provider: 'openai', model: OPENAI_TRANSCRIBE_MODEL },
+  transcription: { provider: 'elevenlabs', model: ELEVENLABS_SCRIBE_MODEL },
   sfx: { provider: 'elevenlabs', model: ELEVENLABS_SFX_MODEL },
 };
 
@@ -120,10 +121,10 @@ export const TRANSCRIPTION_CAPABILITIES: Record<string, TranscriptionCapabilitie
     notes: 'ElevenLabs Scribe v3 batch STT with word-level timestamps (timestamps_granularity=word).',
   },
   'gpt-transcribe': {
-    supportsWordTimestamps: true,
-    responseFormat: 'verbose_json',
+    supportsWordTimestamps: false,
+    responseFormat: 'json',
     provider: 'openai',
-    notes: 'OpenAI gpt-transcribe in openai@7.10.0 supports verbose_json with timestamp_granularities: [word], replacing retiring whisper-1.',
+    notes: "Verified live 2026-12-14: OpenAI API rejects response_format 'verbose_json' on gpt-transcribe (only 'json' or 'text' supported). Use ElevenLabs scribe_v2 for word timestamps.",
   },
   'whisper-1': {
     supportsWordTimestamps: true,
@@ -175,12 +176,8 @@ export function resolveMediaPurpose(
   }
 
   if (purpose === 'transcription') {
-    if (
-      explicitProvider === 'elevenlabs' ||
-      voiceOrProvider === 'elevenlabs' ||
-      isRawElevenLabsVoiceId(voiceOrProvider)
-    ) {
-      return { provider: 'elevenlabs', model: ELEVENLABS_SCRIBE_MODEL };
+    if (explicitProvider === 'openai' || voiceOrProvider === 'openai') {
+      return { provider: 'openai', model: OPENAI_TRANSCRIBE_MODEL };
     }
     return MEDIA_REGISTRY.transcription;
   }
