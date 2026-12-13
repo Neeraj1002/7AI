@@ -602,6 +602,8 @@ Respond with ONLY a raw JSON object matching this exact shape:
       "videoMode": "text-to-video" | "image-to-video" | null,
       "videoDurationSec": number | null,
       "stillPrompt": string | null,
+      "initialStateStillPrompt": string | null,
+      "visualInvariant": string | null,
       "stockQuery": string | null
     }
   ]
@@ -619,7 +621,16 @@ Camera, Transition & Continuity Rules:
 - Maintain "continuityBible" across chapters: preserve established "paletteTokens", "scaleRules", and "recurringEntities" (consistent geometry, side/elevation orientation, materials, and color cues). Update "eraSetting" when the chapter moves across time periods, and never carry past-era objects or attire into modern scenes. Reference matching entity IDs in each beat's "continuityRefs".
 
 Hybrid Asset Routing Rules:
-- "generative-video": Reserve strictly for high-impact opening hooks and dynamic physical movement (fluid transfer, pressure change, structural deformation, mechanical motion) up to the supplied remaining video-seconds budget (~15-25% of shots). Provide a concrete, silent motion "videoPrompt" (4, 5, or 6 seconds in "videoDurationSec", no audio/speech cues), choose "image-to-video" when animating a schematic diagram keyframe (and supply "stillPrompt" too) or "text-to-video" for pure physical motion, and ALWAYS supply a fallback "stillPrompt" in case budget or safety downgrades the beat.
+- Medium-to-Task Fit (strict separation):
+  - "generative-video": Reserve strictly for high-impact opening hooks and continuous physical or environmental motion (fluid flow, draining, flooding, erosion, mechanical travel, structural settling, atmospheric change) up to the supplied remaining video-seconds budget (~15-25% of shots). Hard ban on symbolic overlays: NEVER request arrows, vector traces, dimension ticks, scale callouts, text labels, captions, or exact countable discrete items in "videoPrompt" or "initialStateStillPrompt".
+  - Route ALL symbolic diagrams, directional indicator arrows, exact countable comparisons, datum baselines, and labeled schematics strictly to "ai-still" or "editorial-card" (NEVER "generative-video").
+- Temporal State Separation for "generative-video" ("T=0" vs. "T=0 -> T=end"):
+  - Choose "image-to-video" when animating from a clean starting frame (and supply "initialStateStillPrompt" too), or "text-to-video" for pure physical motion.
+  - Whenever "videoMode" is "image-to-video":
+    - "initialStateStillPrompt" MUST describe strictly the initial T=0 before-state prior to the narrated physical change — clean visual composition with zero arrows, zero text labels, and zero post-change effects.
+    - "videoPrompt" MUST describe ONLY the forward silent physical delta from T=0 to T=end (locked camera unless motion is specified; zero audio/speech cues, zero arrows, zero text).
+    - "visualInvariant" MUST state explicitly what stays spatially fixed vs. what changes forward, and explicitly name the forbidden opposite change.
+  - ALWAYS supply a self-contained static fallback schematic in "stillPrompt" in case budget or safety downgrades the beat to "ai-still".
 - "editorial-card": Use ONLY when the clause states a concrete metric comparison ("stat-chart"), sequence ("timeline"), geographic route ("map-route"), side-by-side contrast ("split-compare"), verbatim quote ("quote-highlight"), chapter transition ("chapter-slate"), or place/date anchor ("place-date-lower-third"). Never cover the opening 3s hook beat with an opaque standalone "chapter-slate", never duplicate a previously emitted card, and ensure every card unit/number matches the spoken clause exactly.
 ${buildEditorialCardPromptSpec('long')}
 - "ai-still": Use for architectural elevations, cross-sections, schematic diagrams, and period scenes. Write concrete 60-120 word "stillPrompt" descriptions matching the channel style, leaving clean margin space and forbidding baked-in text, logos, watermarks, or unstated decay.

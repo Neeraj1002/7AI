@@ -265,4 +265,100 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
       }),
     ).rejects.toBeInstanceOf(TransientStageError);
   });
+
+  it('uses initialStateStillPrompt for image-to-video keyframes, appends visualInvariant, and swaps to distinct stillPrompt on downgrade', async () => {
+    const dir = await makeTempDir('ar-t0-');
+    const bible = makeBibleWithVisualPlan();
+    // Single i2v beat with distinct initialStateStillPrompt, stillPrompt, and visualInvariant
+    bible.visualPlan!.beats = [
+      {
+        beatId: '0:0',
+        chapterIndex: 0,
+        clauseText: 'Water recedes gradually along the embankment.',
+        spokenAnchor: 'Water recedes gradually along',
+        visualStrategy: 'generative-video',
+        cameraIntent: 'none',
+        transitionOut: 'cut',
+        pacingIntent: 'explanatory-hold',
+        estimatedDurationSec: 4,
+        videoMode: 'image-to-video',
+        videoDurationSec: 4,
+        videoModel: 'veo-lite',
+        videoPrompt: 'Water level drops smoothly from high-water mark to exposed banks',
+        initialStateStillPrompt: 'INITIAL T0 CLEAN STILL: brim-full canal before receding, zero arrows',
+        stillPrompt: 'STATIC FALLBACK DIAGRAM: cutaway showing high vs low embankment levels',
+        visualInvariant: 'Embankment wall stays fixed while water lowers; rising floodwater is invalid.',
+      },
+    ];
+
+    const seenStillPrompts: string[] = [];
+    const generateStillsFn = vi.fn(async (params) => {
+      const paths: string[] = [];
+      for (let i = 0; i < params.scenePrompts.length; i += 1) {
+        seenStillPrompts.push(params.scenePrompts[i]);
+        const isFallback = params.scenePrompts[i].includes('STATIC FALLBACK DIAGRAM');
+        const p = path.join(dir, `${isFallback ? 'fallback' : 'keyframe'}-${seenStillPrompts.length}.png`);
+        await fs.writeFile(p, Buffer.from(isFallback ? 'FALLBACK_PNG' : 'KEYFRAME_PNG'));
+        paths.push(p);
+      }
+      return {
+        imagePaths: paths,
+        promptIndexes: paths.map((_, i) => i),
+        provider: 'openai' as const,
+        model: 'gpt-image-2.5-flare-2026-09-08',
+        costUsd: (paths.length * 0.013).toFixed(6),
+      };
+    });
+
+    const seenVideoReqs: Array<{ prompt: string; audio?: boolean }> = [];
+    const okRes = await resolveAssetsForVisualPlan(bible, {
+      maxGenerativeVideoSeconds: 8,
+      maxRunCostUsd: 2.0,
+      videoCacheDir: path.join(dir, 'vcache1'),
+      stillsCacheDir: path.join(dir, 'scache1'),
+      generateStillsFn,
+      generateVideoClipFn: async (req) => {
+        seenVideoReqs.push({ prompt: req.prompt, audio: req.audio });
+        const p = path.join(dir, 'receding.mp4');
+        await fs.writeFile(p, Buffer.from('MP4_OK'));
+        return {
+          videoPath: p,
+          provider: 'fal' as const,
+          model: 'fal-ai/veo3.1/lite',
+          modelKey: 'veo-lite' as const,
+          durationSec: 4,
+          audio: false,
+          costUsd: '0.280000',
+          cached: false,
+          contentHash: 'ok123',
+        };
+      },
+    });
+
+    expect(okRes.shotAssets[0].strategy).toBe('generative-video');
+    expect(seenStillPrompts[0]).toContain('INITIAL T0 CLEAN STILL');
+    expect(seenStillPrompts[0]).not.toContain('STATIC FALLBACK DIAGRAM');
+    expect(seenVideoReqs[0].audio).toBe(false);
+    expect(seenVideoReqs[0].prompt).toContain('Embankment wall stays fixed while water lowers');
+
+    // Now force clip downgrade -> ensureFallbackStill must generate distinct stillPrompt diagram
+    seenStillPrompts.length = 0;
+    const downgradeRes = await resolveAssetsForVisualPlan(bible, {
+      maxGenerativeVideoSeconds: 8,
+      maxRunCostUsd: 2.0,
+      videoCacheDir: path.join(dir, 'vcache2'),
+      stillsCacheDir: path.join(dir, 'scache2'),
+      failOnHookTransientError: false,
+      generateStillsFn,
+      generateVideoClipFn: async () => {
+        throw new NonTransientStageError('Capacity exceeded', undefined, { recoveryKind: 'capacity' });
+      },
+    });
+
+    expect(downgradeRes.shotAssets[0].strategy).toBe('ai-still');
+    expect(seenStillPrompts).toHaveLength(2);
+    expect(seenStillPrompts[0]).toContain('INITIAL T0 CLEAN STILL');
+    expect(seenStillPrompts[1]).toContain('STATIC FALLBACK DIAGRAM');
+    expect(path.basename(downgradeRes.shotAssets[0].filePath!)).toMatch(/^fallback-/);
+  });
 });

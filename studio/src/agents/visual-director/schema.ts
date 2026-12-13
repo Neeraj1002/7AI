@@ -73,6 +73,8 @@ export const VisualDirectorBeatReplySchema = z.object({
   videoDurationSec: z.number().positive().max(12).nullable().optional(),
   videoModel: z.enum(AI_VIDEO_MODEL_KEYS).nullable().optional(),
   stillPrompt: z.string().trim().min(1).nullable().optional(),
+  initialStateStillPrompt: z.string().trim().min(1).nullable().optional(),
+  visualInvariant: z.string().trim().min(1).nullable().optional(),
   stockQuery: z.string().trim().min(1).max(120).nullable().optional(),
 });
 export type VisualDirectorBeatReply = z.infer<typeof VisualDirectorBeatReplySchema>;

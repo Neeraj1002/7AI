@@ -105,17 +105,28 @@ export function sanitizeVideoPromptForModeration(prompt: string): string {
   return `Neutral architectural and physical mechanism study: ${sanitized}. Clean schematic lighting, no people.`;
 }
 
+const KEYFRAME_CLEAN_CONSTRAINT =
+  'Clean T=0 initial still before physical motion begins: zero arrows, zero vector traces, zero text labels, zero tick marks, zero watermarks.';
+const KEYFRAME_NEGATIVE_ADDON =
+  'arrows, vector overlays, callout lines, dimension ticks, text labels, letters, captions, watermarks';
+
 function buildContinuityEnrichedPrompt(params: {
   beat: VisualPlanBeat;
   continuityBible: ContinuityBible | undefined;
   stylePrompt?: string | null;
   negativePrompt?: string | null;
+  purpose?: 'fallback-still' | 'i2v-keyframe';
 }): string {
   const { beat, continuityBible } = params;
-  const base =
-    beat.stillPrompt?.trim() ||
-    beat.videoPrompt?.trim() ||
-    `Clean visual composition illustrating: ${beat.clauseText.slice(0, 140)}`;
+  const isKeyframe = params.purpose === 'i2v-keyframe';
+  const base = isKeyframe
+    ? beat.initialStateStillPrompt?.trim() ||
+      beat.stillPrompt?.trim() ||
+      beat.videoPrompt?.trim() ||
+      `Clean visual composition illustrating: ${beat.clauseText.slice(0, 140)}`
+    : beat.stillPrompt?.trim() ||
+      beat.videoPrompt?.trim() ||
+      `Clean visual composition illustrating: ${beat.clauseText.slice(0, 140)}`;
 
   const entityMap = new Map<string, ContinuityEntity>();
   for (const e of continuityBible?.recurringEntities ?? []) {
@@ -128,12 +139,18 @@ function buildContinuityEnrichedPrompt(params: {
       refLines.push(`${entity.label}: ${entity.visualDescriptor} (${entity.orientationRule})`);
     }
   }
-  const promptWithRefs =
-    refLines.length > 0 ? `${base}. Continuity anchors: ${refLines.join('; ')}` : base;
+  const parts = [base];
+  if (refLines.length > 0) parts.push(`Continuity anchors: ${refLines.join('; ')}`);
+  if (isKeyframe) parts.push(KEYFRAME_CLEAN_CONSTRAINT);
+  const promptWithRefs = parts.join('. ');
+
+  const mergedNegative = isKeyframe
+    ? [params.negativePrompt?.trim(), KEYFRAME_NEGATIVE_ADDON].filter(Boolean).join(', ')
+    : params.negativePrompt;
 
   return buildScenePromptForRequirement(promptWithRefs, {
     stylePrompt: params.stylePrompt,
-    negativePrompt: params.negativePrompt,
+    negativePrompt: mergedNegative,
   });
 }
 
@@ -333,17 +350,30 @@ export async function resolveAssetsForVisualPlan(
 
   const stillPathByBeat = new Map<number, string>();
   const stillHashByBeat = new Map<number, string>();
+  const distinctInitialKeyframeBeats = new Set<number>();
+  const resolvedFallbackBeats = new Set<number>();
   let stillsUsd = 0;
 
   if (stillBeatIndices.length > 0) {
-    const prompts = stillBeatIndices.map((idx) =>
-      buildContinuityEnrichedPrompt({
-        beat: beats[idx],
+    const prompts = stillBeatIndices.map((idx) => {
+      const beat = beats[idx];
+      const isI2vKeyframe =
+        activeStrategies[idx] === 'generative-video' && beat.videoMode === 'image-to-video';
+      if (
+        isI2vKeyframe &&
+        beat.initialStateStillPrompt?.trim() &&
+        beat.initialStateStillPrompt.trim() !== beat.stillPrompt?.trim()
+      ) {
+        distinctInitialKeyframeBeats.add(idx);
+      }
+      return buildContinuityEnrichedPrompt({
+        beat,
         continuityBible,
         stylePrompt,
         negativePrompt,
-      }),
-    );
+        purpose: isI2vKeyframe ? 'i2v-keyframe' : 'fallback-still',
+      });
+    });
 
     const qualities: StillQuality[] = resolveSceneQualities({
       count: stillBeatIndices.length,
@@ -418,13 +448,16 @@ export async function resolveAssetsForVisualPlan(
 
   const ensureFallbackStill = async (beatIdx: number): Promise<string | undefined> => {
     const existing = stillPathByBeat.get(beatIdx);
-    if (existing) return existing;
-    if (!stub && remainingRunUsd < estLowStillUsd) return undefined;
+    const needsDistinctFallback =
+      distinctInitialKeyframeBeats.has(beatIdx) && !resolvedFallbackBeats.has(beatIdx);
+    if (existing && !needsDistinctFallback) return existing;
+    if (!stub && remainingRunUsd < estLowStillUsd) return existing;
     const prompt = buildContinuityEnrichedPrompt({
       beat: beats[beatIdx],
       continuityBible,
       stylePrompt,
       negativePrompt,
+      purpose: 'fallback-still',
     });
     const res = await generateStillsFn({
       scenePrompts: [prompt],
@@ -441,8 +474,9 @@ export async function resolveAssetsForVisualPlan(
       if (paid > 0) await options.onSpend?.(paid, 'still');
       stillPathByBeat.set(beatIdx, imgPath);
       stillHashByBeat.set(beatIdx, await fileSha256(imgPath));
+      resolvedFallbackBeats.add(beatIdx);
     }
-    return imgPath;
+    return imgPath ?? existing;
   };
 
   await runWithConcurrency(videoIndices, videoConcurrency, async (beatIdx) => {
@@ -456,7 +490,11 @@ export async function resolveAssetsForVisualPlan(
     const keyframePath = stillPathByBeat.get(beatIdx);
     const mode =
       beat.videoMode === 'image-to-video' && keyframePath ? 'image-to-video' : 'text-to-video';
-    let currentPrompt = beat.videoPrompt?.trim() || beat.stillPrompt?.trim() || beat.clauseText;
+    const baseVideoPrompt = beat.videoPrompt?.trim() || beat.stillPrompt?.trim() || beat.clauseText;
+    const invariantSuffix = beat.visualInvariant?.trim()
+      ? `. Visual invariant: ${beat.visualInvariant.trim()}`
+      : '';
+    let currentPrompt = `${baseVideoPrompt}${invariantSuffix}`;
 
     const refSha =
       mode === 'image-to-video' && keyframePath
