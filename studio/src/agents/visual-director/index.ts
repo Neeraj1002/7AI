@@ -312,13 +312,16 @@ function resolveStrategyAndNormalizeBeat(params: {
   let videoDurationSec: number | undefined;
   let videoMode: 'text-to-video' | 'image-to-video' | undefined;
   let videoPrompt: string | undefined;
+  const initialStateStillPrompt = raw.initialStateStillPrompt?.trim() || undefined;
+  const visualInvariant = raw.visualInvariant?.trim() || undefined;
 
   if (strategy === 'generative-video') {
     const requestedDur = Math.max(4, Math.min(6, Math.round(raw.videoDurationSec ?? DEFAULT_VIDEO_CLIP_SEC)));
     if (params.remainingVideoBudgetSec.value >= requestedDur) {
       params.remainingVideoBudgetSec.value -= requestedDur;
       videoDurationSec = requestedDur;
-      videoMode = raw.videoMode ?? (raw.stillPrompt ? 'image-to-video' : 'text-to-video');
+      videoMode =
+        raw.videoMode ?? (initialStateStillPrompt || raw.stillPrompt ? 'image-to-video' : 'text-to-video');
       videoPrompt = raw.videoPrompt?.trim() || fallbackStillPrompt;
     } else {
       strategy = 'ai-still';
@@ -360,6 +363,8 @@ function resolveStrategyAndNormalizeBeat(params: {
     ...(videoDurationSec !== undefined && { videoDurationSec }),
     ...(strategy === 'generative-video' && { videoModel: raw.videoModel ?? params.defaultVideoModel }),
     stillPrompt: fallbackStillPrompt,
+    ...(initialStateStillPrompt && { initialStateStillPrompt }),
+    ...(visualInvariant && { visualInvariant }),
     ...(strategy === 'stock-clip' && raw.stockQuery?.trim() ? { stockQuery: raw.stockQuery.trim() } : {}),
   };
 }
@@ -460,6 +465,10 @@ export function buildStubVisualPlan(params: PlanVisualsParams): PlanVisualsResul
           videoMode: isGlobalFirst ? ('text-to-video' as const) : ('image-to-video' as const),
           videoDurationSec: DEFAULT_VIDEO_CLIP_SEC,
           videoModel: defaultVideoModel,
+          ...(!isGlobalFirst && {
+            initialStateStillPrompt: `Unlabeled initial before-state scene for ${ch.title} prior to the transition, clean framing with no arrows or text`,
+            visualInvariant: `Outer structure stays fixed while the active physical transition moves forward; opposite reverse motion is invalid.`,
+          }),
         }),
         stillPrompt,
       });

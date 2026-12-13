@@ -84,6 +84,8 @@ export const VisualPlanBeatSchema = z.object({
   videoDurationSec: z.number().positive().optional(),
   videoModel: z.enum(['kling-pro', 'veo-fast', 'veo-lite']).optional(),
   stillPrompt: z.string().optional(),
+  initialStateStillPrompt: z.string().optional(),
+  visualInvariant: z.string().optional(),
   stockQuery: z.string().optional(),
   purpose: z.string().optional(),
 });

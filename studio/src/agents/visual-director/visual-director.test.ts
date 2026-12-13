@@ -144,8 +144,10 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
                 continuityRefs: ['basin_clay_strata'],
                 cardSpec: null,
                 videoPrompt: 'Slow cross-section time-lapse of clay layer subsiding downward',
-                videoMode: 'text-to-video',
+                videoMode: 'image-to-video',
                 videoDurationSec: 5,
+                initialStateStillPrompt: 'Unlabeled cross-section of saturated basin clay before drawdown, no arrows or labels',
+                visualInvariant: 'Overburden layer settles gradually downward while bedrock stays fixed; upward swelling is invalid.',
                 stillPrompt: 'Cross-section of subsiding basin strata',
                 stockQuery: null,
               },
@@ -266,6 +268,11 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
     expect(result.generativeVideoSecondsPlanned).toBe(5);
     expect(result.visualPlan.beats[0].visualStrategy).toBe('generative-video');
     expect(result.visualPlan.beats[0].cameraIntent).toBe('none');
+    expect(result.visualPlan.beats[0].initialStateStillPrompt).toContain('saturated basin clay before drawdown');
+    expect(result.visualPlan.beats[0].visualInvariant).toContain('bedrock stays fixed');
+    // Omitted on beat 2 -> backwards compatible undefined
+    expect(result.visualPlan.beats[2].initialStateStillPrompt).toBeUndefined();
+    expect(result.visualPlan.beats[2].visualInvariant).toBeUndefined();
     // Chapter 1 beat 0 exceeded remaining 1s video budget -> downgraded to ai-still
     expect(result.visualPlan.beats[2].visualStrategy).toBe('ai-still');
     expect(result.visualPlan.beats[2].cameraIntent).toBe('push-in');

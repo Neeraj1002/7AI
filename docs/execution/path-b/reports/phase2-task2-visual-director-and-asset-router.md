@@ -131,3 +131,28 @@
 - Schema Impact: No DB schema changes (`ProductionBible` Zod optional beat/asset fields only)
 - Tests: Passing (`32` test files, `309` tests total, plus `typecheck`, `lint`, `build`, `benchmark-explainer.ts` typecheck, `0` channel literals, stub smoke, and live `180s` `B1` pass)
 - Ready for Integration: Yes
+
+---
+
+## Addendum (Post-PR #216): Medium-to-Task Routing & Temporal State Hardening
+
+### Changes Made
+- **Schema Extension (`studio/src/agents/visual-director/schema.ts`, `studio/src/types/production-bible.ts`):**
+  - Added optional backwards-compatible `initialStateStillPrompt` (strictly `T=0` before-state with zero symbolic overlays) and `visualInvariant` (explicit spatial invariant + forbidden opposite motion) to `VisualDirectorBeatReplySchema` and `VisualPlanBeatSchema`.
+- **Medium-to-Task Fit & Temporal Separation (`studio/src/prompts/system-prompts.ts`, `studio/src/agents/visual-director/index.ts`):**
+  - Updated `buildVisualDirectorSystemPrompt` (Layer 2 task prompt, `PROMPT_LAYERS.md` compliant, `0` channel literals) to restrict `generative-video` strictly to continuous physical/environmental motion with a hard ban on arrows, vector traces, dimension ticks, scale callouts, text labels, and exact discrete counts, routing symbolic diagrams/counts/arrows strictly to `ai-still` or `editorial-card`.
+  - Required `image-to-video` beats to separate `initialStateStillPrompt` (`T=0`), forward-delta `videoPrompt` (`T=0 -> T=end`), `visualInvariant`, and self-contained fallback `stillPrompt`; updated `resolveStrategyAndNormalizeBeat` and `buildStubVisualPlan` to persist them cleanly.
+- **Keyframe vs. Fallback Separation (`studio/src/agents/asset-router/index.ts`):**
+  - Updated `resolveAssetsForVisualPlan` so `image-to-video` keyframes render from `beat.initialStateStillPrompt ?? beat.stillPrompt` with explicit clean-keyframe negative constraints (no text, labels, arrows, or watermarks), `generateVideoClipFn` receives `beat.visualInvariant` appended deterministically in `VideoClipRequest.prompt` (`audio: false`, SHA-256 cached), and `ensureFallbackStill(beatIdx)` generates the distinct `beat.stillPrompt` schematic on downgrade whenever `initialStateStillPrompt` differed from `stillPrompt`.
+
+### Post-Edit Verification & Live `180s` `B1` Run (`2026-12-13_16-04-53`)
+- **Static & Unit Checks:**
+  - `npm run typecheck`, `npm run lint`, `npm run build`, and `npx tsc --noEmit ... scripts/benchmark-explainer.ts`: Passed (`0` errors).
+  - `npx vitest run src/agents/visual-director/ src/agents/asset-router/ src/types/production-bible.test.ts src/channel-direction/prompt-neutrality.test.ts src/agents/prompt-goldens.test.ts`: Passed (`5` files, `13` tests, including `initialStateStillPrompt` / `visualInvariant` round-trip & downgrade fallback tests).
+  - `Select-String` channel-literal scan across touched `studio/src/` modules: `CHANNEL_LITERAL_HITS=0`.
+  - Stub Remotion smoke (`npx tsx scripts/benchmark-explainer.ts --brief B1 --seconds 30 --stub --renderer remotion`, `2026-12-13_16-01-33`): Rendered `47.9s`, `7` beats, `genVideoSec=8s`, `$0.0000`.
+- **Live `180s` `B1` Verification (`2026-12-13_16-04-53`, `--brief B1 --seconds 180 --from-stage plan --manifest ...2026-12-13_09-42-37/checkpoint.json --renderer remotion --max-usd 3.00`):**
+  - **Itemized Cost (`$2.9173` total):** `planUsd=$0.3942`, `ttsUsd=$0.0428`, `transcriptionUsd=$0.0171`, `stillsUsd=$0.6303`, `aiVideoUsd=$1.8200`, `videoReviewUsd=$0.0129`.
+  - **Director & AssetRouter:** `43` beats, `11` `ContinuityBible.recurringEntities`, `8` planned `generative-video` beats (`5` `image-to-video` beats with distinct `T=0` `initialStateStillPrompt` and `visualInvariant` + `3` `text-to-video` beats; zero positive arrow/text/label instructions in `generative-video` prompts) -> `6` rendered `generative-video` clips (`genVideoSec=26s`) + `2` downgraded cleanly to `ai-still` (`0:12` on `run_cost_cap_projected`, `2:4` on `generative_video_budget_exhausted_mid_run`, where `ensureFallbackStill` emitted its distinct `stillPrompt` schematic).
+  - **Remotion Output & Review:** `D:\Study Material\7AI-PATH_B_B2_3_BE\studio\data\benchmarks\B1\2026-12-13_16-04-53\output.mp4` (`173.0s`, `5188` frames, `1920x1080`, `30fps`, H.264 High `yuv420p`, AAC `48000 Hz` `262 kbps`, `-14 LUFS`, `-1.5 dBTP`, `longestShotSeconds=7.16 <= 7.5`, `softWarnings=[]`, `reviewVerdict='pass'`).
+  - **Direct Rendered Frame Inspection:** Verified unobstructed `0:0` hook (`0.4s`), `0:2` plinth settling (`9.9s` -> `12.2s`) with zero inverted arrows, full-bleed `0:5` `Valley of Mexico basin` `map-route` card with Natural Earth regional locator inset (`19.0s`), `1:5` clay-pore compaction (`80.1s` -> `85.1s`) with zero `"gap volume"` label bleed, `1:7` uneven settlement (`92.4s`), `2:0` cracked water main (`125.4s`), and downgraded `2:4` fallback schematic (`138.0s`).
