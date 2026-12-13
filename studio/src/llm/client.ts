@@ -201,6 +201,7 @@ export async function callProviderModel(params: {
   // The retry at a large limit streams, as the provider documents for requests above ~21k output tokens.
   stream?: boolean;
   outputSchema?: LLMRequest['outputSchema'];
+  enableSearchGrounding?: boolean;
 }): Promise<ProviderCallResult> {
   const apiKey = assertProviderApiKey(params.provider, params.model);
 
@@ -213,8 +214,13 @@ export async function callProviderModel(params: {
       maxOutputTokens: params.maxOutputTokens,
       reasoning: params.reasoning,
       outputSchema: params.outputSchema,
+      enableSearchGrounding: params.enableSearchGrounding,
       computeCostUsd,
     });
+  }
+
+  if (params.enableSearchGrounding) {
+    throw new NonTransientStageError('enableSearchGrounding is only supported on Google Gemini models.');
   }
 
   if (params.provider === 'openai') {

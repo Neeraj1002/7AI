@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { findNormalizedLine } from '../../story-tests/script-check';
 
 // This contract is independent of the legacy scored review. A caller must bind
 // the result to the generation attempt whose text was sent to the reviewer.
@@ -69,15 +70,33 @@ export function reviewResultFromReply(
   const base = scriptReviewIdentity(generationAttemptId, scriptText);
   const parsed = ReviewReplySchema.safeParse(reply);
   if (!complete || !parsed.success) return { ...base, outcome: 'unavailable', findings: [] };
-  const findings = parsed.data.findings;
-  if (findings.some(f => f.quote && !scriptText.includes(f.quote)) ||
-    (parsed.data.promise?.openingQuote && !scriptText.includes(parsed.data.promise.openingQuote))) {
-    return { ...base, outcome: 'unavailable', findings: [] };
+
+  // Normalize whitespace/punctuation matching; if a paraphrased quote still does not match,
+  // drop only the ungrounded quote string and fall back to chapter-level location instead of
+  // collapsing the entire review to 'unavailable'.
+  const findings = parsed.data.findings.map((finding) => {
+    if (!finding.quote || findNormalizedLine(scriptText, finding.quote) >= 0) {
+      return finding;
+    }
+    const rest = { ...finding };
+    delete rest.quote;
+    return {
+      ...rest,
+      location: rest.location ?? 'chapter-level',
+    };
+  });
+
+  let promise = parsed.data.promise;
+  if (promise?.openingQuote && findNormalizedLine(scriptText, promise.openingQuote) < 0) {
+    const restPromise = { ...promise };
+    delete restPromise.openingQuote;
+    promise = restPromise;
   }
+
   return ReviewResultSchema.parse({
     ...base,
     outcome: findings.some(finding => finding.severity === 'attention') ? 'needs_attention' : 'ready',
     findings,
-    ...(parsed.data.promise && { promise: parsed.data.promise }),
+    ...(promise && { promise }),
   });
 }

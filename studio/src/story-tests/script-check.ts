@@ -5,6 +5,8 @@ import type { ColdReaderReply, PromiseMatchReply, ScriptCheckReasonCode } from '
 
 // R5: the verdict by plain code. No model decides pass or fail; the reader only answers the six fields.
 
+export type SwipeScope = 'early-only' | 'full-script';
+
 export type SwipePosition =
   | { kind: 'none' }
   | { kind: 'not_found' }
@@ -41,7 +43,7 @@ function normaliseWithMap(text: string): { norm: string; starts: number[] } {
 }
 
 // Exact match first; then the same search with spacing, quotes and dashes normalised on both sides. -1 when still absent.
-function findLine(scriptText: string, line: string): number {
+export function findNormalizedLine(scriptText: string, line: string): number {
   const exact = scriptText.indexOf(line);
   if (exact >= 0) return exact;
   const needle = normaliseWithMap(line).norm.trim();
@@ -51,10 +53,15 @@ function findLine(scriptText: string, line: string): number {
   return at < 0 ? -1 : hay.starts[at]!;
 }
 
-export function locateSwipe(scriptText: string, swipeLine: string, format: 'short' | 'long'): SwipePosition {
+export function locateSwipe(
+  scriptText: string,
+  swipeLine: string,
+  format: 'short' | 'long',
+  swipeScope: SwipeScope = 'early-only',
+): SwipePosition {
   const line = swipeLine.trim();
   if (!line || /^["'\u201c]?none["'\u201d.]*$/i.test(line)) return { kind: 'none' };
-  const startIndex = findLine(scriptText, line);
+  const startIndex = findNormalizedLine(scriptText, line);
   if (startIndex < 0) return { kind: 'not_found' };
   const percent = scriptText.length > 0 ? (startIndex / scriptText.length) * 100 : 0;
   let early: boolean;
@@ -63,7 +70,7 @@ export function locateSwipe(scriptText: string, swipeLine: string, format: 'shor
     const zoneEnd = spans[Math.min(SHORT_SWIPE_SENTENCES, spans.length) - 1]?.end ?? 0;
     early = startIndex < zoneEnd;
   } else {
-    early = startIndex / scriptText.length < LONG_SWIPE_FRACTION;
+    early = swipeScope === 'full-script' ? true : startIndex / scriptText.length < LONG_SWIPE_FRACTION;
   }
   return { kind: 'found', startIndex, percent: Math.round(percent * 10) / 10, early };
 }
@@ -74,8 +81,14 @@ export type Verdict =
 
 // A swipe line that cannot be found in the script is a reader error, not a pass. `match` is null when the match check did
 // not run (no chosen angle, or the call failed); that never causes a FAIL.
-export function decideVerdict(params: { scriptText: string; format: 'short' | 'long'; reader: ColdReaderReply; match: PromiseMatchReply | null }): Verdict {
-  const swipe = locateSwipe(params.scriptText, params.reader.swipe_line, params.format);
+export function decideVerdict(params: {
+  scriptText: string;
+  format: 'short' | 'long';
+  reader: ColdReaderReply;
+  match: PromiseMatchReply | null;
+  swipeScope?: SwipeScope;
+}): Verdict {
+  const swipe = locateSwipe(params.scriptText, params.reader.swipe_line, params.format, params.swipeScope);
   if (swipe.kind === 'not_found') return { ok: false, reason: 'the reader quoted a line that is not in the script' };
   const reasons: ScriptCheckReasonCode[] = [];
   if (saysCantTell(params.reader.why_care)) reasons.push('cant_tell');

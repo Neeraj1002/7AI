@@ -88,7 +88,7 @@ class SpendCapExceededError extends Error {
 function parseCliArgs(argv: string[]): CliOptions {
   const opts: CliOptions = {
     seconds: 180,
-    maxCriticRounds: 3,
+    maxCriticRounds: 2,
     stub: false,
     renderOnly: false,
     burnCaptions: false,
@@ -437,6 +437,8 @@ async function run(): Promise<void> {
     { LONG_WORDS_PER_MINUTE, joinChapterTexts },
     { designStorySpine, buildStubStorySpine },
     { runDeterministicScriptAudit, runScriptCriticLoop },
+    { conductResearch, researchDossierToEvidencePacket },
+    { saveProductionBible, scriptOutputToBibleScript, storySpineToStoryArchitecture },
     { planLongVideoProduction, longStillCount, allocateStillsToChapters, chapterSceneSlots },
     { generateLongVideo },
     { emptyVideoSpend },
@@ -465,6 +467,8 @@ async function run(): Promise<void> {
     import('../src/agents/script-generation/long-form'),
     import('../src/story-tests/story-architect'),
     import('../src/agents/script-review/critic-loop'),
+    import('../src/research'),
+    import('../src/types/production-bible'),
     import('../src/agents/video-generation/plan-long'),
     import('../src/agents/video-generation/long-form'),
     import('../src/agents/video-generation/spend'),
@@ -502,6 +506,7 @@ async function run(): Promise<void> {
   const checkpointPath = path.join(runDir, 'checkpoint.json');
   const summaryPath = path.join(runDir, 'run-summary.json');
   const manifestPath = path.join(runDir, 'manifest.json');
+  const productionBiblePath = path.join(runDir, 'production-bible.json');
   const scriptPath = path.join(runDir, 'script.txt');
   const outputMp4Path = path.join(runDir, 'output.mp4');
   const subtitlesPath = path.join(runDir, 'subtitles.srt');
@@ -567,11 +572,23 @@ async function run(): Promise<void> {
     plan: loadedCheckpoint?.plan,
     video: loadedCheckpoint?.video,
     videoReview: loadedCheckpoint?.videoReview,
+    researchDossier: loadedCheckpoint?.researchDossier,
+    productionBible: loadedCheckpoint?.productionBible,
   };
+
+  const bible = (loadedCheckpoint?.productionBible as Record<string, unknown> | undefined) ?? {
+    version: 1 as const,
+    runId: runTag,
+    targetSeconds,
+    budgetUsd: opts.maxUsd,
+    channelProfile: profile,
+  };
+  checkpoint.productionBible = bible;
 
   const persistState = async (): Promise<void> => {
     summary.totalCostUsd = opts.stub ? 0 : sumCostBreakdown(costBreakdown);
     await fs.writeFile(checkpointPath, JSON.stringify(checkpoint, null, 2), 'utf8');
+    await saveProductionBible(productionBiblePath, bible as never);
     await fs.writeFile(summaryPath, JSON.stringify(summary, null, 2), 'utf8');
     await fs.writeFile(
       manifestPath,
@@ -587,6 +604,7 @@ async function run(): Promise<void> {
             mp4: summary.outputMp4Path ?? null,
             srt: summary.subtitlesPath ?? null,
             script: summary.scriptPath ?? null,
+            productionBible: productionBiblePath,
             runSummary: summaryPath,
             checkpoint: checkpointPath,
           },
@@ -682,13 +700,36 @@ async function run(): Promise<void> {
         briefText: briefResolved.briefText,
         intakeParsed: intakeParsed as never,
       });
-      const evidenceSel = generationEvidenceSnapshot({
+      const researchDossier = await conductResearch({
+        topic: briefParts.topic,
         briefText: briefParts.narrativeBrief,
         factPolicy: config.factPolicy,
+        urls: extractedSources,
         sources: extractedSources,
-        fetchedSources: fetchedSources as never,
-        videoKind: 'long',
+        stub: opts.stub,
       });
+      if (!opts.stub && researchDossier.costUsd > 0) {
+        stageUsd = roundUsd(stageUsd + researchDossier.costUsd);
+        costBreakdown.intakeUsd = roundUsd(costBreakdown.intakeUsd + researchDossier.costUsd);
+      }
+      bible.research = researchDossier;
+      checkpoint.researchDossier = researchDossier;
+
+      const evidenceSel =
+        !opts.stub && researchDossier.groundingUsed
+          ? {
+              evidence: researchDossierToEvidencePacket(researchDossier),
+              briefText: researchDossierToEvidencePacket(researchDossier).briefText,
+              factPolicy: config.factPolicy,
+              sources: researchDossier.sources.map((s) => s.url ?? s.citation),
+            }
+          : generationEvidenceSnapshot({
+              briefText: briefParts.narrativeBrief,
+              factPolicy: config.factPolicy,
+              sources: extractedSources,
+              fetchedSources: fetchedSources as never,
+              videoKind: 'long',
+            });
 
       checkpoint.intake = intakeParsed;
       checkpoint.extractedSources = extractedSources;
@@ -702,6 +743,8 @@ async function run(): Promise<void> {
           topic: String(intakeParsed.topic ?? ''),
           sourcesCount: extractedSources.length,
           fetchedOkCount: fetchedSources?.filter((s) => s.status === 'approved-excerpt').length ?? 0,
+          verifiedFactsCount: researchDossier.verifiedFacts.length,
+          groundingUsed: researchDossier.groundingUsed,
         },
       };
       console.log(`[benchmark] intake ok (${stages.intake.durationMs}ms, $${stageUsd.toFixed(4)})`);
@@ -742,6 +785,7 @@ async function run(): Promise<void> {
     // 2. STORY ARCHITECT + WRITER <-> AUTONOMOUS CRITIC LOOP (STAGES: script & script_review)
     const writerBriefText = evidenceSel?.briefText ?? briefParts.narrativeBrief;
     const writerFactPolicy = evidenceSel?.factPolicy ?? 'brief-only';
+    const researchDossier = checkpoint.researchDossier as Parameters<typeof designStorySpine>[0]['researchDossier'];
 
     if (shouldRun('script') || shouldRun('script_review')) {
       let storySpine = checkpoint.storySpine as
@@ -781,6 +825,7 @@ async function run(): Promise<void> {
             bannedOpeners: config.bannedOpeners,
             ...(evidenceSel?.evidence ? { evidence: evidenceSel.evidence as never } : {}),
             ...(evidenceSel?.sources ? { sources: evidenceSel.sources } : {}),
+            ...(researchDossier ? { researchDossier } : {}),
             videoKind: 'long',
           });
           storySpine = archRes.storySpine as unknown as typeof storySpine;
@@ -788,6 +833,12 @@ async function run(): Promise<void> {
           costBreakdown.storyArchitectUsd = roundUsd(costBreakdown.storyArchitectUsd + architectUsd);
         }
         checkpoint.storySpine = storySpine;
+        if (storySpine) {
+          bible.storyArchitecture = storySpineToStoryArchitecture(storySpine as never, {
+            centralQuestion: briefParts.topic,
+            targetSeconds,
+          });
+        }
         console.log(
           `[benchmark] story_architect ok hooks=${storySpine?.competingHooks.length ?? 0} beats=${storySpine?.beats.length ?? 0} ($${architectUsd.toFixed(4)})`,
         );
@@ -808,6 +859,7 @@ async function run(): Promise<void> {
           scriptStructure: config.formatScriptStructure,
           exactMandates: briefParts.exactMandates,
           ...(storySpine ? { storySpine: storySpine as never } : {}),
+          ...(researchDossier ? { researchDossier } : {}),
           ...(evidenceSel?.evidence ? { evidence: evidenceSel.evidence as never } : {}),
           ...(evidenceSel?.sources ? { sources: evidenceSel.sources } : {}),
           videoKind: 'long' as const,
@@ -893,6 +945,15 @@ async function run(): Promise<void> {
                 passed: audit.blockingIssues.length === 0,
               },
             };
+            bible.script = scriptOutputToBibleScript(
+              scriptOut,
+              audit.blockingIssues.length === 0 ? 'approved' : 'rejected',
+              {
+                ...(audit.blockingIssues.length > 0
+                  ? { rejectionReason: audit.blockingIssues.map((b) => b.title).join('; ') }
+                  : {}),
+              },
+            );
             console.log(`[benchmark] script_review ok outcome=${stubReview.outcome} ($0.0000)`);
           }
           await persistState();
@@ -924,6 +985,30 @@ async function run(): Promise<void> {
             maxIterations: loopRes.maxIterations,
             rounds: loopRes.rounds,
           };
+          bible.script = scriptOutputToBibleScript(
+            loopRes.finalScript,
+            loopRes.passed ? 'approved' : 'rejected',
+            {
+              drafts: loopRes.rounds.map((r) => ({
+                attempt: r.round,
+                text: loopRes.finalScript.scriptText,
+                chapters: loopRes.finalScript.chapters ?? [],
+                criticVerdict: {
+                  reviewOutcome: r.reviewOutcome,
+                  coldReaderVerdict: r.coldReaderVerdict,
+                  blockingCount: r.blockingIssues.length,
+                },
+              })),
+              ...(!loopRes.passed
+                ? {
+                    rejectionReason:
+                      loopRes.guardReason ??
+                      (loopRes.rounds.at(-1)?.blockingIssues.map((b) => b.title).join('; ') ||
+                        `Unresolved blocking defects after ${loopRes.iterationsCompleted} critic rounds`),
+                  }
+                : {}),
+            },
+          );
 
           const formattedScript = loopRes.finalScript.chapters?.length
             ? loopRes.finalScript.chapters.map((c, idx) => `## ${idx + 1}. ${c.title}\n\n${c.text}`).join('\n\n')
@@ -1064,6 +1149,30 @@ async function run(): Promise<void> {
             maxIterations: loopRes.maxIterations,
             rounds: loopRes.rounds,
           };
+          bible.script = scriptOutputToBibleScript(
+            loopRes.finalScript,
+            loopRes.passed ? 'approved' : 'rejected',
+            {
+              drafts: loopRes.rounds.map((r) => ({
+                attempt: r.round,
+                text: loopRes.finalScript.scriptText,
+                chapters: loopRes.finalScript.chapters ?? [],
+                criticVerdict: {
+                  reviewOutcome: r.reviewOutcome,
+                  coldReaderVerdict: r.coldReaderVerdict,
+                  blockingCount: r.blockingIssues.length,
+                },
+              })),
+              ...(!loopRes.passed
+                ? {
+                    rejectionReason:
+                      loopRes.guardReason ??
+                      (loopRes.rounds.at(-1)?.blockingIssues.map((b) => b.title).join('; ') ||
+                        `Unresolved blocking defects after ${loopRes.iterationsCompleted} critic rounds`),
+                  }
+                : {}),
+            },
+          );
           const nextFormatted = loopRes.finalScript.chapters?.length
             ? loopRes.finalScript.chapters.map((c, idx) => `## ${idx + 1}. ${c.title}\n\n${c.text}`).join('\n\n')
             : loopRes.finalScript.scriptText;
@@ -1080,6 +1189,20 @@ async function run(): Promise<void> {
               iterationsCompleted: loopRes.iterationsCompleted,
             },
           };
+          bible.script = scriptOutputToBibleScript(
+            loopRes.finalScript,
+            loopRes.passed ? 'approved' : 'rejected',
+            {
+              ...(!loopRes.passed
+                ? {
+                    rejectionReason:
+                      loopRes.guardReason ??
+                      (loopRes.rounds.at(-1)?.blockingIssues.map((b) => b.title).join('; ') ||
+                        `Unresolved blocking defects after ${loopRes.iterationsCompleted} critic rounds`),
+                  }
+                : {}),
+            },
+          );
           await persistState();
         }
       }
@@ -1107,6 +1230,12 @@ async function run(): Promise<void> {
     };
 
     // 4. VIDEO PRODUCTION PLAN
+    const bibleScript = bible.script as { status?: string; rejectionReason?: string } | undefined;
+    if (!opts.stub && bibleScript?.status === 'rejected' && (shouldRun('plan') || shouldRun('video') || shouldRun('video_review'))) {
+      throw new Error(
+        `Fail-fast abort before media spend: script status is 'rejected' (${bibleScript.rejectionReason ?? 'unresolved blocking critic defects'}).`,
+      );
+    }
     const audioLayerOverride = (AUDIO_LAYERS as readonly string[]).includes(config.audioDefaultMoodTag ?? '')
       ? (config.audioDefaultMoodTag as (typeof AUDIO_LAYERS)[number])
       : undefined;

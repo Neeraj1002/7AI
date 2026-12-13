@@ -63,6 +63,7 @@ export const MODEL_FACTS: Record<string, ModelFacts> = {
   'gemini-2.5-pro': { provider: 'google', maxOutputTokens: 65_536, thinking: 'gemini-thinking', streamingAboveTokens: 65_536, pinnedId: 'gemini-2.5-pro', supportsReasoning: true, supportsStructuredOutput: true },
   'gemini-2.5-flash': { provider: 'google', maxOutputTokens: 65_536, thinking: 'gemini-thinking', streamingAboveTokens: 65_536, pinnedId: 'gemini-2.5-flash', supportsReasoning: true, supportsStructuredOutput: true },
   'gemini-2.5-flash-lite': { provider: 'google', maxOutputTokens: 65_536, thinking: 'gemini-thinking', streamingAboveTokens: 65_536, pinnedId: 'gemini-2.5-flash-lite', supportsReasoning: true, supportsStructuredOutput: true },
+  'gemini-3.5-flash-lite': { provider: 'google', maxOutputTokens: 65_536, thinking: 'gemini-thinking', streamingAboveTokens: 65_536, pinnedId: 'gemini-3.5-flash-lite', supportsReasoning: true, supportsStructuredOutput: true },
 
   // ---- OpenAI ----
   'gpt-5.4': { provider: 'openai', maxOutputTokens: 128_000, thinking: 'openai-reasoning', streamingAboveTokens: 128_000, pinnedId: 'gpt-5.4', supportsReasoning: true, supportsStructuredOutput: true },

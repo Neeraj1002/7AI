@@ -221,6 +221,15 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     reasoning: "adaptive",
   },
 
+  // Path B Task P2-T1: Gemini Google Search Grounding for fact verification and open-question retrieval.
+  "research-grounding": {
+    provider: "google",
+    model: "gemini-3.5-flash-lite",
+    label: "Research Grounding",
+    maxOutputTokens: 16_000,
+    reasoning: "adaptive",
+  },
+
 };
 
 export function resolvePurpose(purpose: Purpose): RegistryEntry {
@@ -301,6 +310,7 @@ export const MODEL_PRICING: Record<string, PricingEntry> = {
   "gemini-2.5-pro": { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0 },
   "gemini-2.5-flash": { inputPerMillionUsd: 0.3, outputPerMillionUsd: 2.5 },
   "gemini-2.5-flash-lite": { inputPerMillionUsd: 0.1, outputPerMillionUsd: 0.4 },
+  "gemini-3.5-flash-lite": { inputPerMillionUsd: 0.1, outputPerMillionUsd: 0.4 },
 
   // ---- OpenAI ----
   "gpt-5.4": { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0 },

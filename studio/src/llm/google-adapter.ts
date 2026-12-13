@@ -10,12 +10,20 @@ type GeminiPart =
   | { inlineData: { mimeType: string; data: string } }
   | { fileData: { mimeType: string; fileUri: string } };
 
+type GeminiGroundingChunk = {
+  web?: { uri?: string; title?: string };
+};
+
 type GeminiResponseBody = {
   responseId?: string;
   modelVersion?: string;
   candidates?: Array<{
     content?: { parts?: Array<{ text?: string; thought?: boolean }> };
     finishReason?: string;
+    groundingMetadata?: {
+      webSearchQueries?: string[];
+      groundingChunks?: GeminiGroundingChunk[];
+    };
   }>;
   promptFeedback?: { blockReason?: string };
   usageMetadata?: {
@@ -101,125 +109,192 @@ export async function callGoogleGemini(params: {
   maxOutputTokens: number;
   reasoning: Reasoning;
   outputSchema?: LLMRequest['outputSchema'];
+  enableSearchGrounding?: boolean;
   computeCostUsd: (model: string, inputTokens: number, outputTokens: number) => string;
 }): Promise<ProviderCallResult> {
-  const thinkingConfig = buildGeminiThinkingConfig(params.model, params.reasoning);
-  const body: Record<string, unknown> = {
-    ...(params.system ? { systemInstruction: { parts: [{ text: params.system }] } } : {}),
-    contents: toGeminiContents(params.messages),
-    generationConfig: {
-      maxOutputTokens: params.maxOutputTokens,
-      thinkingConfig,
-      ...(params.outputSchema
-        ? {
-            responseMimeType: 'application/json',
-            responseJsonSchema: toGeminiJsonSchema(params.outputSchema),
-          }
-        : {}),
-    },
-  };
-
-  let response: Response;
-  try {
-    response = await fetch(`${GEMINI_BASE_URL}/${encodeURIComponent(params.model)}:generateContent`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': params.apiKey,
+  const executeCall = async (callOpts: {
+    system: string;
+    messages: LLMMessage[];
+    outputSchema?: LLMRequest['outputSchema'];
+    enableSearchGrounding?: boolean;
+  }): Promise<{ result: ProviderCallResult; groundingSources: Array<{ url: string; title?: string }> }> => {
+    const thinkingConfig = buildGeminiThinkingConfig(params.model, params.reasoning);
+    const body: Record<string, unknown> = {
+      ...(callOpts.system ? { systemInstruction: { parts: [{ text: callOpts.system }] } } : {}),
+      contents: toGeminiContents(callOpts.messages),
+      ...(callOpts.enableSearchGrounding ? { tools: [{ google_search: {} }] } : {}),
+      generationConfig: {
+        maxOutputTokens: params.maxOutputTokens,
+        thinkingConfig,
+        ...(callOpts.outputSchema
+          ? {
+              responseMimeType: 'application/json',
+              responseJsonSchema: toGeminiJsonSchema(callOpts.outputSchema),
+            }
+          : {}),
       },
-      body: JSON.stringify(body),
-    });
-  } catch (error) {
-    const context = { provider: 'google', model: params.model };
-    if (isTimeoutLike(error)) {
+    };
+
+    let response: Response;
+    try {
+      response = await fetch(`${GEMINI_BASE_URL}/${encodeURIComponent(params.model)}:generateContent`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': params.apiKey,
+        },
+        body: JSON.stringify(body),
+      });
+    } catch (error) {
+      const context = { provider: 'google', model: params.model };
+      if (isTimeoutLike(error)) {
+        throw new TransientStageError(
+          `LLM provider call failed (timeout or network error): ${error instanceof Error ? error.message : String(error)}`,
+          error,
+          context,
+        );
+      }
       throw new TransientStageError(
-        `LLM provider call failed (timeout or network error): ${error instanceof Error ? error.message : String(error)}`,
+        `LLM provider call failed (network error): ${error instanceof Error ? error.message : String(error)}`,
         error,
         context,
       );
     }
-    throw new TransientStageError(
-      `LLM provider call failed (network error): ${error instanceof Error ? error.message : String(error)}`,
-      error,
-      context,
-    );
-  }
 
-  const rawText = await response.text();
-  const responseHeaders = extractHeaders(response.headers);
+    const rawText = await response.text();
+    const responseHeaders = extractHeaders(response.headers);
 
-  if (!response.ok) {
-    let errorMessage = `HTTP ${response.status}`;
-    try {
-      const parsedError = JSON.parse(rawText) as GeminiResponseBody;
-      if (parsedError.error?.message) errorMessage = parsedError.error.message;
-    } catch {
-      // Keep HTTP status message when error body is not JSON.
+    if (!response.ok) {
+      let errorMessage = `HTTP ${response.status}`;
+      try {
+        const parsedError = JSON.parse(rawText) as GeminiResponseBody;
+        if (parsedError.error?.message) errorMessage = parsedError.error.message;
+      } catch {
+        // Keep HTTP status message when error body is not JSON.
+      }
+      const context: Record<string, unknown> = {
+        provider: 'google',
+        model: params.model,
+        statusCode: response.status,
+        providerErrorMessage: errorMessage,
+        providerResponseBody: rawText,
+        ...(Object.keys(responseHeaders).length > 0 ? { responseHeaders } : {}),
+      };
+
+      if (response.status === 401 || response.status === 403) {
+        context.recoveryKind = 'provider_auth';
+        throw new NonTransientStageError(`LLM provider rejected our credentials: ${errorMessage}`, undefined, context);
+      }
+      if (response.status === 429) {
+        const detail = `${errorMessage} ${rawText}`.toLowerCase();
+        if (detail.includes('billing') || detail.includes('quota exceeded for metric')) {
+          context.recoveryKind = 'provider_capacity';
+          throw new NonTransientStageError(`LLM provider capacity exhausted: ${errorMessage}`, undefined, context);
+        }
+        context.recoveryKind = 'rate_limit_exhausted';
+        throw new TransientStageError(`LLM provider call failed (retryable): ${errorMessage}`, undefined, context);
+      }
+      if (response.status >= 500 || response.status === 408) {
+        throw new TransientStageError(`LLM provider call failed (retryable): ${errorMessage}`, undefined, context);
+      }
+      throw new NonTransientStageError(`LLM provider call failed: ${errorMessage}`, undefined, context);
     }
-    const context: Record<string, unknown> = {
-      provider: 'google',
-      model: params.model,
-      statusCode: response.status,
-      providerErrorMessage: errorMessage,
-      providerResponseBody: rawText,
-      ...(Object.keys(responseHeaders).length > 0 ? { responseHeaders } : {}),
+
+    const data = JSON.parse(rawText) as GeminiResponseBody;
+    const candidate = data.candidates?.[0];
+    const parts = candidate?.content?.parts ?? [];
+    const thoughtParts = parts.filter((p) => p.thought === true);
+    const textParts = parts.filter((p) => typeof p.text === 'string' && !p.thought);
+    const text = textParts.map((p) => p.text ?? '').join('');
+
+    const groundingSources = (candidate?.groundingMetadata?.groundingChunks ?? [])
+      .map((chunk) => chunk.web)
+      .filter((web): web is { uri: string; title?: string } => Boolean(web?.uri))
+      .map((web) => ({ url: web.uri, ...(web.title ? { title: web.title } : {}) }));
+
+    const inputTokens = data.usageMetadata?.promptTokenCount ?? 0;
+    const thoughtsTokenCount = data.usageMetadata?.thoughtsTokenCount;
+    const candidatesTokenCount = data.usageMetadata?.candidatesTokenCount ?? 0;
+    const outputTokens = candidatesTokenCount + (typeof thoughtsTokenCount === 'number' ? thoughtsTokenCount : 0);
+
+    const usage: LLMUsage = {
+      inputTokens,
+      outputTokens,
+      ...(typeof thoughtsTokenCount === 'number' ? { reasoningTokens: thoughtsTokenCount } : {}),
     };
 
-    if (response.status === 401 || response.status === 403) {
-      context.recoveryKind = 'provider_auth';
-      throw new NonTransientStageError(`LLM provider rejected our credentials: ${errorMessage}`, undefined, context);
-    }
-    if (response.status === 429) {
-      const detail = `${errorMessage} ${rawText}`.toLowerCase();
-      if (detail.includes('billing') || detail.includes('quota exceeded for metric')) {
-        context.recoveryKind = 'provider_capacity';
-        throw new NonTransientStageError(`LLM provider capacity exhausted: ${errorMessage}`, undefined, context);
-      }
-      context.recoveryKind = 'rate_limit_exhausted';
-      throw new TransientStageError(`LLM provider call failed (retryable): ${errorMessage}`, undefined, context);
-    }
-    if (response.status >= 500 || response.status === 408) {
-      throw new TransientStageError(`LLM provider call failed (retryable): ${errorMessage}`, undefined, context);
-    }
-    throw new NonTransientStageError(`LLM provider call failed: ${errorMessage}`, undefined, context);
+    const rawFinishReason = candidate?.finishReason ?? data.promptFeedback?.blockReason ?? null;
+    const stopReason = mapGeminiFinishReason(candidate?.finishReason, data.promptFeedback?.blockReason);
+    const thinkingBlocks = thoughtParts.length > 0 ? thoughtParts.length : (typeof thoughtsTokenCount === 'number' && thoughtsTokenCount > 0 ? 1 : 0);
+    const textBlocks = textParts.length > 0 ? textParts.length : (text.length > 0 ? 1 : 0);
+
+    return {
+      groundingSources,
+      result: {
+        responseModel: data.modelVersion,
+        text,
+        usage,
+        stopReason,
+        rawStopReason: rawFinishReason ?? undefined,
+        rawFinishReason,
+        blocks: `thinking:${thinkingBlocks},text:${textBlocks}`,
+        responseMeta: {
+          ...(data.responseId ? { id: data.responseId } : {}),
+          ...(data.modelVersion ? { modelId: data.modelVersion } : {}),
+          ...(Object.keys(responseHeaders).length > 0 ? { headers: responseHeaders } : {}),
+          ...(groundingSources.length > 0 ? { groundingSources } : {}),
+        },
+        costUsd: params.computeCostUsd(params.model, usage.inputTokens, usage.outputTokens),
+      },
+    };
+  };
+
+  if (params.enableSearchGrounding && params.outputSchema) {
+    // Gemini v1beta can reject google_search tools combined with responseMimeType: 'application/json'.
+    // Perform grounded search retrieval first, then extract structured JSON in a second pass inside the boundary.
+    const grounded = await executeCall({
+      system: params.system,
+      messages: params.messages,
+      enableSearchGrounding: true,
+    });
+    const sourceLines = grounded.groundingSources.map((s) => `- ${s.title ?? s.url}: ${s.url}`).join('\n');
+    const extractionPrompt = [
+      'Convert the following grounded research notes into the required JSON schema. Preserve source URLs, units, dates, and uncertainty flags accurately.',
+      `<grounded_research_notes>\n${grounded.result.text}\n</grounded_research_notes>`,
+      ...(sourceLines ? [`<grounding_sources>\n${sourceLines}\n</grounding_sources>`] : []),
+    ].join('\n\n');
+
+    const extracted = await executeCall({
+      system: 'Extract structured JSON strictly matching the output schema from the provided grounded notes.',
+      messages: [{ role: 'user', content: extractionPrompt }],
+      outputSchema: params.outputSchema,
+    });
+
+    const totalInputTokens = grounded.result.usage.inputTokens + extracted.result.usage.inputTokens;
+    const totalOutputTokens = grounded.result.usage.outputTokens + extracted.result.usage.outputTokens;
+    const totalReasoning =
+      (grounded.result.usage.reasoningTokens ?? 0) + (extracted.result.usage.reasoningTokens ?? 0);
+
+    return {
+      ...extracted.result,
+      usage: {
+        inputTokens: totalInputTokens,
+        outputTokens: totalOutputTokens,
+        ...(totalReasoning > 0 ? { reasoningTokens: totalReasoning } : {}),
+      },
+      responseMeta: {
+        ...(extracted.result.responseMeta ?? {}),
+        ...(grounded.groundingSources.length > 0 ? { groundingSources: grounded.groundingSources } : {}),
+      },
+      costUsd: params.computeCostUsd(params.model, totalInputTokens, totalOutputTokens),
+    };
   }
 
-  const data = JSON.parse(rawText) as GeminiResponseBody;
-  const candidate = data.candidates?.[0];
-  const parts = candidate?.content?.parts ?? [];
-  const thoughtParts = parts.filter((p) => p.thought === true);
-  const textParts = parts.filter((p) => typeof p.text === 'string' && !p.thought);
-  const text = textParts.map((p) => p.text ?? '').join('');
-
-  const inputTokens = data.usageMetadata?.promptTokenCount ?? 0;
-  const thoughtsTokenCount = data.usageMetadata?.thoughtsTokenCount;
-  const candidatesTokenCount = data.usageMetadata?.candidatesTokenCount ?? 0;
-  const outputTokens = candidatesTokenCount + (typeof thoughtsTokenCount === 'number' ? thoughtsTokenCount : 0);
-
-  const usage: LLMUsage = {
-    inputTokens,
-    outputTokens,
-    ...(typeof thoughtsTokenCount === 'number' ? { reasoningTokens: thoughtsTokenCount } : {}),
-  };
-
-  const rawFinishReason = candidate?.finishReason ?? data.promptFeedback?.blockReason ?? null;
-  const stopReason = mapGeminiFinishReason(candidate?.finishReason, data.promptFeedback?.blockReason);
-  const thinkingBlocks = thoughtParts.length > 0 ? thoughtParts.length : (typeof thoughtsTokenCount === 'number' && thoughtsTokenCount > 0 ? 1 : 0);
-  const textBlocks = textParts.length > 0 ? textParts.length : (text.length > 0 ? 1 : 0);
-
-  return {
-    responseModel: data.modelVersion,
-    text,
-    usage,
-    stopReason,
-    rawStopReason: rawFinishReason ?? undefined,
-    rawFinishReason,
-    blocks: `thinking:${thinkingBlocks},text:${textBlocks}`,
-    responseMeta: {
-      ...(data.responseId ? { id: data.responseId } : {}),
-      ...(data.modelVersion ? { modelId: data.modelVersion } : {}),
-      ...(Object.keys(responseHeaders).length > 0 ? { headers: responseHeaders } : {}),
-    },
-    costUsd: params.computeCostUsd(params.model, usage.inputTokens, usage.outputTokens),
-  };
+  const single = await executeCall({
+    system: params.system,
+    messages: params.messages,
+    outputSchema: params.outputSchema,
+    enableSearchGrounding: params.enableSearchGrounding,
+  });
+  return single.result;
 }

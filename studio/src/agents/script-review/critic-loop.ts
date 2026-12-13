@@ -17,11 +17,13 @@ import {
   type ProseIssue,
 } from '../script-generation/prose-lint';
 import { checkBrief, type BriefChecks } from './brief-checks';
+import { groundReviewFindings } from './grounded-findings';
 import { reviewScript, type ReviewScriptParams, type ScriptReviewResult } from './index';
 import { sentenceSpans } from './numbers';
 import type { ReviewFinding, ReviewResult } from './review-result';
 
-export const DEFAULT_CRITIC_MAX_ITERATIONS = 3;
+export const MAX_SCRIPT_CRITIC_LOOPS = 2;
+export const DEFAULT_CRITIC_MAX_ITERATIONS = MAX_SCRIPT_CRITIC_LOOPS;
 
 export type CriticIssueCategory =
   | 'deterministic_brief'
@@ -528,7 +530,24 @@ export async function runScriptCriticLoop(
       ...(params.writerParams.scriptContext && { scriptContext: params.writerParams.scriptContext }),
       ...(audit.advisoryHints.length > 0 && { deterministicHints: audit.advisoryHints }),
     });
-    finalReview = revRes.output;
+    const rawReview = revRes.output;
+    let dismissedNotes: string[] = [];
+    if (params.writerParams.briefText && rawReview.outcome !== 'unavailable') {
+      const grounded = groundReviewFindings(
+        rawReview.findings,
+        params.writerParams.briefText,
+        scriptOut.scriptText,
+      );
+      dismissedNotes = grounded.dismissed;
+      const hasAttention = grounded.findings.some((f) => f.severity === 'attention');
+      finalReview = {
+        ...rawReview,
+        findings: grounded.findings,
+        outcome: hasAttention ? 'needs_attention' : 'ready',
+      } as ReviewResult;
+    } else {
+      finalReview = rawReview;
+    }
     reviewCalls.push(...revRes.calls);
     const roundReviewUsd = roundUsd(sumLlmCosts(revRes.calls));
     reviewCostUsd = roundUsd(reviewCostUsd + roundReviewUsd);
@@ -556,6 +575,7 @@ export async function runScriptCriticLoop(
         persona: params.readerPersona ?? null,
         promiseUsed,
         priorSpentUsd: 0,
+        swipeScope: isLong ? 'full-script' : 'early-only',
         deps: {
           capUsd: coldCap,
           meter: async () => undefined,
@@ -575,6 +595,7 @@ export async function runScriptCriticLoop(
       review: finalReview,
       coldReader: coldResult,
     });
+    advisory.push(...dismissedNotes);
     const currentKeys = new Set(blocking.map((b) => b.key));
     const resolvedFromPreviousRound =
       round > 1

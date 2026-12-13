@@ -193,6 +193,15 @@ const EnvSchema = z.object({
   R2_BUCKET: z.string().optional().default(''),
   R2_ENDPOINT: z.string().optional().default(''),
   R2_REGION: z.string().optional().default(''),
+  // Path B (P1-T2): optional provider keys & stub flags for generative video, research grounding,
+  // expressive TTS/SFX, Pixabay stock fallback, and Remotion concurrency. Empty by default so CI
+  // and `--stub` runs start with zero keys; non-stubbed paths fail loudly pre-network.
+  FAL_KEY: z.string().optional().default(''),
+  ELEVENLABS_API_KEY: z.string().optional().default(''),
+  PIXABAY_API_KEY: z.string().optional().default(''),
+  AI_VIDEO_STUB: z.string().optional().default(''),
+  RESEARCH_STUB: z.string().optional().default(''),
+  REMOTION_CONCURRENCY: z.string().optional().default(''),
 });
 
 const parsed = EnvSchema.safeParse(process.env);
