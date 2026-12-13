@@ -30,4 +30,29 @@ describe('versioned script review result', () => {
     expect(ReviewResultSchema.safeParse({ ...first, outcome: 'needs_attention', findings: [optional] }).success).toBe(false);
     expect(ReviewResultSchema.safeParse({ ...first, outcome: 'unavailable', findings: [attention] }).success).toBe(false);
   });
+
+  it('matches normalized whitespace/punctuation quotes and falls back to chapter-level on paraphrased quotes', () => {
+    const script = 'It opened in \u201c1901\u201d \u2014 and changed everything.';
+    const curlyReply = {
+      findings: [{ ...attention, quote: '"1901" - and changed' }],
+    };
+    const matched = reviewResultFromReply('generation-1', script, curlyReply, true);
+    expect(matched.outcome).toBe('needs_attention');
+    expect(matched.findings[0]?.quote).toBe('"1901" - and changed');
+
+    const paraphrasedReply = {
+      findings: [{ ...attention, quote: 'The gate opened back in 1901' }],
+      promise: {
+        status: 'fulfilled' as const,
+        promisedOutcome: 'Explains 1901 opening',
+        explanation: 'Fulfilled in finale',
+        openingQuote: 'Completely paraphrased opener',
+      },
+    };
+    const fallback = reviewResultFromReply('generation-1', script, paraphrasedReply, true);
+    expect(fallback.outcome).toBe('needs_attention');
+    expect(fallback.findings[0]?.quote).toBeUndefined();
+    expect(fallback.findings[0]?.location).toBe('chapter-level');
+    expect(fallback.promise?.openingQuote).toBeUndefined();
+  });
 });

@@ -328,4 +328,41 @@ describe('runScriptCriticLoop (B2-2 bounded Writer <-> Critic loop)', () => {
     expect(notes).toContain('Advisory length note');
     expect(notes).toContain('Advisory polish: Optional polish');
   });
+
+  it('defaults to maxIterations = 2, passes full-script swipeScope, and grounds model findings', async () => {
+    const draft = 'So what changed next? Roughly 4 meters of tide presses against the concrete gate.';
+    const genMock = vi.fn(async () => makeScriptResult(draft, '0.010000'));
+    const revMock = vi.fn(async (p) =>
+      makeReview(
+        p.generationAttemptId!,
+        p.scriptText,
+        [
+          {
+            severity: 'attention',
+            title: 'SR-9: "So what changed next?" is not in the brief.',
+            explanation: 'Delete this sentence.',
+          },
+        ],
+        '0.005000',
+      ),
+    );
+    const coldMock = vi.fn(async (p) => {
+      expect(p.swipeScope).toBe('full-script');
+      return makeColdReader('pass', 0.003);
+    });
+
+    const res = await runScriptCriticLoop({
+      writerParams: {
+        ...baseWriterParams,
+        briefText:
+          'Roughly 4 meters of tide presses against the concrete gate. Harmless rhetorical transitions are allowed: "So what changed next?".',
+      },
+      nicheDescription: 'Infrastructure explainer',
+      deps: { generateScript: genMock, reviewScript: revMock, runScriptCheck: coldMock },
+    });
+
+    expect(res.maxIterations).toBe(2);
+    expect(res.passed).toBe(true);
+    expect(res.rounds[0]?.advisoryFindings.some((a) => a.includes('Reviewer correction'))).toBe(true);
+  });
 });

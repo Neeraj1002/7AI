@@ -2,6 +2,7 @@ import { scenePropStatus } from './scene-props';
 import { numberMentions } from './numbers';
 /** Reject only narrowly provable model-invented requirements; never infer semantic permission. */
 import type { ScriptReviewOutput } from './index';
+import type { ReviewFinding } from './review-result';
 const quoted = (s: string) => [...s.matchAll(/["\u201c]([^"\u201d]+)["\u201d]|(?<!\w)'([^'\n]+)'(?!\w)/g)].map(m => m[1] ?? m[2]);
 const normalized = (s: string) => s.toLowerCase().replace(/[.!?]+$/g, '').trim();
 
@@ -38,6 +39,29 @@ export function unsupportedSr2(finding: string): boolean {
   // Only a missing required constraint is a score-bearing SR-2. Recap, weak scene work,
   // or merely using a required line without dramatic flair is advisory.
   return !/\b(?:missing|omitted|absent|not present|fails to include|does not include|lacks a required)\b/i.test(finding);
+}
+
+export function groundReviewFindings(
+  findings: ReviewFinding[],
+  brief: string,
+  script: string,
+): { findings: ReviewFinding[]; dismissed: string[] } {
+  const dismissed: string[] = [];
+  const kept = findings.filter((f) => {
+    const text = `${f.title} ${f.explanation}`.trim();
+    const reason =
+      scenePropStatus(brief, script, text) === 'listed'
+        ? 'the IMAGINED scene-props line expressly lists this prop'
+        : unsupportedDocumentedCoverage(brief, text)
+          ? 'DOCUMENTED is an allowed evidence set, without an explicit all-facts coverage requirement'
+          : explicitlyAllowedRhetoric(brief, script, text)
+            ? 'the brief expressly permits this exact rhetorical line'
+            : null;
+    if (!reason) return true;
+    dismissed.push(`Reviewer correction (advisory, no new cap): ${reason}. Original finding: ${text}`);
+    return false;
+  });
+  return { findings: kept, dismissed };
 }
 
 export function groundModelFindings(output: ScriptReviewOutput, brief: string, script: string): ScriptReviewOutput {

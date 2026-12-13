@@ -25,7 +25,7 @@ import {
   type StoredCall,
   type StoredScriptCheck,
 } from './schemas';
-import { decideVerdict, locateSwipe, scriptHash } from './script-check';
+import { decideVerdict, locateSwipe, scriptHash, type SwipeScope } from './script-check';
 
 export type ScriptCheckDeps = Pick<AngleStepDeps, 'meter' | 'bookFailure' | 'capUsd' | 'call'>;
 
@@ -80,6 +80,7 @@ export async function runScriptCheck(params: {
   persona: string | null;
   promiseUsed: { title: string; promise: string } | null;
   priorSpentUsd?: number;
+  swipeScope?: SwipeScope;
   deps: ScriptCheckDeps;
 }): Promise<StoredScriptCheck> {
   const { deps } = params;
@@ -143,7 +144,7 @@ export async function runScriptCheck(params: {
     return failNotRun(describeReaderFailure(error));
   }
 
-  const swipe = locateSwipe(params.scriptText, reader.swipe_line, params.format);
+  const swipe = locateSwipe(params.scriptText, reader.swipe_line, params.format, params.swipeScope);
   if (swipe.kind === 'not_found') {
     return failNotRun('the reader quoted a line that is not in the script');
   }
@@ -202,6 +203,7 @@ export async function runScriptCheck(params: {
     format: params.format,
     reader,
     match: matchReply,
+    swipeScope: params.swipeScope,
   });
   if (!verdict.ok) return failNotRun(verdict.reason);
 

@@ -98,6 +98,7 @@ export async function callLLM(req: {
   system: string;
   messages: LLMMessage[];
   outputSchema?: LLMRequest['outputSchema'];
+  enableSearchGrounding?: boolean;
   // R5: the extra provider calls this stage call has used so far, shared with the caller's own repair call, and the
   // stage's budget check for each of them. Without one, callLLM keeps its own and checks no budget.
   ledger?: CallLedger;
@@ -153,6 +154,7 @@ export async function callLLM(req: {
         reasoning: callReasoning,
         stream: callLimit > facts.streamingAboveTokens,
         outputSchema: schema,
+        enableSearchGrounding: req.enableSearchGrounding,
       });
     } catch (error) {
       const failure = classifyCallError(error, Boolean(schema));

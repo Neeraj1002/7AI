@@ -115,6 +115,7 @@ const ALLOWED_STRUCTURED_OUTPUT_CALL_SITES = new Set([
   'llm/canary.ts',
   'packaging/generate.ts',
   'packaging/vision.ts',
+  'research/client.ts',
   'story-tests/angle-step.ts',
   'story-tests/run-script-check.ts',
   'story-tests/story-architect.ts',

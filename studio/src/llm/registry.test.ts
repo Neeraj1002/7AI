@@ -1,11 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { resolvePurpose, resolvePricing, LLM_REGISTRY } from './registry';
+import { LLM_PROVIDERS } from './types';
 
 describe('resolvePurpose', () => {
   it('resolves every registered purpose to a provider+model', () => {
     for (const purpose of Object.keys(LLM_REGISTRY) as (keyof typeof LLM_REGISTRY)[]) {
       const entry = resolvePurpose(purpose);
-      expect(entry.provider).toBe('anthropic');
+      expect(LLM_PROVIDERS).toContain(entry.provider);
       expect(entry.model.length).toBeGreaterThan(0);
     }
   });

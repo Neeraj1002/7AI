@@ -33,6 +33,8 @@ export const PURPOSES = [
   'script-patch',
   // Path B Task B2-2: adaptive-reasoning Story Architect designing causal spine & anchors before drafting.
   'story-architect',
+  // Path B Task P2-T1: Gemini Google Search Grounding for fact verification and open-question retrieval.
+  'research-grounding',
 ] as const;
 export type Purpose = (typeof PURPOSES)[number];
 
@@ -80,6 +82,8 @@ export type LLMRequest = {
   // decoder, not left to the model). The reply is still returned as text and
   // still parsed and validated by the caller.
   outputSchema?: ZodType;
+  // Path B Task P2-T1: enable Google Search Grounding inside the Google Gemini adapter.
+  enableSearchGrounding?: boolean;
 };
 
 export type LLMUsage = {

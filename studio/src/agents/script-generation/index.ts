@@ -1,4 +1,5 @@
 import { renderScriptContext, type ScriptContext } from '../../content-evidence/script-context';
+import { renderResearchDossierBlock, type ResearchDossier } from '../../research';
 import { StorySpineSchema, renderStorySpineBlock, type StorySpine } from '../../story-tests/beat-sheet';
 import type { ResolvedDirection } from '../../channel-profile/resolve';
 import { z } from 'zod';
@@ -105,6 +106,7 @@ export type GenerateScriptParams = {
   // Sprint 5 Task 8 (R7): the narrating voice's measured pace; the word count is planned from it. Long-form only.
   wordsPerMinute?: number;
   storySpine?: StorySpine;
+  researchDossier?: ResearchDossier;
   exactMandates?: ExactMandates;
   priorDraft?: {
     scriptText: string;
@@ -158,6 +160,9 @@ export function buildUserMessage(params: GenerateScriptParams): string {
   }
   if (params.storySpine) {
     lines.push(renderStorySpineBlock(params.storySpine));
+  }
+  if (params.researchDossier) {
+    lines.push(renderResearchDossierBlock(params.researchDossier));
   }
   // Sprint 3 Task 9 (R4), now fed by the resolved target (Sprint 4 Task 2 R6).
   //
