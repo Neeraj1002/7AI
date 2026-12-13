@@ -22,8 +22,10 @@ import type {
   VisualPlanBeat,
 } from '../../types/production-bible';
 import type { AiVideoModelKey } from '../../ai-video/types';
+import { snapDurationForModel } from '../../ai-video/registry';
 import { AUDIO_LAYERS, type AudioLayer } from '../video-generation/plan';
 import {
+  DEFAULT_GENERATIVE_VIDEO_FRACTION,
   mergeContinuityBible,
   VisualDirectorChapterReplySchema,
   type CameraIntent,
@@ -36,7 +38,6 @@ import {
 
 export * from './schema';
 
-const DEFAULT_GENERATIVE_VIDEO_FRACTION = 0.22;
 const DEFAULT_VIDEO_CLIP_SEC = 4;
 
 export type PlanVisualsParams = {
@@ -315,8 +316,18 @@ function resolveStrategyAndNormalizeBeat(params: {
   const initialStateStillPrompt = raw.initialStateStillPrompt?.trim() || undefined;
   const visualInvariant = raw.visualInvariant?.trim() || undefined;
 
+  const targetModel = raw.videoModel ?? params.defaultVideoModel;
   if (strategy === 'generative-video') {
-    const requestedDur = Math.max(4, Math.min(6, Math.round(raw.videoDurationSec ?? DEFAULT_VIDEO_CLIP_SEC)));
+    const allowExtendedVeo =
+      targetModel !== 'kling-pro' &&
+      raw.estimatedDurationSec > 7 &&
+      (raw.videoDurationSec ?? 0) > 5;
+    const requestedDur =
+      targetModel === 'kling-pro'
+        ? snapDurationForModel(targetModel, raw.videoDurationSec ?? 5)
+        : allowExtendedVeo
+          ? snapDurationForModel(targetModel, raw.videoDurationSec!)
+          : DEFAULT_VIDEO_CLIP_SEC;
     if (params.remainingVideoBudgetSec.value >= requestedDur) {
       params.remainingVideoBudgetSec.value -= requestedDur;
       videoDurationSec = requestedDur;
@@ -361,7 +372,7 @@ function resolveStrategyAndNormalizeBeat(params: {
     ...(videoPrompt && { videoPrompt }),
     ...(videoMode && { videoMode }),
     ...(videoDurationSec !== undefined && { videoDurationSec }),
-    ...(strategy === 'generative-video' && { videoModel: raw.videoModel ?? params.defaultVideoModel }),
+    ...(strategy === 'generative-video' && { videoModel: targetModel }),
     stillPrompt: fallbackStillPrompt,
     ...(initialStateStillPrompt && { initialStateStillPrompt }),
     ...(visualInvariant && { visualInvariant }),

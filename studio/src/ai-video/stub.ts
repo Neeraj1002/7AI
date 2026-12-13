@@ -4,13 +4,14 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { env } from '../config/env';
-import { resolveVideoModel } from './registry';
+import { resolveClipResolution, resolveVideoModel } from './registry';
 import type { VideoClipRequest, VideoClipResult } from './types';
 
 const execFileAsync = promisify(execFile);
 
 export function hashVideoClipRequest(req: VideoClipRequest): string {
   const entry = resolveVideoModel(req.model ?? 'veo-lite');
+  const resolution = resolveClipResolution(entry.key, req.resolution);
   const payload = JSON.stringify({
     provider: entry.provider,
     model: entry.model,
@@ -18,6 +19,7 @@ export function hashVideoClipRequest(req: VideoClipRequest): string {
     prompt: req.prompt,
     durationSec: req.durationSec,
     aspectRatio: req.aspectRatio ?? '16:9',
+    ...(resolution && { resolution }),
     audio: req.audio ?? false,
     referenceImagePath: req.referenceImagePath ?? null,
   });
@@ -41,7 +43,16 @@ export async function generateStubVideoClip(req: VideoClipRequest): Promise<Vide
   }
 
   if (!cached) {
-    const size = (req.aspectRatio ?? '16:9') === '9:16' ? '720x1280' : '1280x720';
+    const resolution = resolveClipResolution(entry.key, req.resolution);
+    const isPortrait = (req.aspectRatio ?? '16:9') === '9:16';
+    const size =
+      resolution === '1080p'
+        ? isPortrait
+          ? '1080x1920'
+          : '1920x1080'
+        : isPortrait
+          ? '720x1280'
+          : '1280x720';
     const duration = Math.max(1, Math.min(10, req.durationSec || 4));
     try {
       await execFileAsync(env.FFMPEG_PATH, [
@@ -69,12 +80,14 @@ export async function generateStubVideoClip(req: VideoClipRequest): Promise<Vide
     }
   }
 
+  const resolution = resolveClipResolution(entry.key, req.resolution);
   return {
     videoPath,
     provider: entry.provider,
     model: entry.model,
     modelKey: entry.key,
     durationSec: req.durationSec,
+    ...(resolution && { resolution }),
     audio: req.audio ?? false,
     costUsd: '0.000000',
     cached,

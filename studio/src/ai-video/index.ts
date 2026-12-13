@@ -1,5 +1,6 @@
 import { env } from '../config/env';
 import { NonTransientStageError } from '../run-pipeline/retry-with-backoff';
+import { resolveClipResolution } from './registry';
 import { generateVideoClipViaProvider, type FalQueueClientOptions } from './client';
 import { generateStubVideoClip } from './stub';
 import type { VideoClipRequest, VideoClipResult } from './types';
@@ -28,8 +29,12 @@ export async function generateVideoClip(
   if (req.mode === 'image-to-video' && !req.referenceImagePath) {
     throw new NonTransientStageError('image-to-video mode requires referenceImagePath');
   }
+  const modelKey = req.model ?? 'veo-lite';
+  const resolution = resolveClipResolution(modelKey, req.resolution);
   const normalized: VideoClipRequest = {
     ...req,
+    model: modelKey,
+    ...(resolution && { resolution }),
     audio: req.audio ?? false,
     aspectRatio: req.aspectRatio ?? '16:9',
   };

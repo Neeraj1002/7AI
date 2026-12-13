@@ -622,7 +622,7 @@ Camera, Transition & Continuity Rules:
 
 Hybrid Asset Routing Rules:
 - Medium-to-Task Fit (strict separation):
-  - "generative-video": Reserve strictly for high-impact opening hooks and continuous physical or environmental motion (fluid flow, draining, flooding, erosion, mechanical travel, structural settling, atmospheric change) up to the supplied remaining video-seconds budget (~15-25% of shots). Hard ban on symbolic overlays: NEVER request arrows, vector traces, dimension ticks, scale callouts, text labels, captions, or exact countable discrete items in "videoPrompt" or "initialStateStillPrompt".
+  - "generative-video": Reserve strictly for the top 3-4 highest-leverage beats depicting continuous physical or environmental motion (fluid flow, draining, flooding, erosion, mechanical travel, structural settling, atmospheric change) within the supplied remaining video-seconds budget (~9-10% of total duration; NEVER filler or static shots). Set "videoDurationSec" to 4 by default on Veo clips (Remotion seamlessly covers 4-6s beats; avoid requesting 5 or 6 seconds unless a rare beat explicitly exceeds 7s). Hard ban on symbolic overlays: NEVER request arrows, vector traces, dimension ticks, scale callouts, text labels, captions, or exact countable discrete items in "videoPrompt" or "initialStateStillPrompt".
   - Route ALL symbolic diagrams, directional indicator arrows, exact countable comparisons, datum baselines, and labeled schematics strictly to "ai-still" or "editorial-card" (NEVER "generative-video").
 - Temporal State Separation for "generative-video" ("T=0" vs. "T=0 -> T=end"):
   - Choose "image-to-video" when animating from a clean starting frame (and supply "initialStateStillPrompt" too), or "text-to-video" for pure physical motion.

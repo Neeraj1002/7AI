@@ -310,7 +310,7 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
       };
     });
 
-    const seenVideoReqs: Array<{ prompt: string; audio?: boolean }> = [];
+    const seenVideoReqs: Array<{ prompt: string; audio?: boolean; resolution?: string }> = [];
     const okRes = await resolveAssetsForVisualPlan(bible, {
       maxGenerativeVideoSeconds: 8,
       maxRunCostUsd: 2.0,
@@ -318,7 +318,7 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
       stillsCacheDir: path.join(dir, 'scache1'),
       generateStillsFn,
       generateVideoClipFn: async (req) => {
-        seenVideoReqs.push({ prompt: req.prompt, audio: req.audio });
+        seenVideoReqs.push({ prompt: req.prompt, audio: req.audio, resolution: req.resolution });
         const p = path.join(dir, 'receding.mp4');
         await fs.writeFile(p, Buffer.from('MP4_OK'));
         return {
@@ -327,8 +327,9 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
           model: 'fal-ai/veo3.1/lite',
           modelKey: 'veo-lite' as const,
           durationSec: 4,
+          resolution: req.resolution ?? '720p',
           audio: false,
-          costUsd: '0.280000',
+          costUsd: '0.120000',
           cached: false,
           contentHash: 'ok123',
         };
@@ -339,6 +340,7 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
     expect(seenStillPrompts[0]).toContain('INITIAL T0 CLEAN STILL');
     expect(seenStillPrompts[0]).not.toContain('STATIC FALLBACK DIAGRAM');
     expect(seenVideoReqs[0].audio).toBe(false);
+    expect(seenVideoReqs[0].resolution).toBe('720p');
     expect(seenVideoReqs[0].prompt).toContain('Embankment wall stays fixed while water lowers');
 
     // Now force clip downgrade -> ensureFallbackStill must generate distinct stillPrompt diagram
@@ -360,5 +362,63 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
     expect(seenStillPrompts[0]).toContain('INITIAL T0 CLEAN STILL');
     expect(seenStillPrompts[1]).toContain('STATIC FALLBACK DIAGRAM');
     expect(path.basename(downgradeRes.shotAssets[0].filePath!)).toMatch(/^fallback-/);
+  });
+
+  it('defaults 180s bible generative-video budget to ~16s (4 x 4s clips) when maxGenerativeVideoSeconds is unset', async () => {
+    const dir = await makeTempDir('ar-budget180-');
+    const bible = makeBibleWithVisualPlan();
+    bible.targetSeconds = 180;
+    bible.visualPlan!.beats = Array.from({ length: 5 }, (_, idx) => ({
+      beatId: `0:${idx}`,
+      chapterIndex: 0,
+      clauseText: `Motion beat ${idx + 1}.`,
+      spokenAnchor: `Motion beat ${idx + 1}.`,
+      visualStrategy: 'generative-video' as const,
+      cameraIntent: 'none' as const,
+      transitionOut: 'cut' as const,
+      pacingIntent: idx === 0 ? ('hook-fast' as const) : ('standard' as const),
+      estimatedDurationSec: 4,
+      videoMode: 'text-to-video' as const,
+      videoDurationSec: 4,
+      videoModel: 'veo-lite' as const,
+      videoPrompt: `Motion ${idx + 1}`,
+      stillPrompt: `Diagram ${idx + 1}`,
+    }));
+
+    const stubStillPath = path.join(dir, 'stub-still.png');
+    await fs.writeFile(stubStillPath, Buffer.from('PNG_STUB'));
+
+    const res = await resolveAssetsForVisualPlan(bible, {
+      videoCacheDir: path.join(dir, 'vcache'),
+      stillsCacheDir: path.join(dir, 'scache'),
+      generateStillsFn: async (params) => ({
+        imagePaths: params.scenePrompts.map(() => stubStillPath),
+        promptIndexes: params.scenePrompts.map((_, i) => i),
+        provider: 'openai',
+        model: 'gpt-image-2.5-flare-2026-09-08',
+        costUsd: '0.000000',
+      }),
+      generateVideoClipFn: async (req) => {
+        const clipPath = path.join(dir, `${req.idempotencyKey ?? 'clip'}.mp4`);
+        await fs.writeFile(clipPath, Buffer.from('MP4_STUB'));
+        return {
+          videoPath: clipPath,
+          provider: 'fal',
+          model: 'fal-ai/veo3.1/lite',
+          modelKey: 'veo-lite',
+          durationSec: req.durationSec,
+          resolution: req.resolution ?? '720p',
+          audio: false,
+          costUsd: '0.120000',
+          cached: false,
+          contentHash: `hash-${req.idempotencyKey ?? 'clip'}`,
+        };
+      },
+    });
+
+    expect(res.generativeVideoSecondsUsed).toBe(16);
+    expect(res.shotAssets.filter((s) => s.strategy === 'generative-video')).toHaveLength(4);
+    expect(res.shotAssets[4].strategy).toBe('ai-still');
+    expect(res.shotAssets[4].downgradeReason).toBe('generative_video_seconds_cap_exceeded');
   });
 });

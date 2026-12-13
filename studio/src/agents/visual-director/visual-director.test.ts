@@ -265,8 +265,9 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
       'basin_clay_strata',
       'grand_canal_profile',
     ]);
-    expect(result.generativeVideoSecondsPlanned).toBe(5);
+    expect(result.generativeVideoSecondsPlanned).toBe(4); // locked to 4s on veo-lite (3.1s beat <= 7s)
     expect(result.visualPlan.beats[0].visualStrategy).toBe('generative-video');
+    expect(result.visualPlan.beats[0].videoDurationSec).toBe(4);
     expect(result.visualPlan.beats[0].cameraIntent).toBe('none');
     expect(result.visualPlan.beats[0].initialStateStillPrompt).toContain('saturated basin clay before drawdown');
     expect(result.visualPlan.beats[0].visualInvariant).toContain('bedrock stays fixed');
@@ -280,5 +281,126 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
     expect(result.visualPlan.beats[3].visualStrategy).toBe('ai-still');
     expect(result.visualPlan.beats[3].cardSpec).toBeUndefined();
     expect(result.costUsd).toBe(0.02);
+  });
+
+  it('locks veo-lite clips to 4s by default and caps 180s bible budget around 12-16s (9%)', async () => {
+    const bible = makeApprovedBible({ targetSeconds: 180 });
+    const mockComplete = vi.fn(async (req: { messages: Array<{ content: string }> }) => {
+      const isCh0 = (req.messages[0]?.content ?? '').includes('Chapter 1 of 2');
+      const payload = {
+        continuityBible: {
+          paletteTokens: ['warm-ivory #F6F2E9'],
+          eraSetting: 'modern',
+          scaleRules: ['left-to-right'],
+          recurringEntities: [],
+        },
+        ...(isCh0 && { audioLayer: 'calm' }),
+        beats: isCh0
+          ? [
+              {
+                clauseText: 'Groundwater drains steadily from the valley floor.',
+                spokenAnchor: 'Groundwater drains steadily from',
+                estimatedDurationSec: 5.4,
+                pacingIntent: 'hook-fast',
+                visualStrategy: 'generative-video',
+                cameraIntent: 'none',
+                transitionOut: 'cut',
+                focalBox: null,
+                continuityRefs: [],
+                cardSpec: null,
+                videoPrompt: 'Draining valley cross-section',
+                videoMode: 'text-to-video',
+                videoDurationSec: 6, // should lock down to 4s because beat <= 7s
+                stillPrompt: 'Draining valley still',
+                stockQuery: null,
+              },
+              {
+                clauseText: 'Clay pores slowly collapse under the urban load across five decades.',
+                spokenAnchor: 'Clay pores slowly collapse',
+                estimatedDurationSec: 5.0,
+                pacingIntent: 'standard',
+                visualStrategy: 'generative-video',
+                cameraIntent: 'none',
+                transitionOut: 'cut',
+                focalBox: null,
+                continuityRefs: [],
+                cardSpec: null,
+                videoPrompt: 'Collapsing clay pores',
+                videoMode: 'text-to-video',
+                videoDurationSec: 5, // should lock down to 4s
+                stillPrompt: 'Clay pores still',
+                stockQuery: null,
+              },
+            ]
+          : [
+              {
+                clauseText: 'Main canal reverses gradient.',
+                spokenAnchor: 'Main canal reverses gradient.',
+                estimatedDurationSec: 4.5,
+                pacingIntent: 'reveal-hold',
+                visualStrategy: 'generative-video',
+                cameraIntent: 'none',
+                transitionOut: 'cut',
+                focalBox: null,
+                continuityRefs: [],
+                cardSpec: null,
+                videoPrompt: 'Canal water slowing',
+                videoMode: 'text-to-video',
+                videoDurationSec: 6,
+                stillPrompt: 'Canal still',
+                stockQuery: null,
+              },
+              {
+                clauseText: 'Deep bore pump lifts outflow.',
+                spokenAnchor: 'Deep bore pump lifts',
+                estimatedDurationSec: 4.5,
+                pacingIntent: 'standard',
+                visualStrategy: 'generative-video',
+                cameraIntent: 'none',
+                transitionOut: 'cut',
+                focalBox: null,
+                continuityRefs: [],
+                cardSpec: null,
+                videoPrompt: 'Shaft lifting flow',
+                videoMode: 'text-to-video',
+                videoDurationSec: 4,
+                stillPrompt: 'Shaft still',
+                stockQuery: null,
+              },
+              {
+                clauseText: 'Fifth video beat exceeds 16s cap.',
+                spokenAnchor: 'Fifth video beat exceeds',
+                estimatedDurationSec: 4.5,
+                pacingIntent: 'standard',
+                visualStrategy: 'generative-video',
+                cameraIntent: 'none',
+                transitionOut: 'cut',
+                focalBox: null,
+                continuityRefs: [],
+                cardSpec: null,
+                videoPrompt: 'Extra beat',
+                videoMode: 'text-to-video',
+                videoDurationSec: 4,
+                stillPrompt: 'Extra still',
+                stockQuery: null,
+              },
+            ],
+      };
+      return {
+        text: JSON.stringify(payload),
+        model: 'claude-sonnet-test',
+        usage: { inputTokens: 100, outputTokens: 100 },
+        stopReason: 'stop',
+        costUsd: '0.010000',
+      } as unknown as LLMResponse;
+    });
+
+    const result = await planVisualsForBible({ bible }, mockComplete as unknown as typeof callLLM);
+    expect(result.generativeVideoSecondsPlanned).toBe(16); // Math.round(180 * 0.09) = 16s = 4 x 4s clips
+    expect(result.visualPlan.beats[0].videoDurationSec).toBe(4);
+    expect(result.visualPlan.beats[1].videoDurationSec).toBe(4);
+    expect(result.visualPlan.beats[2].videoDurationSec).toBe(4);
+    expect(result.visualPlan.beats[3].videoDurationSec).toBe(4);
+    expect(result.visualPlan.beats[4].visualStrategy).toBe('ai-still');
   });
 });
