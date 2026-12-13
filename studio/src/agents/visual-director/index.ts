@@ -66,6 +66,53 @@ function sumCallsUsd(calls: LLMResponse[]): number {
   }, 0);
 }
 
+function splitLongSegmentAtNaturalBoundary(seg: string, maxWords = 16): string[] {
+  const words = seg.split(/\s+/).filter(Boolean);
+  if (words.length <= maxWords) return [seg];
+
+  const conjunctionParts = seg
+    .split(/,\s+(?=(?:but|so|yet|while|because|which|where|until|although|though|and|with)\b)/i)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (
+    conjunctionParts.length > 1 &&
+    conjunctionParts.every((p) => p.split(/\s+/).length >= 4)
+  ) {
+    return conjunctionParts.flatMap((p) => splitLongSegmentAtNaturalBoundary(p, maxWords));
+  }
+
+  // Fall back to the comma boundary closest to the midpoint where both clauses have >= 4 words
+  const commaMatches = [...seg.matchAll(/,\s+/g)];
+  if (commaMatches.length > 0) {
+    const midChar = seg.length / 2;
+    let bestIdx = -1;
+    let bestLen = 0;
+    let bestDist = Infinity;
+    for (const m of commaMatches) {
+      if (m.index === undefined) continue;
+      const left = seg.slice(0, m.index + 1).trim();
+      const right = seg.slice(m.index + m[0].length).trim();
+      if (left.split(/\s+/).length < 4 || right.split(/\s+/).length < 4) continue;
+      const dist = Math.abs(m.index - midChar);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = m.index;
+        bestLen = m[0].length;
+      }
+    }
+    if (bestIdx >= 0) {
+      const left = seg.slice(0, bestIdx + 1).trim();
+      const right = seg.slice(bestIdx + bestLen).trim();
+      return [
+        ...splitLongSegmentAtNaturalBoundary(left, maxWords),
+        ...splitLongSegmentAtNaturalBoundary(right, maxWords),
+      ];
+    }
+  }
+
+  return [seg];
+}
+
 /**
  * Splits spoken chapter text into variable-length semantic clauses along sentence
  * boundaries and natural clause punctuation (never uniform word-count buckets).
@@ -91,28 +138,7 @@ export function splitIntoSemanticClauses(text: string): string[] {
         : [sentence];
 
     for (const seg of segments) {
-      const words = seg.split(/\s+/);
-      if (words.length <= 22) {
-        clauses.push(seg);
-        continue;
-      }
-      const parts = seg
-        .split(/,\s+(?=(?:but|so|yet|while|because|which|where|until|although|though)\b)/i)
-        .map((p) => p.trim())
-        .filter(Boolean);
-      if (parts.length <= 1) {
-        clauses.push(seg);
-        continue;
-      }
-      for (let i = 0; i < parts.length; i += 1) {
-        const part = parts[i];
-        const prev = clauses[clauses.length - 1];
-        if (prev && part.split(/\s+/).length < 4 && i > 0) {
-          clauses[clauses.length - 1] = `${prev}, ${part}`;
-        } else {
-          clauses.push(part);
-        }
-      }
+      clauses.push(...splitLongSegmentAtNaturalBoundary(seg, 16));
     }
   }
 
@@ -130,7 +156,7 @@ function estimateClauseDurationSec(clauseText: string, isHook: boolean): number 
   if (isHook) {
     return Number(Math.max(2.2, Math.min(4.5, rawSec)).toFixed(2));
   }
-  return Number(Math.max(2.4, Math.min(9.5, rawSec)).toFixed(2));
+  return Number(Math.max(2.4, Math.min(6.8, rawSec)).toFixed(2));
 }
 
 function deriveInitialContinuityBible(bible: ProductionBible): ContinuityBible {

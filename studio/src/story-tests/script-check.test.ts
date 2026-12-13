@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decideVerdict, locateSwipe } from './script-check';
+import { decideVerdict, LATE_SWIPE_POLISH_PERCENT, locateSwipe } from './script-check';
 
 describe('script-check swipeScope', () => {
   const longScript = [
@@ -61,6 +61,9 @@ describe('script-check swipeScope', () => {
     if (verdict.ok) {
       expect(verdict.verdict).toBe('fail');
       expect(verdict.reasons).toContain('swipe_early');
+    }
+    if (pos.kind === 'found') {
+      expect(pos.percent).toBeGreaterThanOrEqual(LATE_SWIPE_POLISH_PERCENT);
     }
   });
 });

@@ -365,4 +365,89 @@ describe('runScriptCriticLoop (B2-2 bounded Writer <-> Critic loop)', () => {
     expect(res.passed).toBe(true);
     expect(res.rounds[0]?.advisoryFindings.some((a) => a.includes('Reviewer correction'))).toBe(true);
   });
+
+  it('treats late-script cold-reader swipe (>= 65% in) as advisory polish when hook and promise pass', async () => {
+    const ch1 = 'Roughly 4 meters of tide presses against the concrete sluice gate.';
+    const ch2 = 'Engineers reinforced the sluice gates using documented concrete caissons.';
+    const ch3 = 'Monitoring stations measure subtle basin flow changes across the outer wall.';
+    const lateColdReader: StoredScriptCheck = {
+      ...makeColdReader('fail', 0.005),
+      reasons: ['swipe_early'],
+      swipeAtPercent: 79,
+      reader: {
+        ...makeColdReader('pass').reader!,
+        swipe_line: ch3,
+      },
+    };
+
+    const genMock = vi.fn(async () => ({
+      output: {
+        scriptText: [ch1, ch2, ch3].join('\n\n'),
+        captions: '',
+        hashtags: ['Engineering'],
+        chapters: [
+          { title: 'Tidal Force', text: ch1 },
+          { title: 'Reinforcement', text: ch2 },
+          { title: 'Monitoring', text: ch3 },
+        ],
+      },
+      llm: fakeLlm('script-generation', '0.015000'),
+      calls: [fakeLlm('script-generation', '0.015000')],
+    }));
+    const revMock = vi.fn(async (p) => makeReview(p.generationAttemptId!, p.scriptText, [], '0.008000'));
+    const coldMock = vi.fn(async () => lateColdReader);
+
+    const res = await runScriptCriticLoop({
+      writerParams: baseWriterParams,
+      nicheDescription: 'Infrastructure explainer',
+      deps: { generateScript: genMock, reviewScript: revMock, runScriptCheck: coldMock },
+    });
+
+    expect(res.passed).toBe(true);
+    expect(res.rounds[0]?.advisoryFindings.some((a) => a.includes('Late-script pacing note (79% in, Chapter 3: Monitoring)'))).toBe(true);
+  });
+
+  it('omits priorDraft and adds anti-echo instruction if Writer echoes identical scriptHash', async () => {
+    const badDraft = 'Every sluice gate stays put forever while roughly 4 meters of tide presses against it.';
+    const fixedDraft = 'Roughly 4 meters of tide differential presses against reinforced concrete sluice gates.';
+
+    const genMock = vi
+      .fn()
+      .mockResolvedValueOnce(makeScriptResult(badDraft, '0.015000'))
+      .mockResolvedValueOnce(makeScriptResult(badDraft, '0.015000')) // identical echo on round 2
+      .mockResolvedValueOnce(makeScriptResult(fixedDraft, '0.016000')); // round 3 drops priorDraft
+
+    const revMock = vi
+      .fn()
+      .mockImplementation(async (p) =>
+        p.scriptText.includes('Every')
+          ? makeReview(
+              p.generationAttemptId!,
+              p.scriptText,
+              [
+                {
+                  severity: 'attention',
+                  title: 'Unsupported absolute',
+                  explanation: 'Remove Every and forever.',
+                  quote: 'Every sluice gate stays put forever',
+                },
+              ],
+              '0.008000',
+            )
+          : makeReview(p.generationAttemptId!, p.scriptText, [], '0.008000'),
+      );
+    const coldMock = vi.fn(async () => makeColdReader('pass', 0.004));
+
+    const res = await runScriptCriticLoop({
+      writerParams: baseWriterParams,
+      nicheDescription: 'Infrastructure explainer',
+      maxIterations: 3,
+      deps: { generateScript: genMock, reviewScript: revMock, runScriptCheck: coldMock },
+    });
+
+    expect(res.passed).toBe(true);
+    expect(genMock).toHaveBeenCalledTimes(3);
+    expect(genMock.mock.calls[2][0].priorDraft).toBeUndefined();
+    expect(genMock.mock.calls[2][0].fixNotes).toContain('CRITICAL: Your previous revision returned the prior draft unchanged');
+  });
 });

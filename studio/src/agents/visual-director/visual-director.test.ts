@@ -87,6 +87,12 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
       'Pumps then lift every liter uphill.',
     ]);
 
+    const longClauses = splitIntoSemanticClauses(
+      'Beneath the surface lies a saturated layer of compressible clay, approximately 100 meters thick, sitting above a productive deep sand aquifer.',
+    );
+    expect(longClauses.length).toBeGreaterThanOrEqual(2);
+    expect(longClauses.every((c) => c.split(/\s+/).length <= 16)).toBe(true);
+
     const res = buildStubVisualPlan({ bible: makeApprovedBible(), maxGenerativeVideoSeconds: 8 });
     expect(res.visualPlan.beats.length).toBeGreaterThanOrEqual(4);
     expect(res.generativeVideoSecondsPlanned).toBeLessThanOrEqual(8);

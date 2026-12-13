@@ -148,6 +148,7 @@ export type RenderExplainerWithRemotionParams = {
     enabled: boolean;
     cues: SrtCue[];
   };
+  concurrency?: number;
   onProgress?: (progress: number) => void;
   signal?: AbortSignal;
 };

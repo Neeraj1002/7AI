@@ -611,7 +611,7 @@ Semantic Clause Decomposition Rules:
 - Split the chapter narration strictly along natural spoken clauses and sentences (never uniform word-count buckets or fixed intervals).
 - Each beat's "clauseText" MUST copy consecutive spoken words verbatim from the chapter narration in exact order, with no omitted or rewritten sentences across the chapter.
 - "spokenAnchor" MUST be the first 3 to 6 exact consecutive words of "clauseText".
-- Vary "estimatedDurationSec" to match spoken rhythm and visual comprehension: 2.0-3.5s for punchy "hook-fast" turns, 4.0-6.0s for "standard" or "generative-video" action beats, and 6.0-10.0s for complex mechanism explanations or dense "editorial-card" beats.
+- Vary "estimatedDurationSec" strictly within 2.0-6.8s (keep every beat to at most ~16 spoken words so no single shot exceeds 7.5s): 2.0-3.5s for punchy "hook-fast" turns, 3.5-5.5s for "standard" or "generative-video" action beats, and 5.0-6.8s for explanatory mechanisms or editorial cards; split any longer multi-clause sentence along natural commas, semicolons, or em-dashes across consecutive beats.
 
 Camera, Transition & Continuity Rules:
 - Reason "cameraIntent" per beat (never repeat fixed cycles): use "none" for "generative-video", "static-diagram" for standalone cards or dense schematics, and "push-in" / "pull-out" / "pan-to-focal" (with normalized "focalBox" in [0,1]) for stills that highlight a focal mechanism.

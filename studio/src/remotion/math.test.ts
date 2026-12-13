@@ -5,6 +5,7 @@ import {
   REMOTION_VIDEO_FPS,
   resolveExplainerPalette,
 } from './types';
+import { buildProjectedVectorMapLayers } from './map-geometry';
 import {
   allocateSceneFrames,
   buildCaptionCuesForFrames,
@@ -240,5 +241,41 @@ describe('remotion math & layout', () => {
     for (const s of specs) {
       expect(() => EditorialCardSpecSchema.parse(s)).not.toThrow();
     }
+  });
+
+  it('projects offline Natural Earth land and border geometry for coastal and continental regions', () => {
+    const coastalBounds = computeMapViewport(
+      [
+        { lat: 43.2, lon: -8.4 },
+        { lat: 43.6, lon: -7.6 },
+      ],
+      1400,
+      700,
+    );
+    const coastal = buildProjectedVectorMapLayers(coastalBounds);
+    expect(coastal.landPaths.length).toBeGreaterThan(0);
+    expect(coastal.hasCoastlineInView).toBe(true);
+
+    const regionalBounds = computeMapViewport(
+      [
+        { lat: 47.0, lon: 6.0 },
+        { lat: 51.0, lon: 14.0 },
+      ],
+      1400,
+      700,
+    );
+    const regional = buildProjectedVectorMapLayers(regionalBounds);
+    expect(regional.landPaths.length).toBeGreaterThan(0);
+    expect(regional.borderPaths.length).toBeGreaterThan(0);
+
+    const overviewBounds = computeMapViewport(
+      [{ lat: 40.4, lon: -3.7 }],
+      248,
+      152,
+      { minLatSpanDeg: 18, minLonSpanDeg: 24 },
+    );
+    const overview = buildProjectedVectorMapLayers(overviewBounds);
+    expect(overview.landPaths.length).toBeGreaterThan(0);
+    expect(overview.hasCoastlineInView).toBe(true);
   });
 });

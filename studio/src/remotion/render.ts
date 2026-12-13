@@ -16,6 +16,8 @@ import {
   parseLoudnormJson,
   type MeasuredLoudness,
 } from '../agents/video-generation/audio-mix';
+import { audioTimelineProblem, probeAudioTimeline } from '../agents/video-generation/audio-guards';
+import { NonTransientStageError } from '../run-pipeline/retry-with-backoff';
 import { END_TAIL_SECONDS, QUALITY_SPEC } from '../agents/video-generation/quality-spec';
 import {
   buildCaptionCuesForFrames,
@@ -393,6 +395,14 @@ export async function renderExplainerWithRemotion(
       }
     }
 
+    const envConcurrency = Number(env.REMOTION_CONCURRENCY);
+    const resolvedConcurrency =
+      params.concurrency && Number.isInteger(params.concurrency) && params.concurrency > 0
+        ? params.concurrency
+        : Number.isInteger(envConcurrency) && envConcurrency > 0
+          ? envConcurrency
+          : undefined;
+
     let lastLoggedBucket = -1;
     try {
       await renderMedia({
@@ -415,6 +425,7 @@ export async function renderExplainerWithRemotion(
         audioBitrate: `${QUALITY_SPEC.audio.bitrateKbps}k`,
         sampleRate: QUALITY_SPEC.audio.sampleRate,
         enforceAudioTrack: true,
+        ...(resolvedConcurrency !== undefined && { concurrency: resolvedConcurrency }),
         cancelSignal,
         onProgress: ({ progress }) => {
           const bucket = Math.floor(progress * 5);
@@ -435,6 +446,11 @@ export async function renderExplainerWithRemotion(
       rawMp4Path,
       outputPath: params.outputPath,
     });
+
+    const audioProblem = audioTimelineProblem(await probeAudioTimeline(params.outputPath));
+    if (audioProblem) {
+      throw new NonTransientStageError(`Remotion render audio check failed: ${audioProblem}`);
+    }
 
     const probedDuration = (await probeMediaDuration(params.outputPath)) ?? totalFrames / fps;
     return {

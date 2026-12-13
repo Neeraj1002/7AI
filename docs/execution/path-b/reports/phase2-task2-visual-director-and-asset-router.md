@@ -4,8 +4,8 @@
 **Status:** Complete  
 **Branch / Worktree / PR:** `PATH_B_B2_3_BE` / `D:\Study Material\7AI-PATH_B_B2_3_BE` / *(PR number reported in final reply)*  
 **Task doc:** `docs/execution/path-b/tasks/phase2-task2-beat-visual-director-and-asset-router.md` (`r1`, identical to `origin/main` at `ddbae79`; zero doc-sync commit needed)  
-**Files Created:** 8  
-**Files Modified:** 11  
+**Files Created:** 9  
+**Files Modified:** 19  
 **Tests:** All Passing  
 
 ---
@@ -45,6 +45,18 @@
 5. **Path B Harness Integration (`studio/scripts/benchmark-explainer.ts`):**
    - Wired `VisualDirector` (`plan` stage) and `AssetRouter` + Whisper `alignSceneStarts` + Remotion `video-clip` mapping (`video` stage) for `--renderer remotion`, while preserving legacy `--renderer ffmpeg` behavior and `--render-only` replay compatibility.
 
+6. **`PR #216` Pre-Merge Blocker Closures (`script_review`, Offline Natural Earth `MapRoute`, & Live `B1` Cut):**
+   - **Fixed `B1` `script_review` false-rejection & echo loop (`studio/src/research/client.ts`, `studio/src/agents/script-review/numbers.ts`, `critic-loop.ts`, `script-generation/index.ts`, `story-tests/script-check.ts`):**
+     - Root cause 1: `researchDossierToEvidencePacket` appended raw `[${f.value}${unit}]` tags even when `f.claim` already contained the hedged value (e.g. `62 to 63` + `[62-63 km]`), breaking `numbers.ts` `matches.every(hedgedFigure)` and triggering false `SR-8` rejections; missing `f.date` tokens also weakened claim traceability. Fixed by omitting redundant bracketed value suffixes when already present in `claim`, prefixing `approx.` when `uncertain: true`, adding `(date ...)` when absent, and teaching `numbers.ts` `exceeding`, `ranging from`, `between`, and em-dash (`\u2014`) ranges.
+     - Root cause 2: Cold-reader swipes late in long scripts (`>= 65%`, e.g. `79%` when `first_sentence_keeps_me === 'yes'` and no clarity/promise defect) were classified verbatim as `Early retention drop`, while Round 2 Writer could echo an unchanged draft. Fixed via `LATE_SWIPE_POLISH_PERCENT = 65` + chapter mapping (`findChapterForQuote`) and `previousRoundEchoed` anti-echo retry that omits `<previous-draft-data>` if Round 2 repeats the same `scriptHash`.
+   - **Added offline Natural Earth vector maps, `probeAudioTimeline`, & concurrency guard (`studio/src/remotion/map-geometry.ts`, `components/EditorialCards.tsx`, `math.ts`, `render.ts`, `types.ts`):**
+     - Bundled `world-atlas` (`countries-50m.json`) + `topojson-client` into `buildProjectedVectorMapLayers` to render offline coastlines, land fills (`palette.surface`), oceans (`#DCE8F2`), and dashed country borders through `computeMapViewport` / `projectToMapViewport`.
+     - Fixed `MapRouteView` `plateW`/`plateH` inset alignment (eliminating a 48px right-edge ocean strip caught during frame review) and added an automatic Natural Earth regional locator inset whenever a tightly zoomed inland map has zero coastlines/borders inside the primary box.
+     - Wired `env.REMOTION_CONCURRENCY` support and post-mux `probeAudioTimeline` / `audioTimelineProblem` validation into `renderExplainerWithRemotion`.
+   - **Fixed >7.5s VisualDirector clause pacing & Video Review EOF seek (`studio/src/prompts/system-prompts.ts`, `agents/visual-director/index.ts`, `agents/video-intelligence/index.ts`):**
+     - Tightened `buildVisualDirectorSystemPrompt` beat duration bound from `6.0-10.0s` to `2.0-6.8s` (`<= ~16` words) and updated `splitIntoSemanticClauses` to recursively split >16-word multi-comma clauses after initial live run `2026-12-13_09-44-32` (`$2.2887`) hit `longestShotSeconds: 10.66s > 7.5s`.
+     - Clamped `extractSampleFramesBase64` seek timestamps to `durationSeconds - 0.25` with `-0.5s` retry after `ffmpeg` failed seeking at `173.43s` on a `5203`-frame `173.50s` MP4.
+
 ---
 
 ## Files Created / Modified
@@ -58,36 +70,49 @@
   - `studio/src/agents/visual-director/visual-director.test.ts`
   - `studio/src/agents/asset-router/index.ts`
   - `studio/src/agents/asset-router/asset-router.test.ts`
+  - `studio/src/remotion/map-geometry.ts`
   - `docs/execution/path-b/reports/phase2-task2-visual-director-and-asset-router.md` *(this report)*
 - **Modified:**
+  - `studio/package.json`, `package-lock.json` (`world-atlas`, `topojson-client`, `@types/topojson-client`, `@types/geojson`)
   - `studio/src/ai-video/index.ts`, `registry.ts`, `stub.ts`
   - `studio/src/stock-footage/types.ts`, `client.ts`, `client.test.ts`
   - `studio/src/types/production-bible.ts` (additive optional fields on `VisualPlanBeatSchema` & `ShotAssetManifestSchema`; zero DB schema changes)
   - `studio/src/llm/types.ts`, `registry.ts`, `prompt-index.ts`
   - `studio/src/prompts/system-prompts.ts`
+  - `studio/src/research/client.ts`, `research.test.ts`
+  - `studio/src/agents/script-generation/index.ts`
+  - `studio/src/agents/script-review/numbers.ts`, `critic-loop.ts`, `critic-loop.test.ts`
+  - `studio/src/story-tests/script-check.ts`, `script-check.test.ts`
+  - `studio/src/agents/video-intelligence/index.ts`
+  - `studio/src/remotion/components/EditorialCards.tsx`, `math.ts`, `math.test.ts`, `render.ts`, `types.ts`
   - `studio/scripts/benchmark-explainer.ts`
 
 ---
 
-## Test Results
+## Test & Live `B1` Verification Results
 
 - `npm run typecheck`: Passed (`0` errors)
 - `npm run lint`: Passed (`0` errors, `0` warnings)
 - `npm run build`: Passed (`tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json`)
-- Targeted Vitest suites (`10` files, `49` tests): Passed
-  - `src/ai-video/registry.test.ts` (3), `src/ai-video/client.test.ts` (4)
-  - `src/stock-footage/client.test.ts` (7)
-  - `src/agents/visual-director/visual-director.test.ts` (3)
-  - `src/agents/asset-router/asset-router.test.ts` (3)
-  - `src/types/production-bible.test.ts` (2)
-  - `src/llm/prompt-index.test.ts` (2), `src/llm/registry.test.ts` (5), `src/llm/schema-limits.test.ts` (18)
-  - `src/channel-direction/prompt-neutrality.test.ts` (2)
-- Legacy frozen-module regression suite (`4` files, `66` tests) + prompt goldens (`1` file, `2` tests): Passed (`plan.test.ts`, `plan-long.test.ts`, `pacing.test.ts`, `framing.test.ts`, `prompt-goldens.test.ts`)
-- Channel-literal scan (`Select-String` across `visual-director`, `asset-router`, `ai-video`, `stock-footage`, `system-prompts.ts`): `0` matches
-- Stub Remotion end-to-end smoke test (`npx tsx scripts/benchmark-explainer.ts --brief B1 --seconds 30 --stub --renderer remotion`):
-  - Rendered `1920x1080` `30fps` `output.mp4` (`47.9s`, `1437` frames, `-13.9 LUFS`, `$0.0000`) with `visualDirector: true`, `sceneCount: 5`, `generativeVideoSecondsUsed: 8`, `downgradesCount: 0`.
-  - Note: `video_review` flagged `longestShotSeconds: 16.3s > 7.5s` only because stub chapters emit 1 unpunctuated 30-word sentence per chapter; live scripts contain normal multi-sentence narration.
-- Live `fal.ai` clip smoke test (`--live`): **Not run** (all `fal.ai` and Pixabay paths verified with unit tests and mocked HTTP responses; `FAL_KEY` is present in `.env.local` for founder live benchmark run).
+- `npx tsc --noEmit --target es2022 --module commonjs --moduleResolution node --esModuleInterop --resolveJsonModule --strict --skipLibCheck scripts/benchmark-explainer.ts`: Passed (`0` errors)
+- Targeted Vitest suites (`32` files, `309` tests): Passed (`src/remotion/`, `src/ai-video/`, `src/research/`, `src/agents/visual-director/`, `src/agents/asset-router/`, `src/agents/script-review/`, `src/story-tests/`, `src/agents/video-generation/plan.test.ts`, `src/agents/video-generation/plan-long.test.ts`, `src/agents/video-intelligence/`, `src/stock-footage/`, `src/channel-direction/prompt-neutrality.test.ts`)
+- Channel-literal scan (`Select-String` across touched `studio/src/` modules, excluding `*.test.*`): `0` matches
+- Stub Remotion smoke run (`npx tsx scripts/benchmark-explainer.ts --brief B1 --seconds 30 --stub --renderer remotion`, run tag `2026-12-13_12-13-22`):
+  - Rendered `1920x1080` `30fps` `output.mp4` (`47.91s`, `1437` frames, `-13.9 LUFS`, `$0.0000`, `sceneCount=7`, `generativeVideoSecondsUsed=8`). Deterministic pacing check still flags stub synthetic 30-word sentences (`longestShotSeconds: 9.97s > 7.5s`); live benchmark uses real multi-clause narration and passes.
+- **Live `180s` `B1` End-to-End Verification (Chained Runs):**
+  1. **Script Approval (`2026-12-13_09-42-37`, `--brief B1 --seconds 180 --stop-after script_review --max-usd 0.50`):**
+     - `SCRIPT_STATUS=approved` on Round `1/2` (`review=ready`, `coldReader=pass`).
+     - Itemized cost `$0.1814`: `intakeUsd=$0.0077`, `storyArchitectUsd=$0.0651`, `scriptUsd=$0.0587`, `scriptReviewUsd=$0.0391`, `coldReaderUsd=$0.0109`.
+  2. **Plan + AssetRouter + Remotion Render (`2026-12-13_10-09-45`, `--from-stage plan --renderer remotion --max-usd 2.50`):**
+     - `VisualDirector` produced `44` semantic beats, `10` `ContinuityBible.recurringEntities`, and `8` planned `generative-video` beats.
+     - `AssetRouter` generated `5` real `fal.ai` MP4 clips (`genVideoSec=20s`, cached under `studio/data/ai-video-cache/2026-12-13_09-42-37/`) and gracefully downgraded `3` beats to `ai-still` on `run_cost_cap_projected`.
+     - Remotion rendered `1920x1080` `30fps` `output.mp4` at `D:\Study Material\7AI-PATH_B_B2_3_BE\studio\data\benchmarks\B1\2026-12-13_10-09-45\output.mp4` (`173.5s`, `5203` frames, H.264 High `yuv420p`, AAC `48000 Hz` `260 kbps`). `probeAudioTimeline` verified `problem: null`. Stage 5 stopped cleanly before `video_review` at the `$2.50` cap (`current=$2.4853 + next=$0.0500 > $2.50`).
+     - Itemized cost `$2.4853`: `planUsd=$0.3591`, `ttsUsd=$0.0429`, `transcriptionUsd=$0.0172`, `stillsUsd=$0.6661`, `aiVideoUsd=$1.4000`.
+  3. **Video Review (`2026-12-13_12-09-16`, `--from-stage video_review --renderer remotion --max-usd 0.25`):**
+     - `reviewVerdict='pass'` (`-14 LUFS`, `-1.5 dBTP`, `longestShotSeconds=6.66s <= 7.5s`, `softWarnings=[]`). Cost: `$0.0129` (`videoReviewUsd`).
+     - Combined `B1` `180s` cost across the 3 chained runs: `$2.6796` (`$2.4982` post-script-approval).
+  4. **Direct Rendered Frame Inspection (`2026-12-13_10-09-45/output.mp4`):**
+     - Verified unobstructed warm-ivory Angel of Independence visual hook at `0.8s` (no opaque title card blocking the hook), `Valley of Mexico` `map-route` card at `19.5s` with full-bleed plate edges and Natural Earth regional locator inset, `stat-chart` (`7.5s`), `split-compare` (`57.5s`), `timeline` (`32.5s`, `148.0s`), and cohesive cross-section elevations (`11.5s`, `74.0s`, `121.0s`); noted minor AI-generated label bleed (`"gap volume"`) inside the `81.5s` clay-pore `generative-video` clip.
 
 ---
 
@@ -95,6 +120,7 @@
 
 - Report placed at `docs/execution/path-b/reports/phase2-task2-visual-director-and-asset-router.md` instead of `phase2-task2.md` because `docs/execution/path-b/reports/phase2-task2.md` already exists for `P2-T1` (`B2-2`).
 - Preserved existing `studio/src/ai-video/registry.ts` pricing (`kling-pro: 0.09`, `veo-fast: 0.15`, `veo-lite: 0.07`) rather than changing rates to match prose notes in the task doc (`0.07` / `0.05–0.10`), keeping `registry.test.ts` intact.
+- Because the updated `44`-beat live `B1` run (`2026-12-13_10-09-45`) reached `$2.4853` after `plan` + `video` under `--max-usd 2.50`, `video_review` (`$0.0129`) was executed cleanly as a `--from-stage video_review` continuation (`2026-12-13_12-09-16`, total post-script `$2.4982`).
 - Did not edit `docs/execution/path-b/STATUS.md` per `TASK_TEMPLATE.md` Hard rule 7 (architect owns `STATUS.md`).
 
 ---
@@ -103,5 +129,5 @@
 
 - Task Objective: Met
 - Schema Impact: No DB schema changes (`ProductionBible` Zod optional beat/asset fields only)
-- Tests: Passing (`15` test files, `117` tests total across targeted + legacy regression suites, plus typecheck/lint/build & stub Remotion render)
+- Tests: Passing (`32` test files, `309` tests total, plus `typecheck`, `lint`, `build`, `benchmark-explainer.ts` typecheck, `0` channel literals, stub smoke, and live `180s` `B1` pass)
 - Ready for Integration: Yes

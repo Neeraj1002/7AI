@@ -161,6 +161,7 @@ export function computeMapViewport(
   waypoints: ReadonlyArray<Pick<MapWaypoint, 'lat' | 'lon'>>,
   width: number,
   height: number,
+  options?: { minLatSpanDeg?: number; minLonSpanDeg?: number },
 ): MapViewportBounds {
   if (waypoints.length === 0) {
     return {
@@ -195,8 +196,8 @@ export function computeMapViewport(
   const cosLat = Math.max(0.25, Math.cos((centerLat * Math.PI) / 180));
 
   // Minimum regional span so even a single waypoint or 10km route looks cleanly framed
-  const MIN_LAT_SPAN = 0.45;
-  const MIN_LON_METRIC_SPAN = 0.55;
+  const MIN_LAT_SPAN = options?.minLatSpanDeg ?? 0.45;
+  const MIN_LON_METRIC_SPAN = options?.minLonSpanDeg ?? 0.55;
 
   const rawLatSpan = rawMaxLat - rawMinLat;
   const rawLonMetricSpan = (rawMaxLon - rawMinLon) * cosLat;

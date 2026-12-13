@@ -199,7 +199,7 @@ export function buildUserMessage(params: GenerateScriptParams): string {
   }
   if (params.fixNotes) {
     lines.push(
-      `A prior attempt scored below the required bar for these reasons: ${params.fixNotes}\nAddress these specific issues directly in this attempt — do not simply regenerate a similar script and hope for a different result.`,
+      `A prior attempt scored below the required bar for these reasons:\n${params.fixNotes}\nYou MUST concretely rewrite the flagged sections/lines to resolve every blocking issue above — do NOT return <previous-draft-data> unchanged.`,
     );
   }
   return lines.join('\n');
