@@ -197,7 +197,15 @@ const EnvSchema = z.object({
   // expressive TTS/SFX, Pixabay stock fallback, and Remotion concurrency. Empty by default so CI
   // and `--stub` runs start with zero keys; non-stubbed paths fail loudly pre-network.
   FAL_KEY: z.string().optional().default(''),
-  ELEVENLABS_API_KEY: z.string().optional().default(''),
+  ELEVENLABS_API_KEY: z.preprocess(
+    (val) => {
+      const primary = typeof val === 'string' ? val.trim() : '';
+      if (primary) return primary;
+      const alias = typeof process.env.ELEVENLAB_KEY === 'string' ? process.env.ELEVENLAB_KEY.trim() : '';
+      return alias;
+    },
+    z.string().default(''),
+  ),
   PIXABAY_API_KEY: z.string().optional().default(''),
   AI_VIDEO_STUB: z.string().optional().default(''),
   RESEARCH_STUB: z.string().optional().default(''),

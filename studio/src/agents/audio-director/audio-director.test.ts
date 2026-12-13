@@ -1,0 +1,219 @@
+import { describe, it, expect } from 'vitest';
+import {
+  extractPronunciationHints,
+  findSpeechGaps,
+  planAudioDirection,
+  scheduleSpeechAwareSfxCues,
+} from './index';
+import type { StoryArchitecture, VisualPlan } from '../../types/production-bible';
+
+const sampleStoryArchitecture: StoryArchitecture = {
+  hookParadox: 'A city of 20 million sinks while sitting on a drained ancient lake.',
+  centralQuestion: 'Why does groundwater pumping collapse clay foundations irreversibly?',
+  chapters: [
+    {
+      chapterIndex: 0,
+      title: 'The Sinking Paradox',
+      causalRole: 'Hook puzzle: surface elevation drops despite flood walls',
+      turn: 'The clay bed itself compacts permanently as pore water leaves.',
+      mechanismVisualAnchor: 'Cross-section of volcanic clay layers',
+      factIds: [],
+      targetSeconds: 45,
+    },
+    {
+      chapterIndex: 1,
+      title: 'Clay Pore Collapse',
+      causalRole: 'Physical mechanism: aquifer pressure drops by 80 kPa',
+      turn: 'Microscopic clay platelets flatten permanently like a crushed sponge.',
+      mechanismVisualAnchor: 'Microscopic platelet collapse animation',
+      factIds: [],
+      targetSeconds: 50,
+    },
+    {
+      chapterIndex: 2,
+      title: 'Sewer Slope Reversal',
+      causalRole: 'Failure consequence: gravity drainage reverses uphill',
+      turn: 'Pipes that flowed 12 m³/s downhill now require massive pump stations.',
+      mechanismVisualAnchor: 'Reversed gradient pipe elevation',
+      factIds: [],
+      targetSeconds: 45,
+    },
+    {
+      chapterIndex: 3,
+      title: 'Deep Interceptor Fix',
+      causalRole: 'Engineering synthesis: deep rock tunnel protects the basin',
+      turn: 'Moving outflow 150 m below the clay prevents future slope loss.',
+      mechanismVisualAnchor: 'Deep bedrock tunnel bypass',
+      factIds: [],
+      targetSeconds: 40,
+    },
+  ],
+  verifiedAnchors: [],
+  consistencyRules: [],
+  channelMemoryApplied: [],
+};
+
+const sampleChapters = [
+  { title: 'The Sinking Paradox', text: 'Tenochtitlan sat on a basin sinking 40 cm/yr under modern pumps.' },
+  { title: 'Clay Pore Collapse', text: 'Aquifer pressure drops by 80 kPa while volcanic clay compresses.' },
+  { title: 'Sewer Slope Reversal', text: 'Drainage flow of 12 m³/s reversed slope as downtown sank below the canal.' },
+  { title: 'Deep Interceptor Fix', text: 'Engineers bored deep tunnels through solid rock to restore reliable gravity flow.' },
+];
+
+const sampleVisualPlan: VisualPlan = {
+  continuityBible: {},
+  audioDirection: {},
+  beats: [
+    {
+      beatId: 'b1',
+      chapterIndex: 0,
+      clauseText: 'A city sinking into clay.',
+      spokenAnchor: 'sinking basin',
+      visualStrategy: 'generative-video',
+    },
+    {
+      beatId: 'b2',
+      chapterIndex: 1,
+      clauseText: 'Pressure drops 80 kPa.',
+      spokenAnchor: 'pressure drops',
+      visualStrategy: 'editorial-card',
+    },
+    {
+      beatId: 'b3',
+      chapterIndex: 2,
+      clauseText: 'Drainage reverses uphill.',
+      spokenAnchor: 'reversed slope',
+      visualStrategy: 'editorial-card',
+      purpose: 'reveal',
+    },
+    {
+      beatId: 'b4',
+      chapterIndex: 3,
+      clauseText: 'Deep rock tunnel bypasses clay.',
+      spokenAnchor: 'deep tunnels',
+      visualStrategy: 'ai-still',
+    },
+  ],
+};
+
+describe('AudioDirector (P2-T3)', () => {
+  it('varies delivery cues, ElevenLabs voice settings, and music moods across narrative arc chapters', () => {
+    const plan = planAudioDirection({
+      storyArchitecture: sampleStoryArchitecture,
+      chapters: sampleChapters,
+      visualPlan: sampleVisualPlan,
+      presetKey: 'explainer',
+      defaultVoice: 'cedar',
+      defaultMoodTag: 'calm',
+      ttsProvider: 'elevenlabs',
+      seed: 'test-seed-1',
+    });
+
+    expect(plan.chapters).toHaveLength(4);
+    expect(plan.chapters.map((c) => c.arcStage)).toEqual([
+      'hook',
+      'mechanism',
+      'turning-point',
+      'synthesis',
+    ]);
+
+    // Delivery cues must not be identical across chapters
+    const uniqueCues = new Set(plan.chapters.map((c) => c.deliveryCue));
+    expect(uniqueCues.size).toBe(4);
+
+    // Expressive voice settings vary by arc stage (hook/turn lower stability & higher style vs mechanism)
+    expect(plan.chapters[0].voiceSettings.stability).toBeLessThan(plan.chapters[1].voiceSettings.stability!);
+    expect(plan.chapters[2].voiceSettings.style).toBeGreaterThan(plan.chapters[1].voiceSettings.style!);
+
+    // Chapter gap seconds trigger >= 0.8s silence-dip detection
+    expect(plan.chapters[0].gapBeforeSec).toBe(0);
+    expect(plan.chapters[1].gapBeforeSec).toBeGreaterThanOrEqual(0.8);
+    expect(plan.chapters[2].gapBeforeSec).toBeGreaterThanOrEqual(1.0);
+
+    // Multi-track bed rotation avoids one static mood/track across all 4 chapters
+    expect(plan.summary.moodSequence).toEqual(['mysterious', 'calm', 'tense', 'inspirational']);
+    expect(plan.summary.distinctBedTrackCount).toBe(4);
+    for (let i = 1; i < plan.chapters.length; i += 1) {
+      expect(plan.chapters[i].bedTrack?.label).not.toBe(plan.chapters[i - 1].bedTrack?.label);
+    }
+  });
+
+  it('extracts unit and accented-term pronunciation hints without altering script text', () => {
+    const hints = extractPronunciationHints(
+      'Flow dropped from 12 m³/s at Teotihuacán under 80 kPa pressure.',
+    );
+    expect(hints.some((h) => h.term === 'm³/s' && h.spokenHint.includes('cubic meters per second'))).toBe(true);
+    expect(hints.some((h) => h.term === 'kPa' && h.spokenHint.includes('kilopascals'))).toBe(true);
+    expect(hints.some((h) => h.term === 'Teotihuacán' && h.reason === 'proper-or-accented')).toBe(true);
+  });
+
+  it('schedules speech-aware SFX cues with <= 4 cues/min, >= 6s cooldown, gap snapping, and speech ducking', () => {
+    const words = [
+      { text: 'Water', startMs: 100, endMs: 400 },
+      { text: 'drops', startMs: 450, endMs: 800 },
+      // 0.4s speech gap at 0.8 -> 1.2s
+      { text: 'downward', startMs: 1200, endMs: 1650 },
+      { text: 'through', startMs: 1680, endMs: 2050 },
+      { text: 'dense', startMs: 2080, endMs: 2400 },
+      { text: 'clay.', startMs: 2450, endMs: 2800 },
+      // Continuous speech around t=10..12s (no gap near 10.1s)
+      { text: 'Continuous', startMs: 9900, endMs: 10500 },
+      { text: 'explanation', startMs: 10520, endMs: 11200 },
+      { text: 'continues.', startMs: 11220, endMs: 11900 },
+    ];
+
+    const gaps = findSpeechGaps(words);
+    expect(gaps.length).toBeGreaterThanOrEqual(2);
+
+    const cues = scheduleSpeechAwareSfxCues({
+      words,
+      beats: [
+        {
+          beatId: 'b-gap',
+          chapterIndex: 0,
+          startSec: 0.55, // overlaps 'drops', should snap to 0.8s gap
+          endSec: 3.0,
+          visualStrategy: 'editorial-card',
+        },
+        {
+          beatId: 'b-too-soon',
+          chapterIndex: 0,
+          startSec: 3.5, // within 6s cooldown -> skipped
+          endSec: 6.0,
+          visualStrategy: 'editorial-card',
+        },
+        {
+          beatId: 'b-speech-duck',
+          chapterIndex: 1,
+          startSec: 10.1, // during continuous speech -> ducked -6 dB
+          endSec: 12.5,
+          visualStrategy: 'editorial-card',
+        },
+      ],
+      chapterTransitions: [
+        { chapterIndex: 0, startSec: 0 },
+        { chapterIndex: 1, startSec: 9.0, transitionIn: 'hard-cut' },
+      ],
+      totalDurationSec: 60,
+    });
+
+    // Density cap (4/min on 60s = max 4) and cooldown (>= 6s) enforced
+    expect(cues.length).toBeLessThanOrEqual(4);
+    for (let i = 1; i < cues.length; i += 1) {
+      expect(cues[i].timestampSec - cues[i - 1].timestampSec).toBeGreaterThanOrEqual(6);
+    }
+
+    const snapped = cues.find((c) => c.reason.includes('b-gap'));
+    expect(snapped).toBeDefined();
+    expect(snapped!.placement).toBe('speech-gap');
+    expect(snapped!.timestampSec).toBeGreaterThanOrEqual(0.8);
+
+    const ducked = cues.find((c) => c.reason.includes('b-speech-duck'));
+    expect(ducked).toBeDefined();
+    expect(ducked!.placement).toBe('speech-ducked');
+    expect(ducked!.gainDb).toBeLessThan(-16);
+
+    // b-too-soon was suppressed by 6s cooldown
+    expect(cues.find((c) => c.reason.includes('b-too-soon'))).toBeUndefined();
+  });
+});

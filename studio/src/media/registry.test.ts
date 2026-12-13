@@ -61,9 +61,13 @@ describe('TTS model per voice', () => {
     expect(perMin('gpt-4o-mini-tts')).toBeLessThanOrEqual(perMin('tts-1-hd'));
   });
 
-  it('tracks transcription word-timestamp capabilities explicitly', () => {
-    expect(resolveMediaPurpose('transcription').model).toBe('whisper-1');
-    expect(resolveTranscriptionCapabilities('whisper-1').supportsWordTimestamps).toBe(true);
+  it('tracks transcription word-timestamp capabilities explicitly and routes away from retiring whisper-1', () => {
+    expect(resolveMediaPurpose('transcription').model).toBe('gpt-transcribe');
+    expect(resolveMediaPurpose('transcription', 'elevenlabs').model).toBe('scribe_v2');
+    expect(resolveTranscriptionCapabilities('gpt-transcribe').supportsWordTimestamps).toBe(true);
+    expect(resolveTranscriptionCapabilities('scribe_v2').supportsWordTimestamps).toBe(true);
+    expect(resolveTranscriptionCapabilities('scribe_v1').supportsWordTimestamps).toBe(true);
+    expect(resolveTranscriptionCapabilities('whisper-1').deprecated).toBe(true);
     expect(resolveTranscriptionCapabilities('gpt-4o-transcribe').supportsWordTimestamps).toBe(false);
     expect(resolveTranscriptionCapabilities('gpt-4o-mini-transcribe').supportsWordTimestamps).toBe(false);
   });

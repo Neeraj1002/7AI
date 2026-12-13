@@ -1,47 +1,76 @@
 // Public surface of the media generation capability layer (TTS +
-// transcription). Call sites import only from here — never from client.ts or
-// registry.ts directly — mirroring studio/src/llm/'s import-boundary pattern.
+// transcription + SFX). Call sites import only from here — never from client.ts,
+// elevenlabs-client.ts, or registry.ts directly — mirroring studio/src/llm/'s boundary.
 
-import { synthesizeSpeechViaProvider, transcribeViaProvider, probeSpeechProvider } from './client';
-import { stubSynthesizeSpeech, stubTranscribe } from './stub';
+import {
+  synthesizeSpeechViaProvider,
+  transcribeViaProvider,
+  generateSfxViaProvider,
+  probeSpeechProvider,
+  validateAndNormalizeWordTimestamps,
+} from './client';
+import { stubSynthesizeSpeech, stubTranscribe, stubGenerateSfx } from './stub';
 import { resolveMediaPurpose } from './registry';
 import { env } from '../config/env';
-import type { SynthesizeSpeechResult, TranscribeResult, VoiceConfig } from './types';
+import { NonTransientStageError } from '../run-pipeline/retry-with-backoff';
+import type {
+  MediaProvider,
+  SfxGenerateParams,
+  SfxGenerateResult,
+  SynthesizeSpeechResult,
+  TranscribeOptions,
+  TranscribeResult,
+  VoiceConfig,
+} from './types';
 
 export type {
   MediaPurpose,
   MediaProvider,
+  ElevenLabsVoiceSettings,
   VoiceConfig,
   SynthesizeSpeechResult,
   TranscriptSegment,
+  TranscribeOptions,
   TranscribeResult,
+  SfxPromptKind,
+  SfxGenerateParams,
+  SfxGenerateResult,
 } from './types';
 export {
   TTS_VOICES,
   TTS_VOICE_KEYS,
   DEFAULT_TTS_VOICE,
+  ELEVENLABS_VOICE_CATALOG,
+  DEFAULT_ELEVENLABS_VOICE_ID,
+  isRawElevenLabsVoiceId,
+  resolveElevenLabsVoiceId,
   resolveVoice,
   assertSupportedVoice,
   voiceDirection,
   providerVoiceFor,
   buildVoiceTable,
   type TtsVoiceEntry,
+  type ElevenLabsVoicePreset,
   resolveMediaPurpose,
   resolveTtsPricing,
   resolveTranscriptionPricing,
+  resolveSfxPricing,
   TTS_NEWER_MODEL,
+  ELEVENLABS_TTS_MODEL,
+  ELEVENLABS_TTS_FLASH_MODEL,
+  ELEVENLABS_SCRIBE_MODEL,
+  ELEVENLABS_SFX_MODEL,
+  OPENAI_TRANSCRIBE_MODEL,
+  WHISPER_RETIREMENT_DATE,
   TRANSCRIPTION_CAPABILITIES,
   resolveTranscriptionCapabilities,
   type TranscriptionCapabilities,
   type TtsVoice,
 } from './registry';
 export { PRESET_DELIVERY_CUES, resolveNarrationDirection } from './delivery';
+export { probeAudioSeconds, probeAudioLoudnessAndPeak, type AudioLoudnessStats } from './probe';
+export { validateAndNormalizeWordTimestamps };
 
-// MEDIA_STUB=1 swaps both calls for the stubs in ./stub.ts — no
-// OPENAI_API_KEY has been available in any session so far. Same pattern Week
-// 1 used for INTAKE_STAGE_STUB, applied here at the layer's own public
-// surface (rather than at each call site) so agents calling this module never
-// need to know or care which mode is active.
 export async function synthesizeSpeech(
   text: string,
   voiceConfig: VoiceConfig = {},
@@ -49,20 +78,55 @@ export async function synthesizeSpeech(
   if (env.MEDIA_STUB === '1') {
     return stubSynthesizeSpeech(text, voiceConfig);
   }
-  const { model } = resolveMediaPurpose('tts', voiceConfig.voice);
-  return synthesizeSpeechViaProvider({ text, voiceConfig, model });
+  const { provider, model } = resolveMediaPurpose('tts', voiceConfig.voice, voiceConfig.provider);
+  const resolvedModel = voiceConfig.model ?? model;
+  try {
+    return await synthesizeSpeechViaProvider({ text, voiceConfig, model: resolvedModel, provider });
+  } catch (error) {
+    const isCapacityExhausted =
+      error instanceof NonTransientStageError &&
+      (error.context?.recoveryKind === 'provider_capacity' ||
+        error.context?.providerErrorCode === 'insufficient_quota');
+    if (provider === 'elevenlabs' && voiceConfig.allowFallbackToOpenAi && isCapacityExhausted && env.OPENAI_API_KEY) {
+      console.warn('[media] ElevenLabs quota exhausted; falling back explicitly to openai gpt-4o-mini-tts.');
+      const fallback = resolveMediaPurpose('tts', voiceConfig.voice, 'openai');
+      return synthesizeSpeechViaProvider({
+        text,
+        voiceConfig: { ...voiceConfig, provider: 'openai' },
+        model: fallback.model,
+        provider: 'openai',
+      });
+    }
+    throw error;
+  }
 }
 
-export async function transcribe(audioPath: string): Promise<TranscribeResult> {
+export async function transcribe(
+  audioPath: string,
+  options: TranscribeOptions = {},
+): Promise<TranscribeResult> {
   if (env.MEDIA_STUB === '1') {
-    return stubTranscribe(audioPath);
+    return stubTranscribe(audioPath, options);
   }
-  const { model } = resolveMediaPurpose('transcription');
-  return transcribeViaProvider({ audioPath, model });
+  const entry = resolveMediaPurpose('transcription', options.provider, options.provider);
+  const model = options.model ?? entry.model;
+  return transcribeViaProvider({
+    audioPath,
+    model,
+    provider: options.provider ?? entry.provider,
+    languageCode: options.languageCode,
+  });
+}
+
+export async function generateSfx(params: SfxGenerateParams): Promise<SfxGenerateResult> {
+  if (env.MEDIA_STUB === '1') {
+    return stubGenerateSfx(params);
+  }
+  return generateSfxViaProvider(params);
 }
 
 // Sprint 5 Task 8 (R2): cheap availability probe; a no-op under MEDIA_STUB.
-export async function probeMedia(): Promise<void> {
+export async function probeMedia(provider: MediaProvider = 'openai'): Promise<void> {
   if (env.MEDIA_STUB === '1') return;
-  await probeSpeechProvider();
+  await probeSpeechProvider(provider);
 }

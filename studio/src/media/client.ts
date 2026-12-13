@@ -1,21 +1,49 @@
 import OpenAI from 'openai';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { env } from '../config/env';
 import { NonTransientStageError, TransientStageError } from '../run-pipeline/retry-with-backoff';
+import { ensureSfxAssetFile, findSfxAsset } from '../audio-bed/sfx-manifest';
 import { probeAudioSeconds } from './probe';
-import { resolveTranscriptionCapabilities, resolveTranscriptionPricing, resolveTtsPricing, DEFAULT_TTS_VOICE, providerVoiceFor, voiceDirection, TTS_NEWER_MODEL } from './registry';
-import type { SynthesizeSpeechResult, TranscribeResult, VoiceConfig } from './types';
+import {
+  resolveTranscriptionCapabilities,
+  resolveTranscriptionPricing,
+  resolveTtsPricing,
+  DEFAULT_TTS_VOICE,
+  providerVoiceFor,
+  voiceDirection,
+  TTS_NEWER_MODEL,
+  ELEVENLABS_SFX_MODEL,
+} from './registry';
+import {
+  DEFAULT_SFX_CACHE_DIR,
+  generateElevenLabsSfx,
+  probeElevenLabsProvider,
+  synthesizeElevenLabsSpeech,
+  transcribeElevenLabsScribe,
+  validateAndNormalizeWordTimestamps,
+} from './elevenlabs-client';
+import type {
+  MediaProvider,
+  SfxGenerateParams,
+  SfxGenerateResult,
+  SfxPromptKind,
+  SynthesizeSpeechResult,
+  TranscribeResult,
+  VoiceConfig,
+} from './types';
 import { DATA_DIR } from '../config/paths';
 
-// The only file allowed to import the `openai` SDK — see
+// The only file allowed to import the `openai` SDK or `./elevenlabs-client` — see
 // docs/decisions/LLM_AND_NOTIFICATION_CAPABILITY_LAYERS.md's boundary
-// pattern, replicated here per Week 3 Task 1. Everything this module returns
-// is this project's own shape (types.ts); everything it catches is
-// translated to the existing TransientStageError/NonTransientStageError
-// taxonomy before it leaves this file.
+// pattern, replicated here per Week 3 Task 1 and Path B P2-T3. Everything this
+// module returns is this project's own shape (types.ts); everything it catches
+// is translated to TransientStageError/NonTransientStageError before leaving.
+
+export { validateAndNormalizeWordTimestamps };
 
 let client: OpenAI | null = null;
 function getClient(): OpenAI {
@@ -25,9 +53,6 @@ function getClient(): OpenAI {
   return client;
 }
 
-// Scratch directory the media layer manages itself — callers get back a path,
-// not a binary; per SCHEMA.md's "plain, human-readable, no opaque binary"
-// convention, the file itself lives on disk, not in Postgres.
 const MEDIA_TMP_DIR = path.resolve(DATA_DIR, 'media-tmp');
 
 async function ensureTmpDir(): Promise<void> {
@@ -56,10 +81,25 @@ export async function synthesizeSpeechViaProvider(params: {
   text: string;
   voiceConfig: VoiceConfig;
   model: string;
+  provider?: MediaProvider;
 }): Promise<SynthesizeSpeechResult> {
+  const provider: MediaProvider = params.provider ?? params.voiceConfig.provider ?? 'openai';
+  if (provider === 'elevenlabs') {
+    return synthesizeElevenLabsSpeech({
+      text: params.text,
+      voice: params.voiceConfig.voice,
+      model: params.model,
+      previousText: params.voiceConfig.previousText,
+      nextText: params.voiceConfig.nextText,
+      voiceSettings: params.voiceConfig.voiceSettings,
+      seed: params.voiceConfig.seed,
+    });
+  }
+
   await ensureTmpDir();
   // A catalog voice may carry a spoken-style direction (gpt-4o-mini-tts only; the catalog refuses it elsewhere).
-  const direction = params.model === TTS_NEWER_MODEL ? params.voiceConfig.direction ?? voiceDirection(params.voiceConfig.voice) : null;
+  const direction =
+    params.model === TTS_NEWER_MODEL ? params.voiceConfig.direction ?? voiceDirection(params.voiceConfig.voice) : null;
   try {
     const response = await getClient().audio.speech.create({
       model: params.model,
@@ -85,7 +125,7 @@ export async function synthesizeSpeechViaProvider(params: {
       }
     }
 
-    return { audioPath, characterCount, costUsd, costBasis };
+    return { audioPath, characterCount, costUsd, costBasis, provider: 'openai', model: params.model };
   } catch (error) {
     if (error instanceof TransientStageError || error instanceof NonTransientStageError) throw error;
     throw mapOpenAiError(error, { provider: 'openai', model: params.model });
@@ -95,21 +135,40 @@ export async function synthesizeSpeechViaProvider(params: {
 export async function transcribeViaProvider(params: {
   audioPath: string;
   model: string;
+  provider?: MediaProvider;
+  languageCode?: string;
 }): Promise<TranscribeResult> {
   const caps = resolveTranscriptionCapabilities(params.model);
+  const provider: MediaProvider = params.provider ?? caps.provider ?? 'openai';
+
   if (!caps.supportsWordTimestamps) {
     throw new NonTransientStageError(
       `Transcription model '${params.model}' does not support word-level timestamps required by captioning and scene alignment`,
       undefined,
-      { provider: 'openai', model: params.model },
+      { provider, model: params.model },
     );
   }
+  if (caps.deprecated) {
+    console.warn(
+      `[media] Transcription model '${params.model}' is deprecated (retires ${caps.retirementDate ?? '2027-02-26'}); migrate to scribe_v2 or gpt-transcribe.`,
+    );
+  }
+
+  if (provider === 'elevenlabs') {
+    return transcribeElevenLabsScribe({
+      audioPath: params.audioPath,
+      model: params.model,
+      languageCode: params.languageCode,
+    });
+  }
+
   try {
     const result = await getClient().audio.transcriptions.create({
       file: fs.createReadStream(params.audioPath),
       model: params.model,
       response_format: 'verbose_json',
       timestamp_granularities: ['word'],
+      ...(params.languageCode && { language: params.languageCode }),
     });
 
     const words = result.words ?? [];
@@ -121,26 +180,91 @@ export async function transcribeViaProvider(params: {
         { provider: 'openai', model: params.model },
       );
     }
-    const segments = words.map((w) => ({
-      text: w.word,
-      startMs: Math.round(w.start * 1000),
-      endMs: Math.round(w.end * 1000),
-    }));
+    const segments = validateAndNormalizeWordTimestamps(
+      words.map((w) => ({
+        text: w.word,
+        startMs: w.start * 1000,
+        endMs: w.end * 1000,
+      })),
+      audioDurationSeconds,
+    );
 
     const pricing = resolveTranscriptionPricing(params.model);
     const costUsd = (audioDurationSeconds * pricing.perSecondUsd).toFixed(6);
 
-    return { segments, audioDurationSeconds, costUsd };
+    return { segments, audioDurationSeconds, costUsd, provider: 'openai', model: params.model };
   } catch (error) {
     if (error instanceof TransientStageError || error instanceof NonTransientStageError) throw error;
     throw mapOpenAiError(error, { provider: 'openai', model: params.model });
   }
 }
 
-// Sprint 5 Task 8 (R2): one-character speech request on the active model, so preflight learns about an exhausted
-// OpenAI quota or a rejected key before the first paid narration chunk. Costs a few thousandths of a cent; throws the
-// same classified errors as a real call.
-export async function probeSpeechProvider(): Promise<void> {
+function mapPromptKindToFallbackKind(kind?: SfxPromptKind): 'chapter-slate' | 'card-tick' | 'reveal-swell' {
+  if (kind === 'chapter-slate' || kind === 'ambient-transition') return 'chapter-slate';
+  if (kind === 'reveal-swell' || kind === 'mechanism') return 'reveal-swell';
+  return 'card-tick';
+}
+
+async function generateProceduralFallbackSfx(
+  params: SfxGenerateParams,
+  cacheDir: string,
+): Promise<SfxGenerateResult> {
+  const fallbackKind = mapPromptKindToFallbackKind(params.kind);
+  const asset = findSfxAsset(fallbackKind) ?? findSfxAsset('card-tick')!;
+  const audioPath = await ensureSfxAssetFile(asset, cacheDir);
+  const contentHash = crypto
+    .createHash('sha256')
+    .update(`procedural|${asset.id}|${params.prompt}`)
+    .digest('hex');
+  return {
+    audioPath,
+    durationSeconds: asset.durationSec,
+    costUsd: '0.000000',
+    provider: 'procedural',
+    cached: true,
+    contentHash,
+    fallbackUsed: true,
+  };
+}
+
+export async function generateSfxViaProvider(
+  params: SfxGenerateParams,
+  options: { cacheDir?: string; apiKey?: string; fetchFn?: typeof fetch } = {},
+): Promise<SfxGenerateResult> {
+  const cacheDir = options.cacheDir ?? DEFAULT_SFX_CACHE_DIR;
+  const hasElevenLabsKey = Boolean((options.apiKey ?? env.ELEVENLABS_API_KEY ?? '').trim());
+  const useElevenLabs = (params.provider ?? 'elevenlabs') === 'elevenlabs' && hasElevenLabsKey;
+
+  if (!useElevenLabs) {
+    return generateProceduralFallbackSfx(params, cacheDir);
+  }
+
+  try {
+    return await generateElevenLabsSfx(
+      {
+        prompt: params.prompt,
+        durationSeconds: params.durationSeconds,
+        promptInfluence: params.promptInfluence,
+        model: params.model ?? ELEVENLABS_SFX_MODEL,
+      },
+      {
+        apiKey: options.apiKey,
+        fetchFn: options.fetchFn,
+        sfxCacheDir: cacheDir,
+      },
+    );
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    console.warn(`[media] ElevenLabs SFX failed (${msg}); falling back to deterministic CC0 SFX cue.`);
+    return generateProceduralFallbackSfx(params, cacheDir);
+  }
+}
+
+export async function probeSpeechProvider(provider: MediaProvider = 'openai'): Promise<void> {
+  if (provider === 'elevenlabs') {
+    await probeElevenLabsProvider();
+    return;
+  }
   try {
     await getClient().audio.speech.create({ model: TTS_NEWER_MODEL, voice: 'alloy', input: '.', response_format: 'mp3' });
   } catch (error) {

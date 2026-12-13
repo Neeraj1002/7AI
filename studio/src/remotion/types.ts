@@ -99,6 +99,22 @@ export type ExplainerDuckingWindow = {
   endSec: number;
 };
 
+export type ExplainerBedSegment = {
+  url: string;
+  startFrame: number;
+  durationInFrames: number;
+  gainDb: number;
+  fadeInFrames?: number;
+  fadeOutFrames?: number;
+};
+
+export type ChapterBedTrackInput = {
+  chapterIndex: number;
+  startSec: number;
+  endSec: number;
+  track: AudioBedTrack;
+};
+
 export type ExplainerCompositionProps = {
   width: number;
   height: number;
@@ -110,6 +126,7 @@ export type ExplainerCompositionProps = {
   narrationDurationSec: number;
   bedUrl?: string;
   bedGainDb?: number;
+  bedSegments?: ExplainerBedSegment[];
   sfxCues?: Array<{
     url: string;
     startFrame: number;
@@ -140,6 +157,7 @@ export type RenderExplainerWithRemotionParams = {
   narrationDurationSeconds: number;
   tailSeconds?: number;
   bedTracks?: AudioBedTrack[];
+  chapterBedTracks?: ChapterBedTrackInput[];
   silenceWindows?: AudioSilenceWindow[];
   sfxCues?: Array<{ filePath: string; delayMs: number; gainDb: number }>;
   speechWords?: ExplainerWordTiming[];

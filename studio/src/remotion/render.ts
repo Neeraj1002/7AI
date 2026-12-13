@@ -29,11 +29,13 @@ import {
   REMOTION_VIDEO_HEIGHT,
   REMOTION_VIDEO_WIDTH,
   resolveExplainerPalette,
+  type ExplainerBedSegment,
   type ExplainerCompositionProps,
   type ExplainerSceneInput,
   type RenderExplainerWithRemotionParams,
   type RenderExplainerWithRemotionResult,
 } from './types';
+import type { AudioBedTrack } from '../audio-bed';
 
 const execFileAsync = promisify(execFile);
 const FFMPEG_BUFFER = 32 * 1024 * 1024;
@@ -326,8 +328,55 @@ export async function renderExplainerWithRemotion(
 
     let bedUrl: string | undefined;
     let bedGainDb = -15;
-    const usedBedTracks = params.bedTracks?.length ? [params.bedTracks[0]] : [];
-    if (usedBedTracks.length > 0) {
+    let bedSegments: ExplainerBedSegment[] | undefined;
+    const usedBedTracks: AudioBedTrack[] = [];
+
+    if (params.chapterBedTracks && params.chapterBedTracks.length > 0) {
+      const voiceLufs = await measureIntegratedLufs(params.narrationAudioPath);
+      const coalesced: Array<{ startSec: number; endSec: number; track: AudioBedTrack }> = [];
+      for (const item of params.chapterBedTracks) {
+        const last = coalesced[coalesced.length - 1];
+        if (last && path.resolve(last.track.filePath) === path.resolve(item.track.filePath)) {
+          last.endSec = Math.max(last.endSec, item.endSec);
+        } else {
+          coalesced.push({ startSec: item.startSec, endSec: item.endSec, track: item.track });
+        }
+      }
+
+      const seenTrackPaths = new Set<string>();
+      const uniqueGainByPath = new Map<string, number>();
+      for (const seg of coalesced) {
+        const abs = path.resolve(seg.track.filePath);
+        if (!seenTrackPaths.has(abs)) {
+          seenTrackPaths.add(abs);
+          usedBedTracks.push(seg.track);
+          const bedLufs = await measureIntegratedLufs(seg.track.filePath, { cache: true });
+          const computed = computeBedGainDb(voiceLufs, bedLufs);
+          uniqueGainByPath.set(abs, voiceLufs !== null && bedLufs !== null ? computed : -15);
+        }
+      }
+
+      const crossfadeSec = 1.5;
+      const crossfadeFrames = Math.round(crossfadeSec * fps);
+      bedSegments = coalesced.map((seg, idx) => {
+        const isFirst = idx === 0;
+        const isLast = idx === coalesced.length - 1;
+        const startFrame = Math.max(0, Math.round(seg.startSec * fps) - (isFirst ? 0 : Math.round(crossfadeFrames / 2)));
+        const rawEndFrame = isLast
+          ? totalFrames
+          : Math.min(totalFrames, Math.round(seg.endSec * fps) + Math.round(crossfadeFrames / 2));
+        const durationInFrames = Math.max(1, rawEndFrame - startFrame);
+        return {
+          url: assetServer.register(seg.track.filePath),
+          startFrame,
+          durationInFrames,
+          gainDb: uniqueGainByPath.get(path.resolve(seg.track.filePath)) ?? -15,
+          ...(isFirst ? {} : { fadeInFrames: crossfadeFrames }),
+          ...(isLast ? {} : { fadeOutFrames: crossfadeFrames }),
+        };
+      });
+    } else if (params.bedTracks?.length) {
+      usedBedTracks.push(params.bedTracks[0]);
       bedUrl = assetServer.register(usedBedTracks[0].filePath);
       const [voiceLufs, bedLufs] = await Promise.all([
         measureIntegratedLufs(params.narrationAudioPath),
@@ -367,7 +416,11 @@ export async function renderExplainerWithRemotion(
       scenes: resolvedScenes,
       narrationUrl,
       narrationDurationSec: params.narrationDurationSeconds,
-      ...(bedUrl && { bedUrl, bedGainDb }),
+      ...(bedSegments && bedSegments.length > 0
+        ? { bedSegments }
+        : bedUrl
+          ? { bedUrl, bedGainDb }
+          : {}),
       ...(sfxCues.length > 0 && { sfxCues }),
       ...(params.silenceWindows?.length && { silenceWindows: params.silenceWindows }),
       ...(speechWindows.length > 0 && { speechWindows }),
