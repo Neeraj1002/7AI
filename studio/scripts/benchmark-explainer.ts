@@ -485,7 +485,7 @@ async function run(): Promise<void> {
     { qualityProfileFor },
     { AUDIO_LAYERS, ProductionPlanSchema },
     { parseBriefVisualDirectives, resolveCardCompositeMode },
-    { reviewVideo, runDeterministicChecks, runTechnicalEvidenceChecks },
+    { evaluateExplainerVideo, reviewVideo, runDeterministicChecks, runTechnicalEvidenceChecks },
     { buildSrtFromScript },
     { buildSceneFramingHint, selectFramingMove },
     { pickAudioBedTracks },
@@ -2160,6 +2160,7 @@ async function run(): Promise<void> {
           durationSeconds: remotionRes.durationSeconds,
           narrationSeconds: narration.durationSeconds,
           chapterTimings: narration.chapterTimings,
+          chunkPaths: narration.chunks.map((c) => c.audioPath),
           sceneMappingPath,
           transcriptJsonPath,
           plan: activePlan,
@@ -2296,6 +2297,7 @@ async function run(): Promise<void> {
       durationSeconds: number;
       narrationSeconds?: number;
       chapterTimings?: Array<{ chapterIndex: number; title: string; startSec: number; endSec: number }>;
+      chunkPaths?: string[];
       sceneMappingPath?: string;
       transcriptJsonPath?: string;
       plan?: Record<string, unknown>;
@@ -2331,7 +2333,37 @@ async function run(): Promise<void> {
       let metrics: unknown;
       let stageUsd = 0;
 
-      if (opts.stub || opts.renderOnly) {
+      if (bible.visualPlan) {
+        if (!opts.stub && !opts.renderOnly) {
+          assertWithinCap(0.15);
+        }
+        const criticRes = await evaluateExplainerVideo(bible as never, videoOut.videoPath, {
+          stub: opts.stub || opts.renderOnly,
+          direction: config.direction,
+          retryGuard: makeRetryGuard(),
+          scriptText: scriptOutput.scriptText,
+          transcriptWords: transcriptCaptionCues,
+          chunkPaths: videoOut.chunkPaths,
+          sceneMapping: fullSceneMapping,
+          narrationSeconds:
+            videoOut.chapterTimings?.[videoOut.chapterTimings.length - 1]?.endSec ??
+            videoOut.narrationSeconds,
+          enforceLongShotPacing: visualSource === 'ai-stills' || visualSource === 'hybrid',
+        });
+        stageUsd = opts.stub || opts.renderOnly ? 0 : roundUsd(criticRes.totalCostUsd);
+        costBreakdown.videoReviewUsd = roundUsd(costBreakdown.videoReviewUsd + stageUsd);
+        verdict =
+          opts.renderOnly && criticRes.verdict.verdict === 'stub_pass'
+            ? 'remotion_replay_pass'
+            : criticRes.verdict.verdict;
+        rationale = criticRes.verdict.rationale;
+        metrics = {
+          deterministic: criticRes.deterministic,
+          dimensionScores: criticRes.verdict.dimensionScores,
+          defectCount: criticRes.verdict.defects.length,
+        };
+        checkpoint.videoReview = criticRes.verdict;
+      } else if (opts.stub || opts.renderOnly) {
         const deterministic = await runDeterministicChecks(videoOut.videoPath, {
           captionsEnabled: false,
           visualSource,

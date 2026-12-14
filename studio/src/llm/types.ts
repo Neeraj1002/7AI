@@ -37,6 +37,8 @@ export const PURPOSES = [
   'research-grounding',
   // Path B Task B2-3 / P2-T2: Clause-aligned Visual Director with rolling ContinuityBible.
   'visual-director',
+  // Path B Task P3-T1: Native Video+Audio Multimodal Critic (Gemini Pro via Files API).
+  'multimodal-video-critic',
 ] as const;
 export type Purpose = (typeof PURPOSES)[number];
 
@@ -55,18 +57,26 @@ export type Reasoning =
   | { effort: ReasoningEffort }
   | { budgetTokens: number };
 
-// A media attachment alongside a message's text — inline base64 (images, small audio/video)
-// or a provider file URI (e.g. Gemini Files API URI for rendered .mp4 review in B3-1).
+// A media attachment alongside a message's text — inline base64 (images, small audio/video),
+// an existing provider file URI, or a local file path uploaded ephemerally via Google Files API.
 export type LLMAttachment =
   | {
       mediaType: string; // IANA media type, e.g. 'image/jpeg', 'video/mp4', 'audio/mp3'
       dataBase64: string;
       fileUri?: never;
+      filePath?: never;
     }
   | {
       mediaType: string; // IANA media type, e.g. 'video/mp4', 'audio/mp3'
       fileUri: string;
       dataBase64?: never;
+      filePath?: never;
+    }
+  | {
+      mediaType: string; // IANA media type, e.g. 'video/mp4', 'audio/mp3'
+      filePath: string;
+      dataBase64?: never;
+      fileUri?: never;
     };
 
 export type LLMMessage = {

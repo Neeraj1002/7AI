@@ -239,6 +239,15 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     reasoning: "adaptive",
   },
 
+  // Path B Task P3-T1: Native Video+Audio Multimodal Critic (Gemini Pro via Files API).
+  "multimodal-video-critic": {
+    provider: "google",
+    model: "gemini-2.5-pro",
+    label: "Multimodal Video Critic",
+    maxOutputTokens: 16_000,
+    reasoning: "adaptive",
+  },
+
 };
 
 export function resolvePurpose(purpose: Purpose): RegistryEntry {

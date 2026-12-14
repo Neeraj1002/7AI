@@ -5,7 +5,7 @@ import { z, type ZodType } from 'zod';
 import { ScriptGenerationOutputSchema } from '../agents/script-generation';
 import { LongScriptReplySchema } from '../agents/script-generation/long-form';
 import { ReviewReplySchema } from '../agents/script-review/review-result';
-import { MultimodalVerdictSchema } from '../agents/video-intelligence';
+import { GeminiCriticResponseSchema, MultimodalVerdictSchema } from '../agents/video-intelligence';
 import { batchReplySchema, LONG_SCENES_PER_BATCH } from '../agents/video-generation/plan-long';
 import { ColdReaderSchema, ConceptsReplySchema, CuriosityBriefSchema } from '../packaging/schemas';
 import { CompareSchema, CriticSchema, DefectSchema, PayoffSchema } from '../packaging/vision';
@@ -92,6 +92,7 @@ const AUDITED_OUTPUT_SCHEMAS: Array<{ name: string; schema: ZodType }> = [
   { name: 'script-generation/long (LongScriptReplySchema)', schema: LongScriptReplySchema },
   { name: 'script-review (ReviewReplySchema)', schema: ReviewReplySchema },
   { name: 'video-intelligence (MultimodalVerdictSchema)', schema: MultimodalVerdictSchema },
+  { name: 'video-intelligence (GeminiCriticResponseSchema)', schema: GeminiCriticResponseSchema },
   { name: 'packaging (CuriosityBriefSchema)', schema: CuriosityBriefSchema },
   { name: 'packaging (ConceptsReplySchema)', schema: ConceptsReplySchema },
   { name: 'packaging (ColdReaderSchema)', schema: ColdReaderSchema },
@@ -112,6 +113,7 @@ const ALLOWED_STRUCTURED_OUTPUT_CALL_SITES = new Set([
   'agents/script-generation/index.ts',
   'agents/script-review/index.ts',
   'agents/video-intelligence/index.ts',
+  'agents/video-intelligence/multimodal-critic.ts',
   'llm/canary.ts',
   'packaging/generate.ts',
   'packaging/vision.ts',

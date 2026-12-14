@@ -38,6 +38,10 @@ coverage/
 !**/data/benchmarks/
 **/data/benchmarks/*
 !**/data/benchmarks/briefs/
+# Path B P3-T1 exception: track calibration layout README while keeping local .mp4 clips and manifest ignored.
+!**/data/calibration/
+**/data/calibration/*
+!**/data/calibration/README.md
 
 .vscode/*
 !.vscode/extensions.json

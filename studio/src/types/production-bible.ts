@@ -6,6 +6,23 @@ import type { ScriptGenerationOutput } from '../agents/script-generation';
 import { ChannelProfileDataSchema } from '../channel-profile/schema';
 import { ResearchDossierSchema } from '../research/types';
 import { StorySpineSchema, type StorySpine } from '../story-tests/beat-sheet';
+import {
+  CRITIC_DEFECT_SEVERITIES,
+  CRITIC_DIMENSION_KEYS,
+  CRITIC_REPAIR_TARGETS,
+  type CriticDefectSeverity,
+  type CriticDimensionKey,
+  type CriticRepairTarget,
+} from '../agents/video-intelligence/critic-constants';
+
+export {
+  CRITIC_DEFECT_SEVERITIES,
+  CRITIC_DIMENSION_KEYS,
+  CRITIC_REPAIR_TARGETS,
+  type CriticDefectSeverity,
+  type CriticDimensionKey,
+  type CriticRepairTarget,
+};
 
 export { ResearchDossierSchema, VerifiedFactSchema, ResearchSourceSchema } from '../research/types';
 export type { ResearchDossier, VerifiedFact, ResearchSource } from '../research/types';
@@ -126,18 +143,31 @@ export const DeterministicQualityReportSchema = z.object({
 });
 export type DeterministicQualityReport = z.infer<typeof DeterministicQualityReportSchema>;
 
+export const MultimodalCriticDefectSchema = z.object({
+  beatId: z.string().optional(),
+  chapterIndex: z.number().int().min(0).optional(),
+  timestampSec: z.number().nonnegative().optional(),
+  endSec: z.number().nonnegative().optional(),
+  category: z.string().min(1),
+  severity: z.enum(CRITIC_DEFECT_SEVERITIES).default('blocking'),
+  repairTarget: z.enum(CRITIC_REPAIR_TARGETS).optional(),
+  detail: z.string().min(1),
+  fixGuidance: z.string().optional(),
+});
+export type MultimodalCriticDefect = z.infer<typeof MultimodalCriticDefectSchema>;
+
 export const MultimodalCriticVerdictSchema = z.object({
   verdict: z.enum(['pass', 'surgical_fix', 'rewrite', 'stub_pass']),
+  overallPass: z.boolean().optional(),
   rationale: z.string().min(1),
-  defects: z
-    .array(
-      z.object({
-        beatId: z.string().optional(),
-        category: z.string().min(1),
-        detail: z.string().min(1),
-      }),
-    )
-    .default([]),
+  dimensionScores: z.record(z.string(), z.number().min(1).max(10)).optional(),
+  defects: z.array(MultimodalCriticDefectSchema).default([]),
+  model: z.string().optional(),
+  costUsd: z.number().nonnegative().optional(),
+  deterministicPassed: z.boolean().optional(),
+  proxyUsed: z.boolean().optional(),
+  chunkedReview: z.boolean().optional(),
+  evaluatedAt: z.string().optional(),
 });
 export type MultimodalCriticVerdict = z.infer<typeof MultimodalCriticVerdictSchema>;
 

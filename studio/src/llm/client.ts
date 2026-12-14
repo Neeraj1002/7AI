@@ -2,7 +2,8 @@ import { generateText, streamText, APICallError, NoObjectGeneratedError, Output 
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { env } from '../config/env';
 import { NonTransientStageError, TransientStageError } from '../run-pipeline/retry-with-backoff';
-import { callGoogleGemini } from './google-adapter';
+import { callGoogleGemini, deleteGeminiFile, MAX_GEMINI_FILE_BYTES, uploadGeminiFile } from './google-adapter';
+export { MAX_GEMINI_FILE_BYTES };
 import { callOpenAiModel } from './openai-adapter';
 import { isTimeoutLike } from './failure-policy';
 import { MODEL_FACTS, resolveModelFacts } from './models';
@@ -109,7 +110,7 @@ function toModelMessages(messages: LLMMessage[]) {
         { type: 'text' as const, text: message.content },
         ...message.attachments.map((attachment) => {
           if (typeof attachment.dataBase64 !== 'string') {
-            throw new NonTransientStageError('Anthropic adapter does not support fileUri attachments; use inline dataBase64 or route to Google Gemini.');
+            throw new NonTransientStageError('Anthropic adapter does not support fileUri or filePath attachments; use inline dataBase64 or route to Google Gemini.');
           }
           return {
             type: 'file' as const,
@@ -206,17 +207,47 @@ export async function callProviderModel(params: {
   const apiKey = assertProviderApiKey(params.provider, params.model);
 
   if (params.provider === 'google') {
-    return callGoogleGemini({
-      apiKey,
-      model: params.model,
-      system: params.system,
-      messages: params.messages,
-      maxOutputTokens: params.maxOutputTokens,
-      reasoning: params.reasoning,
-      outputSchema: params.outputSchema,
-      enableSearchGrounding: params.enableSearchGrounding,
-      computeCostUsd,
-    });
+    const uploadedFiles: string[] = [];
+    try {
+      const resolvedMessages: LLMMessage[] = [];
+      for (const message of params.messages) {
+        if (!message.attachments?.some((a) => 'filePath' in a && typeof a.filePath === 'string')) {
+          resolvedMessages.push(message);
+          continue;
+        }
+        const resolvedAttachments = [];
+        for (const attachment of message.attachments) {
+          if ('filePath' in attachment && typeof attachment.filePath === 'string') {
+            const uploaded = await uploadGeminiFile({
+              apiKey,
+              filePath: attachment.filePath,
+              mediaType: attachment.mediaType,
+              model: params.model,
+            });
+            uploadedFiles.push(uploaded.name);
+            resolvedAttachments.push({ mediaType: uploaded.mimeType, fileUri: uploaded.uri });
+          } else {
+            resolvedAttachments.push(attachment);
+          }
+        }
+        resolvedMessages.push({ ...message, attachments: resolvedAttachments });
+      }
+      return await callGoogleGemini({
+        apiKey,
+        model: params.model,
+        system: params.system,
+        messages: resolvedMessages,
+        maxOutputTokens: params.maxOutputTokens,
+        reasoning: params.reasoning,
+        outputSchema: params.outputSchema,
+        enableSearchGrounding: params.enableSearchGrounding,
+        computeCostUsd,
+      });
+    } finally {
+      if (uploadedFiles.length > 0) {
+        await Promise.allSettled(uploadedFiles.map((fileName) => deleteGeminiFile({ apiKey, fileName })));
+      }
+    }
   }
 
   if (params.enableSearchGrounding) {

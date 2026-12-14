@@ -1,0 +1,879 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { z } from 'zod';
+import { env } from '../../config/env';
+import type { ResolvedDirection } from '../../channel-profile/resolve';
+import { callLLMJson, type CallLLMJsonResult } from '../../llm/json';
+import { MAX_GEMINI_FILE_BYTES, type LLMResponse, type RetryGuard } from '../../llm';
+import type { TranscriptSegment } from '../../media';
+import { buildMultimodalVideoCriticPrompt } from '../../prompts/system-prompts';
+import { summarizeEditorialCard } from '../video-generation/scene-mapping';
+import { audioTimelineProblem, probeAudioTimeline } from '../video-generation/audio-guards';
+import { qualityProfileFor } from '../video-generation/quality-spec';
+import {
+  CRITIC_DEFECT_SEVERITIES,
+  CRITIC_DIMENSION_KEYS,
+  CRITIC_REPAIR_TARGETS,
+  type DeterministicQualityReport,
+  type MultimodalCriticDefect,
+  type MultimodalCriticVerdict,
+  type ProductionBible,
+  type VisualPlanBeat,
+} from '../../types/production-bible';
+import { runAudioQa, probeVolumeStats, type AudioDefect } from './audio-qa';
+import { runTechnicalEvidenceChecks, type EvidenceSceneMapping } from './evidence';
+import { hardFailureReason, measureQualityMetrics } from './quality-metrics';
+
+const execFileAsync = promisify(execFile);
+
+export const MULTIMODAL_LUFS_TARGET = -14;
+export const MULTIMODAL_LUFS_TOLERANCE = 1.5;
+export const MULTIMODAL_MAX_TRUE_PEAK_DB = -1.0;
+export const SINGLE_PASS_MAX_DURATION_SEC = 300;
+export const CHAPTER_CHUNK_MAX_DURATION_SEC = 240;
+export const DEFAULT_REVIEW_PROXY_THRESHOLD_BYTES = 500 * 1024 * 1024; // Encode 720p review proxy above 500 MB (or > 2 GB)
+
+export const GeminiCriticDefectSchema = z.object({
+  beatId: z.string().nullable().optional(),
+  chapterIndex: z.number().int().min(0).nullable().optional(),
+  timestampSec: z.number().nonnegative(),
+  endSec: z.number().nonnegative().nullable().optional(),
+  category: z.string().min(1),
+  severity: z.enum(CRITIC_DEFECT_SEVERITIES),
+  repairTarget: z.enum(CRITIC_REPAIR_TARGETS),
+  detail: z.string().min(1),
+  fixGuidance: z.string().optional(),
+});
+
+export const GeminiCriticResponseSchema = z.object({
+  verdict: z.enum(['pass', 'surgical_fix', 'rewrite']),
+  overallPass: z.boolean(),
+  rationale: z.string().min(1),
+  dimensionScores: z.record(z.string(), z.number().min(1).max(10)),
+  defects: z.array(GeminiCriticDefectSchema).default([]),
+});
+
+export type BeatTimingExpectation = {
+  beatId: string;
+  chapterIndex: number;
+  startSec: number;
+  endSec: number;
+  clauseText: string;
+  visualStrategy: VisualPlanBeat['visualStrategy'];
+  expectedVisual: string;
+};
+
+export type EvaluateExplainerVideoOptions = {
+  stub?: boolean;
+  direction?: ResolvedDirection;
+  retryGuard?: RetryGuard;
+  scriptText?: string;
+  transcriptWords?: TranscriptSegment[];
+  chunkPaths?: string[];
+  sceneMapping?: EvidenceSceneMapping;
+  narrationSeconds?: number;
+  videoKind?: 'long' | 'short';
+  enforceLongShotPacing?: boolean;
+  /** Skip strict 7AI render spec gates (1080p/30fps/-14 LUFS/narration match) — used ONLY when calibrating external human reference YouTube downloads. */
+  skipRenderSpecChecks?: boolean;
+  /** Override byte threshold above which a lightweight 720p review proxy is transcoded. */
+  reviewProxyThresholdBytes?: number;
+  /** Override duration threshold (seconds) above which multi-chapter chunking is used. */
+  singlePassMaxDurationSec?: number;
+  /** Persist deterministic + multimodal verdicts directly into `bible.qaReports` (default true). */
+  mutateBible?: boolean;
+};
+
+export type EvaluateExplainerVideoResult = {
+  verdict: MultimodalCriticVerdict;
+  deterministic: DeterministicQualityReport;
+  deterministicBlockingDefects: MultimodalCriticDefect[];
+  audioDefects: AudioDefect[];
+  llmCalls: LLMResponse[];
+  totalCostUsd: number;
+};
+
+function summarizeBeatExpectedVisual(beat: VisualPlanBeat): string {
+  if (beat.visualStrategy === 'editorial-card' && beat.cardSpec) {
+    try {
+      const summary = summarizeEditorialCard(beat.cardSpec as never);
+      return `[EDITORIAL CARD: ${summary.kind}] ${summary.summary}`;
+    } catch {
+      return `[EDITORIAL CARD] ${JSON.stringify(beat.cardSpec).slice(0, 180)}`;
+    }
+  }
+  if (beat.visualStrategy === 'generative-video') {
+    return `[GENERATIVE VIDEO: ${beat.videoMode ?? 'text-to-video'}] ${beat.videoPrompt ?? beat.stillPrompt ?? beat.clauseText}`;
+  }
+  if (beat.visualStrategy === 'stock-clip') {
+    return `[STOCK CLIP] ${beat.stockQuery ?? beat.clauseText}`;
+  }
+  return `[AI STILL] ${beat.stillPrompt ?? beat.clauseText}`;
+}
+
+export function buildBeatTimingExpectations(
+  bible: Pick<ProductionBible, 'visualPlan' | 'renderedAssets'>,
+  sceneMapping?: EvidenceSceneMapping,
+): BeatTimingExpectation[] {
+  const beats = bible.visualPlan?.beats ?? [];
+  if (beats.length === 0) return [];
+
+  const mappedById = new Map((sceneMapping?.scenes ?? []).map((s) => [s.sceneId, s]));
+  let cursor = 0;
+
+  return beats.map((beat, idx) => {
+    const mapped = mappedById.get(beat.beatId) ?? sceneMapping?.scenes[idx];
+    const estDur = beat.estimatedDurationSec ?? 4.0;
+    const startSec = mapped ? mapped.startSec : cursor;
+    const endSec = mapped ? mapped.endSec : cursor + estDur;
+    cursor = endSec;
+    return {
+      beatId: beat.beatId,
+      chapterIndex: beat.chapterIndex,
+      startSec: Number(startSec.toFixed(2)),
+      endSec: Number(endSec.toFixed(2)),
+      clauseText: beat.clauseText,
+      visualStrategy: beat.visualStrategy,
+      expectedVisual: summarizeBeatExpectedVisual(beat),
+    };
+  });
+}
+
+export function resolveBeatIdForTimestamp(
+  timestampSec: number,
+  beatTimings: BeatTimingExpectation[],
+): { beatId?: string; chapterIndex?: number } {
+  if (beatTimings.length === 0) return {};
+  const exact = beatTimings.find((b) => b.startSec <= timestampSec && timestampSec < b.endSec);
+  if (exact) return { beatId: exact.beatId, chapterIndex: exact.chapterIndex };
+
+  let nearest = beatTimings[0];
+  let bestDist = Math.abs(timestampSec - (nearest.startSec + nearest.endSec) / 2);
+  for (const b of beatTimings) {
+    const dist = Math.min(Math.abs(timestampSec - b.startSec), Math.abs(timestampSec - b.endSec));
+    if (dist < bestDist) {
+      bestDist = dist;
+      nearest = b;
+    }
+  }
+  return bestDist <= 10 ? { beatId: nearest.beatId, chapterIndex: nearest.chapterIndex } : {};
+}
+
+function extractScriptAndAudioContext(
+  bible: ProductionBible,
+  options: EvaluateExplainerVideoOptions,
+): {
+  scriptText: string;
+  transcriptWords: TranscriptSegment[];
+  chunkPaths: string[];
+} {
+  const scriptText =
+    options.scriptText ??
+    bible.script?.sanctionedScriptText ??
+    bible.script?.drafts[bible.script.drafts.length - 1]?.text ??
+    '';
+
+  const rawWords = options.transcriptWords ?? (bible.renderedAssets?.wordTimestamps as TranscriptSegment[] | undefined) ?? [];
+  const transcriptWords = rawWords.filter(
+    (w): w is TranscriptSegment =>
+      Boolean(w && typeof w.text === 'string' && typeof w.startMs === 'number' && typeof w.endMs === 'number'),
+  );
+
+  const segmentChunks = (bible.renderedAssets?.narrationSegments ?? [])
+    .flatMap((seg) => {
+      const s = seg as { chunkPaths?: unknown; audioPath?: unknown };
+      if (Array.isArray(s.chunkPaths)) {
+        return s.chunkPaths.filter((p): p is string => typeof p === 'string' && p.length > 0);
+      }
+      return typeof s.audioPath === 'string' && s.audioPath.length > 0 ? [s.audioPath] : [];
+    });
+  const chunkPaths = options.chunkPaths ?? segmentChunks;
+
+  return { scriptText, transcriptWords, chunkPaths };
+}
+
+export async function runMultimodalDeterministicGate(
+  bible: ProductionBible,
+  mp4Path: string,
+  options: EvaluateExplainerVideoOptions = {},
+): Promise<{
+  report: DeterministicQualityReport;
+  blockingDefects: MultimodalCriticDefect[];
+  audioDefects: AudioDefect[];
+  durationSec: number;
+}> {
+  const checks: DeterministicQualityReport['checks'] = [];
+  const blockingDefects: MultimodalCriticDefect[] = [];
+  const videoKind = options.videoKind ?? 'long';
+  const profile = qualityProfileFor(videoKind);
+  const { scriptText, transcriptWords, chunkPaths } = extractScriptAndAudioContext(bible, options);
+
+  const metrics = await measureQualityMetrics({
+    videoPath: mp4Path,
+    captionsEnabled: false,
+    visualSource: 'hybrid',
+    profile,
+    ...(options.sceneMapping?.scenes.length
+      ? { plannedShotSeconds: options.sceneMapping.scenes.map((s) => s.endSec - s.startSec) }
+      : {}),
+  });
+  const durationSec = metrics.durationSeconds ?? 0;
+
+  if (!options.skipRenderSpecChecks) {
+    const hardErr = hardFailureReason(
+      metrics,
+      profile,
+      {
+        videoSeconds: durationSec,
+        narrationSeconds: options.narrationSeconds,
+      },
+      { enforceLongShotPacing: options.enforceLongShotPacing ?? false },
+    );
+    const streamPassed = hardErr === null || hardErr.startsWith('Loudness');
+    checks.push({
+      name: 'ffprobe_stream',
+      passed: streamPassed,
+      detail: streamPassed ? `${metrics.width}x${metrics.height}@${metrics.fps ?? '?'}fps ${durationSec.toFixed(1)}s` : hardErr ?? undefined,
+    });
+    if (!streamPassed && hardErr) {
+      const isDuration = hardErr.includes('Duration') || hardErr.includes('narration');
+      blockingDefects.push({
+        category: isDuration ? 'duration_mismatch' : 'stream_spec_error',
+        severity: 'blocking',
+        repairTarget: isDuration ? 'pacing' : 'video_clip',
+        timestampSec: 0,
+        detail: hardErr,
+      });
+    }
+
+    // Strict -14 +/- 1.5 LUFS check
+    const lufs = metrics.integratedLufs;
+    const lufsPassed =
+      lufs !== null && Math.abs(lufs - MULTIMODAL_LUFS_TARGET) <= MULTIMODAL_LUFS_TOLERANCE;
+    const lufsDetail =
+      lufs === null
+        ? 'ebur128 integrated loudness unmeasurable'
+        : `Integrated loudness ${lufs.toFixed(1)} LUFS (spec: ${MULTIMODAL_LUFS_TARGET} ±${MULTIMODAL_LUFS_TOLERANCE} LUFS)`;
+    checks.push({ name: 'ebur128_loudness', passed: lufsPassed, detail: lufsDetail });
+    if (!lufsPassed) {
+      blockingDefects.push({
+        category: 'lufs_out_of_range',
+        severity: 'blocking',
+        repairTarget: 'audio_line',
+        timestampSec: 0,
+        detail: lufsDetail,
+      });
+    }
+
+    // Strict <= -1.0 dBTP true peak check
+    const truePeak = metrics.truePeakDb;
+    const truePeakPassed = truePeak !== null && truePeak <= MULTIMODAL_MAX_TRUE_PEAK_DB;
+    const truePeakDetail =
+      truePeak === null
+        ? 'ebur128 true peak unmeasurable'
+        : `True peak ${truePeak.toFixed(2)} dBTP (spec: <= ${MULTIMODAL_MAX_TRUE_PEAK_DB} dBTP)`;
+    checks.push({ name: 'ebur128_true_peak', passed: truePeakPassed, detail: truePeakDetail });
+    if (!truePeakPassed) {
+      blockingDefects.push({
+        category: 'true_peak_exceeded',
+        severity: 'blocking',
+        repairTarget: 'audio_line',
+        timestampSec: 0,
+        detail: truePeakDetail,
+      });
+    }
+  } else {
+    checks.push({ name: 'ffprobe_stream', passed: true, detail: `Calibration skip (${durationSec.toFixed(1)}s)` });
+  }
+
+  // Audio volume sanity + packet timeline hole check (>0.5s)
+  const volumeStats = await probeVolumeStats(mp4Path);
+  const notSilent = volumeStats.meanVolumeDb === null || volumeStats.meanVolumeDb >= -45;
+  if (!notSilent) {
+    checks.push({
+      name: 'audio_volume',
+      passed: false,
+      detail: `Audio is effectively silent (${volumeStats.meanVolumeDb?.toFixed(1)} dB)`,
+    });
+    blockingDefects.push({
+      category: 'silent_audio',
+      severity: 'blocking',
+      repairTarget: 'audio_line',
+      timestampSec: 0,
+      detail: `Audio is effectively silent (mean volume ${volumeStats.meanVolumeDb?.toFixed(1)} dB)`,
+    });
+  }
+
+  let audioTimelineProblemDetail: string | null;
+  try {
+    const timeline = await probeAudioTimeline(mp4Path);
+    audioTimelineProblemDetail = audioTimelineProblem(timeline);
+  } catch (error) {
+    audioTimelineProblemDetail = `probeAudioTimeline failed: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  const timelinePassed = audioTimelineProblemDetail === null;
+  checks.push({
+    name: 'audio_timeline',
+    passed: timelinePassed,
+    detail: timelinePassed ? 'Zero >0.5s audio packet holes' : audioTimelineProblemDetail ?? undefined,
+  });
+  if (!timelinePassed && audioTimelineProblemDetail) {
+    const tsMatch = audioTimelineProblemDetail.match(/at\s+(\d+(?:\.\d+)?)s/);
+    blockingDefects.push({
+      category: 'audio_hole',
+      severity: 'blocking',
+      repairTarget: 'audio_line',
+      timestampSec: tsMatch ? Number(tsMatch[1]) : 0,
+      detail: audioTimelineProblemDetail,
+    });
+  }
+
+  // ASR intelligibility + chunk join continuity + clipping check (blocking when failed)
+  let audioDefects: AudioDefect[] = [];
+  if ((scriptText.trim().length > 0 && transcriptWords.length > 0) || chunkPaths.length > 0) {
+    const qa = await runAudioQa({
+      scriptText,
+      transcriptWords,
+      ...(chunkPaths.length > 0 ? { chunkPaths } : {}),
+    });
+    audioDefects = qa.defects;
+    checks.push({
+      name: 'audio_qa',
+      passed: qa.passed,
+      detail: qa.passed
+        ? `Audio QA passed (${qa.defects.length} non-blocking notes)`
+        : qa.defects
+            .filter((d) => d.severity === 'fail')
+            .map((d) => d.detail)
+            .join('; '),
+    });
+    if (!qa.passed) {
+      for (const defect of qa.defects.filter((d) => d.severity === 'fail')) {
+        blockingDefects.push({
+          category: `audio_qa_${defect.kind}`,
+          severity: 'blocking',
+          repairTarget: 'audio_line',
+          timestampSec: defect.timestampSec ?? 0,
+          detail: defect.detail,
+        });
+      }
+    }
+  }
+
+  // Technical evidence checks (critical scene substitution, caption/overlay overlap, clue dwell)
+  if (options.sceneMapping) {
+    const technical = runTechnicalEvidenceChecks({
+      sceneMapping: options.sceneMapping,
+      format: videoKind,
+      captionsEnabled: false,
+      captionCues: transcriptWords,
+      videoWidth: metrics.width,
+      videoHeight: metrics.height,
+      audioDurationSeconds: options.narrationSeconds ?? durationSec,
+    });
+    checks.push({
+      name: 'technical_evidence',
+      passed: technical.passed,
+      detail: technical.passed
+        ? 'Technical evidence checks passed'
+        : technical.failures.map((f) => f.message).join('; '),
+    });
+    if (!technical.passed) {
+      for (const failure of technical.failures) {
+        blockingDefects.push({
+          beatId: failure.sceneId,
+          category: failure.code,
+          severity: 'blocking',
+          repairTarget: failure.code === 'overlay_caption_overlap' ? 'card' : 'still',
+          timestampSec: failure.timestampSeconds ?? 0,
+          detail: failure.message,
+        });
+      }
+    }
+  }
+
+  return {
+    report: { passed: blockingDefects.length === 0, checks },
+    blockingDefects,
+    audioDefects,
+    durationSec,
+  };
+}
+
+async function encode720pReviewProxy(srcPath: string, dstPath: string): Promise<void> {
+  await execFileAsync(env.FFMPEG_PATH, [
+    '-y',
+    '-i',
+    srcPath,
+    '-vf',
+    'scale=-2:720',
+    '-c:v',
+    'libx264',
+    '-preset',
+    'veryfast',
+    '-crf',
+    '28',
+    '-c:a',
+    'aac',
+    '-b:a',
+    '128k',
+    dstPath,
+  ]);
+}
+
+async function extractMp4Segment(srcPath: string, dstPath: string, startSec: number, endSec: number): Promise<void> {
+  await execFileAsync(env.FFMPEG_PATH, [
+    '-y',
+    '-ss',
+    startSec.toFixed(3),
+    '-to',
+    endSec.toFixed(3),
+    '-i',
+    srcPath,
+    '-c',
+    'copy',
+    '-avoid_negative_ts',
+    'make_zero',
+    dstPath,
+  ]);
+}
+
+type ChapterGroup = {
+  startSec: number;
+  endSec: number;
+  chapters: Array<{ chapterIndex: number; title: string; startSec: number; endSec: number }>;
+  beats: BeatTimingExpectation[];
+};
+
+export function groupChaptersForChunkedReview(
+  chapters: Array<{ chapterIndex: number; title: string; startSec: number; endSec: number }>,
+  beatTimings: BeatTimingExpectation[],
+  maxChunkDurationSec: number = CHAPTER_CHUNK_MAX_DURATION_SEC,
+): ChapterGroup[] {
+  if (chapters.length === 0) return [];
+  const groups: ChapterGroup[] = [];
+  let current: ChapterGroup | null = null;
+
+  for (const ch of chapters) {
+    if (!current || (ch.endSec - current.startSec > maxChunkDurationSec && current.chapters.length > 0)) {
+      if (current) groups.push(current);
+      current = {
+        startSec: ch.startSec,
+        endSec: ch.endSec,
+        chapters: [ch],
+        beats: [],
+      };
+    } else {
+      current.endSec = ch.endSec;
+      current.chapters.push(ch);
+    }
+  }
+  if (current) groups.push(current);
+
+  for (const group of groups) {
+    const chapterSet = new Set(group.chapters.map((c) => c.chapterIndex));
+    group.beats = beatTimings.filter((b) => chapterSet.has(b.chapterIndex));
+  }
+  return groups;
+}
+
+function buildCriticUserPrompt(params: {
+  bible: ProductionBible;
+  scriptText: string;
+  beatTimings: BeatTimingExpectation[];
+  chapters: Array<{ chapterIndex: number; title: string; startSec: number; endSec: number }>;
+  timeOffsetSec: number;
+  durationSec: number;
+}): string {
+  const lines = [
+    '<video-context>',
+    JSON.stringify(
+      {
+        runId: params.bible.runId,
+        targetSeconds: params.bible.targetSeconds,
+        clipDurationSec: Number(params.durationSec.toFixed(2)),
+        clipGlobalStartSec: Number(params.timeOffsetSec.toFixed(2)),
+        hookParadox: params.bible.storyArchitecture?.hookParadox,
+        centralQuestion: params.bible.storyArchitecture?.centralQuestion,
+      },
+      null,
+      2,
+    ),
+    '</video-context>',
+  ];
+
+  if (params.chapters.length > 0) {
+    lines.push(
+      '<chapter-boundaries>',
+      JSON.stringify(
+        params.chapters.map((c) => ({
+          chapterIndex: c.chapterIndex,
+          title: c.title,
+          clipStartSec: Number(Math.max(0, c.startSec - params.timeOffsetSec).toFixed(2)),
+          clipEndSec: Number(Math.max(0, c.endSec - params.timeOffsetSec).toFixed(2)),
+          globalStartSec: Number(c.startSec.toFixed(2)),
+          globalEndSec: Number(c.endSec.toFixed(2)),
+        })),
+        null,
+        2,
+      ),
+      '</chapter-boundaries>',
+    );
+  }
+
+  if (params.beatTimings.length > 0) {
+    lines.push(
+      '<beats-context>',
+      JSON.stringify(
+        params.beatTimings.map((b) => ({
+          beatId: b.beatId,
+          chapterIndex: b.chapterIndex,
+          clipStartSec: Number(Math.max(0, b.startSec - params.timeOffsetSec).toFixed(2)),
+          clipEndSec: Number(Math.max(0, b.endSec - params.timeOffsetSec).toFixed(2)),
+          visualStrategy: b.visualStrategy,
+          clauseText: b.clauseText,
+          expectedVisual: b.expectedVisual,
+        })),
+        null,
+        2,
+      ),
+      '</beats-context>',
+    );
+  }
+
+  if (params.scriptText.trim()) {
+    lines.push('<script-data>', params.scriptText, '</script-data>');
+  }
+
+  return lines.join('\n\n');
+}
+
+function normalizeCriticDefects(
+  rawDefects: z.infer<typeof GeminiCriticDefectSchema>[],
+  beatTimings: BeatTimingExpectation[],
+  timeOffsetSec: number,
+): MultimodalCriticDefect[] {
+  const validBeatMap = new Map(beatTimings.map((b) => [b.beatId, b]));
+  return rawDefects.map((d) => {
+    const globalTimestamp = Number((d.timestampSec + timeOffsetSec).toFixed(2));
+    const globalEnd = typeof d.endSec === 'number' ? Number((d.endSec + timeOffsetSec).toFixed(2)) : undefined;
+    const directBeat = d.beatId ? validBeatMap.get(d.beatId) : undefined;
+    const resolved = directBeat
+      ? { beatId: directBeat.beatId, chapterIndex: directBeat.chapterIndex }
+      : resolveBeatIdForTimestamp(globalTimestamp, beatTimings);
+    return {
+      ...(resolved.beatId ? { beatId: resolved.beatId } : {}),
+      ...(typeof (d.chapterIndex ?? resolved.chapterIndex) === 'number'
+        ? { chapterIndex: d.chapterIndex ?? resolved.chapterIndex }
+        : {}),
+      timestampSec: globalTimestamp,
+      ...(globalEnd !== undefined ? { endSec: globalEnd } : {}),
+      category: d.category,
+      severity: d.severity,
+      repairTarget: d.repairTarget,
+      detail: d.detail,
+      ...(d.fixGuidance ? { fixGuidance: d.fixGuidance } : {}),
+    };
+  });
+}
+
+function normalizeDimensionScores(raw: Record<string, number>): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const key of CRITIC_DIMENSION_KEYS) {
+    const val = raw[key];
+    out[key] = typeof val === 'number' && Number.isFinite(val) ? Math.min(10, Math.max(1, val)) : 5;
+  }
+  return out;
+}
+
+export function mergeChunkCriticResults(
+  chunks: Array<{
+    parsed: z.infer<typeof GeminiCriticResponseSchema>;
+    beatTimings: BeatTimingExpectation[];
+    timeOffsetSec: number;
+    costUsd: number;
+    model: string;
+  }>,
+  proxyUsed: boolean,
+): MultimodalCriticVerdict {
+  const allDefects: MultimodalCriticDefect[] = [];
+  const scoreSums: Record<string, number> = {};
+  const rationales: string[] = [];
+  let hasRewrite = false;
+  let totalCostUsd = 0;
+
+  for (const ch of chunks) {
+    totalCostUsd += ch.costUsd;
+    rationales.push(ch.parsed.rationale);
+    if (ch.parsed.verdict === 'rewrite') hasRewrite = true;
+    const scores = normalizeDimensionScores(ch.parsed.dimensionScores);
+    for (const key of CRITIC_DIMENSION_KEYS) {
+      scoreSums[key] = (scoreSums[key] ?? 0) + scores[key];
+    }
+    allDefects.push(...normalizeCriticDefects(ch.parsed.defects, ch.beatTimings, ch.timeOffsetSec));
+  }
+
+  const avgScores: Record<string, number> = {};
+  for (const key of CRITIC_DIMENSION_KEYS) {
+    avgScores[key] = Number((scoreSums[key] / Math.max(1, chunks.length)).toFixed(2));
+  }
+
+  const blockingCount = allDefects.filter((d) => d.severity === 'blocking').length;
+  const overallPass = blockingCount === 0 && chunks.every((c) => c.parsed.overallPass);
+  const verdict: MultimodalCriticVerdict['verdict'] = overallPass
+    ? 'pass'
+    : hasRewrite
+      ? 'rewrite'
+      : 'surgical_fix';
+
+  return {
+    verdict,
+    overallPass,
+    rationale: rationales.join(' | '),
+    dimensionScores: avgScores,
+    defects: allDefects,
+    model: chunks[0]?.model,
+    costUsd: Number(totalCostUsd.toFixed(6)),
+    deterministicPassed: true,
+    proxyUsed,
+    chunkedReview: chunks.length > 1,
+    evaluatedAt: new Date().toISOString(),
+  };
+}
+
+function recordBibleReports(
+  bible: ProductionBible,
+  deterministic: DeterministicQualityReport,
+  verdict: MultimodalCriticVerdict,
+  mutateBible: boolean,
+): void {
+  if (!mutateBible) return;
+  bible.qaReports = {
+    deterministic,
+    multimodalVerdicts: [...(bible.qaReports?.multimodalVerdicts ?? []), verdict],
+    repairHistory: bible.qaReports?.repairHistory ?? [],
+  };
+}
+
+function isPayloadTooLargeError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const ctx = (error as { context?: { statusCode?: number; recoveryKind?: string } }).context;
+  return ctx?.statusCode === 413 || ctx?.recoveryKind === 'payload_too_large';
+}
+
+export async function evaluateExplainerVideo(
+  bible: ProductionBible,
+  mp4Path: string,
+  options: EvaluateExplainerVideoOptions = {},
+): Promise<EvaluateExplainerVideoResult> {
+  const mutateBible = options.mutateBible ?? true;
+
+  // 1. Zero-cost deterministic pre-gate (blocks broken renders at $0 LLM cost)
+  const gate = await runMultimodalDeterministicGate(bible, mp4Path, options);
+  if (!gate.report.passed) {
+    const failedNames = gate.report.checks.filter((c) => !c.passed).map((c) => `${c.name}: ${c.detail ?? 'failed'}`);
+    const verdict: MultimodalCriticVerdict = {
+      verdict: gate.blockingDefects.some((d) => d.repairTarget === 'pacing') ? 'rewrite' : 'surgical_fix',
+      overallPass: false,
+      rationale: `Deterministic pre-gate blocked Gemini review ($0.00): ${failedNames.join('; ')}`,
+      defects: gate.blockingDefects,
+      costUsd: 0,
+      deterministicPassed: false,
+      proxyUsed: false,
+      evaluatedAt: new Date().toISOString(),
+    };
+    recordBibleReports(bible, gate.report, verdict, mutateBible);
+    return {
+      verdict,
+      deterministic: gate.report,
+      deterministicBlockingDefects: gate.blockingDefects,
+      audioDefects: gate.audioDefects,
+      llmCalls: [],
+      totalCostUsd: 0,
+    };
+  }
+
+  // 2. Stub short-circuit (for --stub / --render-only zero-spend runs)
+  if (options.stub) {
+    const verdict: MultimodalCriticVerdict = {
+      verdict: 'stub_pass',
+      overallPass: true,
+      rationale: 'Deterministic pre-gate passed; stub mode skipped Gemini Video+Audio review ($0.00).',
+      defects: [],
+      costUsd: 0,
+      deterministicPassed: true,
+      proxyUsed: false,
+      evaluatedAt: new Date().toISOString(),
+    };
+    recordBibleReports(bible, gate.report, verdict, mutateBible);
+    return {
+      verdict,
+      deterministic: gate.report,
+      deterministicBlockingDefects: [],
+      audioDefects: gate.audioDefects,
+      llmCalls: [],
+      totalCostUsd: 0,
+    };
+  }
+
+  // 3. Prepare beat timings & chapter boundaries
+  const { scriptText } = extractScriptAndAudioContext(bible, options);
+  const beatTimings = buildBeatTimingExpectations(bible, options.sceneMapping);
+  const narrationSegments = (bible.renderedAssets?.narrationSegments ?? []) as Array<{
+    chapterIndex?: number;
+    title?: string;
+    startSec?: number;
+    endSec?: number;
+  }>;
+  const chapterTimings = narrationSegments
+    .filter((s) => typeof s.startSec === 'number' && typeof s.endSec === 'number')
+    .map((s, idx) => ({
+      chapterIndex: s.chapterIndex ?? idx,
+      title: s.title ?? `Chapter ${(s.chapterIndex ?? idx) + 1}`,
+      startSec: s.startSec!,
+      endSec: s.endSec!,
+    }));
+
+  const tempFilesToClean: string[] = [];
+  const llmCalls: LLMResponse[] = [];
+  let proxyUsed = false;
+  let reviewMp4Path = mp4Path;
+
+  try {
+    const stat = await fs.stat(mp4Path);
+    const proxyThreshold = options.reviewProxyThresholdBytes ?? DEFAULT_REVIEW_PROXY_THRESHOLD_BYTES;
+    if (stat.size > proxyThreshold || stat.size > MAX_GEMINI_FILE_BYTES) {
+      const proxyPath = path.join(os.tmpdir(), `critic-proxy-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp4`);
+      tempFilesToClean.push(proxyPath);
+      await encode720pReviewProxy(mp4Path, proxyPath);
+      reviewMp4Path = proxyPath;
+      proxyUsed = true;
+    }
+
+    const system = buildMultimodalVideoCriticPrompt({
+      direction: options.direction,
+      visualStyle: bible.channelProfile.visual?.stylePrompt ?? null,
+      visualNegativePrompt: bible.channelProfile.visual?.negativePrompt ?? null,
+      hasBeatPlan: beatTimings.length > 0,
+    });
+
+    const singlePassMaxSec = options.singlePassMaxDurationSec ?? SINGLE_PASS_MAX_DURATION_SEC;
+    const chapterGroups =
+      gate.durationSec > singlePassMaxSec && chapterTimings.length > 1
+        ? groupChaptersForChunkedReview(chapterTimings, beatTimings)
+        : [];
+
+    const runPass = async (passParams: {
+      videoFilePath: string;
+      chapters: Array<{ chapterIndex: number; title: string; startSec: number; endSec: number }>;
+      beats: BeatTimingExpectation[];
+      timeOffsetSec: number;
+      durationSec: number;
+    }) => {
+      const userPrompt = buildCriticUserPrompt({
+        bible,
+        scriptText,
+        beatTimings: passParams.beats,
+        chapters: passParams.chapters,
+        timeOffsetSec: passParams.timeOffsetSec,
+        durationSec: passParams.durationSec,
+      });
+
+      const invokeJson = (filePath: string): Promise<CallLLMJsonResult<z.infer<typeof GeminiCriticResponseSchema>>> =>
+        callLLMJson({
+          purpose: 'multimodal-video-critic',
+          retryGuard: options.retryGuard,
+          schema: GeminiCriticResponseSchema,
+          system,
+          messages: [
+            {
+              role: 'user',
+              content: userPrompt,
+              attachments: [{ mediaType: 'video/mp4', filePath }],
+            },
+          ],
+        });
+
+      let jsonRes: CallLLMJsonResult<z.infer<typeof GeminiCriticResponseSchema>>;
+      try {
+        jsonRes = await invokeJson(passParams.videoFilePath);
+      } catch (error) {
+        if (!proxyUsed && isPayloadTooLargeError(error)) {
+          const fallbackProxy = path.join(
+            os.tmpdir(),
+            `critic-413-proxy-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp4`,
+          );
+          tempFilesToClean.push(fallbackProxy);
+          await encode720pReviewProxy(passParams.videoFilePath, fallbackProxy);
+          proxyUsed = true;
+          jsonRes = await invokeJson(fallbackProxy);
+        } else {
+          throw error;
+        }
+      }
+
+      llmCalls.push(...jsonRes.calls);
+      if (!jsonRes.ok) {
+        throw new Error(`Multimodal Video Critic returned unusable JSON: ${jsonRes.reason}`);
+      }
+      const passCostUsd = jsonRes.calls.reduce((sum, c) => sum + Number(c.costUsd ?? 0), 0);
+      const model = jsonRes.calls[jsonRes.calls.length - 1]?.model ?? 'gemini-2.5-pro';
+      return {
+        parsed: jsonRes.value,
+        beatTimings: passParams.beats,
+        timeOffsetSec: passParams.timeOffsetSec,
+        costUsd: passCostUsd,
+        model,
+      };
+    };
+
+    const chunkResults = [];
+    if (chapterGroups.length > 1) {
+      for (let gi = 0; gi < chapterGroups.length; gi += 1) {
+        const grp = chapterGroups[gi];
+        const segPath = path.join(
+          os.tmpdir(),
+          `critic-chunk-${gi}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp4`,
+        );
+        tempFilesToClean.push(segPath);
+        await extractMp4Segment(reviewMp4Path, segPath, grp.startSec, grp.endSec);
+        chunkResults.push(
+          await runPass({
+            videoFilePath: segPath,
+            chapters: grp.chapters,
+            beats: grp.beats,
+            timeOffsetSec: grp.startSec,
+            durationSec: grp.endSec - grp.startSec,
+          }),
+        );
+      }
+    } else {
+      chunkResults.push(
+        await runPass({
+          videoFilePath: reviewMp4Path,
+          chapters: chapterTimings,
+          beats: beatTimings,
+          timeOffsetSec: 0,
+          durationSec: gate.durationSec,
+        }),
+      );
+    }
+
+    const verdict = mergeChunkCriticResults(chunkResults, proxyUsed);
+    recordBibleReports(bible, gate.report, verdict, mutateBible);
+
+    return {
+      verdict,
+      deterministic: gate.report,
+      deterministicBlockingDefects: [],
+      audioDefects: gate.audioDefects,
+      llmCalls,
+      totalCostUsd: verdict.costUsd ?? 0,
+    };
+  } finally {
+    await Promise.allSettled(tempFilesToClean.map((p) => fs.unlink(p)));
+  }
+}
