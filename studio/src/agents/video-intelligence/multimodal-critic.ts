@@ -9,7 +9,7 @@ import type { ResolvedDirection } from '../../channel-profile/resolve';
 import { callLLMJson, type CallLLMJsonResult } from '../../llm/json';
 import { MAX_GEMINI_FILE_BYTES, type LLMResponse, type RetryGuard } from '../../llm';
 import type { TranscriptSegment } from '../../media';
-import { buildMultimodalVideoCriticPrompt } from '../../prompts/system-prompts';
+import { buildMultimodalVideoCriticPrompt, buildReferenceTelemetryPrompt } from '../../prompts/system-prompts';
 import { summarizeEditorialCard } from '../video-generation/scene-mapping';
 import { audioTimelineProblem, probeAudioTimeline } from '../video-generation/audio-guards';
 import { qualityProfileFor } from '../video-generation/quality-spec';
@@ -23,6 +23,15 @@ import {
   type ProductionBible,
   type VisualPlanBeat,
 } from '../../types/production-bible';
+import {
+  canonicalizeYouTubeUrl,
+  extractYouTubeVideoId,
+  isYouTubeUrl,
+  loadReferenceBenchmarkProfile,
+  ReferenceTelemetryExtractionSchema,
+  type ReferenceBenchmarkProfile,
+  type ReferenceTelemetry,
+} from './calibration';
 import { runAudioQa, probeVolumeStats, type AudioDefect } from './audio-qa';
 import { runTechnicalEvidenceChecks, type EvidenceSceneMapping } from './evidence';
 import { hardFailureReason, measureQualityMetrics } from './quality-metrics';
@@ -48,11 +57,24 @@ export const GeminiCriticDefectSchema = z.object({
   fixGuidance: z.string().optional(),
 });
 
+export const GeminiCriticDimensionScoresSchema = z.object({
+  hookPull: z.number().min(1).max(10),
+  visualNarrationSync: z.number().min(1).max(10),
+  visualConsistency: z.number().min(1).max(10),
+  motionQuality: z.number().min(1).max(10),
+  cardLegibility: z.number().min(1).max(10),
+  narrationProsody: z.number().min(1).max(10),
+  musicSfxBalance: z.number().min(1).max(10),
+  pacingVariety: z.number().min(1).max(10),
+  factualConsistency: z.number().min(1).max(10),
+  overallCoherence: z.number().min(1).max(10),
+});
+
 export const GeminiCriticResponseSchema = z.object({
   verdict: z.enum(['pass', 'surgical_fix', 'rewrite']),
   overallPass: z.boolean(),
   rationale: z.string().min(1),
-  dimensionScores: z.record(z.string(), z.number().min(1).max(10)),
+  dimensionScores: GeminiCriticDimensionScoresSchema,
   defects: z.array(GeminiCriticDefectSchema).default([]),
 });
 
@@ -79,6 +101,10 @@ export type EvaluateExplainerVideoOptions = {
   enforceLongShotPacing?: boolean;
   /** Skip strict 7AI render spec gates (1080p/30fps/-14 LUFS/narration match) — used ONLY when calibrating external human reference YouTube downloads. */
   skipRenderSpecChecks?: boolean;
+  /** Optional public YouTube URL to evaluate directly via Gemini fileUri without local .mp4 download. */
+  youtubeUrl?: string;
+  /** Optional ReferenceBenchmarkProfile priors; auto-loads studio/data/calibration/reference-benchmark-profile.json when omitted. Pass null to disable. */
+  referenceProfile?: ReferenceBenchmarkProfile | null;
   /** Override byte threshold above which a lightweight 720p review proxy is transcoded. */
   reviewProxyThresholdBytes?: number;
   /** Override duration threshold (seconds) above which multi-chapter chunking is used. */
@@ -205,6 +231,26 @@ export async function runMultimodalDeterministicGate(
   audioDefects: AudioDefect[];
   durationSec: number;
 }> {
+  const youtubeTarget = options.youtubeUrl ?? (isYouTubeUrl(mp4Path) ? mp4Path : undefined);
+  if (youtubeTarget) {
+    const canonical = canonicalizeYouTubeUrl(youtubeTarget);
+    return {
+      report: {
+        passed: true,
+        checks: [
+          {
+            name: 'remote_youtube_target',
+            passed: true,
+            detail: `Remote YouTube calibration target (${canonical}); skipped local ffprobe/ebur128/audio-hole checks.`,
+          },
+        ],
+      },
+      blockingDefects: [],
+      audioDefects: [],
+      durationSec: bible.targetSeconds,
+    };
+  }
+
   const checks: DeterministicQualityReport['checks'] = [];
   const blockingDefects: MultimodalCriticDefect[] = [];
   const videoKind = options.videoKind ?? 'long';
@@ -223,6 +269,9 @@ export async function runMultimodalDeterministicGate(
   const durationSec = metrics.durationSeconds ?? 0;
 
   if (!options.skipRenderSpecChecks) {
+    const hasPlannedScenes = Boolean(
+      options.sceneMapping?.scenes.length || bible.visualPlan?.beats.length,
+    );
     const hardErr = hardFailureReason(
       metrics,
       profile,
@@ -230,7 +279,7 @@ export async function runMultimodalDeterministicGate(
         videoSeconds: durationSec,
         narrationSeconds: options.narrationSeconds,
       },
-      { enforceLongShotPacing: options.enforceLongShotPacing ?? false },
+      { enforceLongShotPacing: options.enforceLongShotPacing ?? (videoKind === 'long' && hasPlannedScenes) },
     );
     const streamPassed = hardErr === null || hardErr.startsWith('Loudness');
     checks.push({
@@ -240,10 +289,11 @@ export async function runMultimodalDeterministicGate(
     });
     if (!streamPassed && hardErr) {
       const isDuration = hardErr.includes('Duration') || hardErr.includes('narration');
+      const isShotHold = hardErr.includes('Longest AI still shot');
       blockingDefects.push({
-        category: isDuration ? 'duration_mismatch' : 'stream_spec_error',
+        category: isDuration ? 'duration_mismatch' : isShotHold ? 'pacing_hold_exceeded' : 'stream_spec_error',
         severity: 'blocking',
-        repairTarget: isDuration ? 'pacing' : 'video_clip',
+        repairTarget: isDuration || isShotHold ? 'pacing' : 'video_clip',
         timestampSec: 0,
         detail: hardErr,
       });
@@ -487,6 +537,7 @@ function buildCriticUserPrompt(params: {
   chapters: Array<{ chapterIndex: number; title: string; startSec: number; endSec: number }>;
   timeOffsetSec: number;
   durationSec: number;
+  referenceProfile?: ReferenceBenchmarkProfile | null;
 }): string {
   const lines = [
     '<video-context>',
@@ -541,6 +592,25 @@ function buildCriticUserPrompt(params: {
         2,
       ),
       '</beats-context>',
+    );
+  }
+
+  if (params.referenceProfile) {
+    lines.push(
+      '<reference-benchmark-priors>',
+      JSON.stringify(
+        {
+          sampleCount: params.referenceProfile.sampleCount,
+          hookFirst30s: params.referenceProfile.aggregate.hookFirst30s,
+          pacing: params.referenceProfile.aggregate.pacing,
+          visualMixPercent: params.referenceProfile.aggregate.visualMixPercent,
+          audioAndNarration: params.referenceProfile.aggregate.audioAndNarration,
+          qualityPriors: params.referenceProfile.aggregate.qualityPriors,
+        },
+        null,
+        2,
+      ),
+      '</reference-benchmark-priors>',
     );
   }
 
@@ -719,7 +789,16 @@ export async function evaluateExplainerVideo(
     };
   }
 
-  // 3. Prepare beat timings & chapter boundaries
+  // 3. Prepare beat timings, chapter boundaries, & optional ReferenceBenchmarkProfile priors
+  const remoteYoutubeUrl =
+    options.youtubeUrl || isYouTubeUrl(mp4Path)
+      ? canonicalizeYouTubeUrl(options.youtubeUrl ?? mp4Path)
+      : undefined;
+  const referenceProfile =
+    options.referenceProfile === undefined
+      ? await loadReferenceBenchmarkProfile().catch(() => null)
+      : options.referenceProfile;
+
   const { scriptText } = extractScriptAndAudioContext(bible, options);
   const beatTimings = buildBeatTimingExpectations(bible, options.sceneMapping);
   const narrationSegments = (bible.renderedAssets?.narrationSegments ?? []) as Array<{
@@ -743,14 +822,16 @@ export async function evaluateExplainerVideo(
   let reviewMp4Path = mp4Path;
 
   try {
-    const stat = await fs.stat(mp4Path);
-    const proxyThreshold = options.reviewProxyThresholdBytes ?? DEFAULT_REVIEW_PROXY_THRESHOLD_BYTES;
-    if (stat.size > proxyThreshold || stat.size > MAX_GEMINI_FILE_BYTES) {
-      const proxyPath = path.join(os.tmpdir(), `critic-proxy-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp4`);
-      tempFilesToClean.push(proxyPath);
-      await encode720pReviewProxy(mp4Path, proxyPath);
-      reviewMp4Path = proxyPath;
-      proxyUsed = true;
+    if (!remoteYoutubeUrl) {
+      const stat = await fs.stat(mp4Path);
+      const proxyThreshold = options.reviewProxyThresholdBytes ?? DEFAULT_REVIEW_PROXY_THRESHOLD_BYTES;
+      if (stat.size > proxyThreshold || stat.size > MAX_GEMINI_FILE_BYTES) {
+        const proxyPath = path.join(os.tmpdir(), `critic-proxy-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp4`);
+        tempFilesToClean.push(proxyPath);
+        await encode720pReviewProxy(mp4Path, proxyPath);
+        reviewMp4Path = proxyPath;
+        proxyUsed = true;
+      }
     }
 
     const system = buildMultimodalVideoCriticPrompt({
@@ -762,12 +843,13 @@ export async function evaluateExplainerVideo(
 
     const singlePassMaxSec = options.singlePassMaxDurationSec ?? SINGLE_PASS_MAX_DURATION_SEC;
     const chapterGroups =
-      gate.durationSec > singlePassMaxSec && chapterTimings.length > 1
+      !remoteYoutubeUrl && gate.durationSec > singlePassMaxSec && chapterTimings.length > 1
         ? groupChaptersForChunkedReview(chapterTimings, beatTimings)
         : [];
 
     const runPass = async (passParams: {
-      videoFilePath: string;
+      videoFilePath?: string;
+      videoFileUri?: string;
       chapters: Array<{ chapterIndex: number; title: string; startSec: number; endSec: number }>;
       beats: BeatTimingExpectation[];
       timeOffsetSec: number;
@@ -780,9 +862,10 @@ export async function evaluateExplainerVideo(
         chapters: passParams.chapters,
         timeOffsetSec: passParams.timeOffsetSec,
         durationSec: passParams.durationSec,
+        referenceProfile,
       });
 
-      const invokeJson = (filePath: string): Promise<CallLLMJsonResult<z.infer<typeof GeminiCriticResponseSchema>>> =>
+      const invokeJson = (attachment: { mediaType: string; filePath: string } | { mediaType: string; fileUri: string }): Promise<CallLLMJsonResult<z.infer<typeof GeminiCriticResponseSchema>>> =>
         callLLMJson({
           purpose: 'multimodal-video-critic',
           retryGuard: options.retryGuard,
@@ -792,26 +875,31 @@ export async function evaluateExplainerVideo(
             {
               role: 'user',
               content: userPrompt,
-              attachments: [{ mediaType: 'video/mp4', filePath }],
+              attachments: [attachment],
             },
           ],
         });
 
       let jsonRes: CallLLMJsonResult<z.infer<typeof GeminiCriticResponseSchema>>;
-      try {
-        jsonRes = await invokeJson(passParams.videoFilePath);
-      } catch (error) {
-        if (!proxyUsed && isPayloadTooLargeError(error)) {
-          const fallbackProxy = path.join(
-            os.tmpdir(),
-            `critic-413-proxy-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp4`,
-          );
-          tempFilesToClean.push(fallbackProxy);
-          await encode720pReviewProxy(passParams.videoFilePath, fallbackProxy);
-          proxyUsed = true;
-          jsonRes = await invokeJson(fallbackProxy);
-        } else {
-          throw error;
+      if (passParams.videoFileUri) {
+        jsonRes = await invokeJson({ mediaType: 'video/mp4', fileUri: passParams.videoFileUri });
+      } else {
+        const localFilePath = passParams.videoFilePath!;
+        try {
+          jsonRes = await invokeJson({ mediaType: 'video/mp4', filePath: localFilePath });
+        } catch (error) {
+          if (!proxyUsed && isPayloadTooLargeError(error)) {
+            const fallbackProxy = path.join(
+              os.tmpdir(),
+              `critic-413-proxy-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp4`,
+            );
+            tempFilesToClean.push(fallbackProxy);
+            await encode720pReviewProxy(localFilePath, fallbackProxy);
+            proxyUsed = true;
+            jsonRes = await invokeJson({ mediaType: 'video/mp4', filePath: fallbackProxy });
+          } else {
+            throw error;
+          }
         }
       }
 
@@ -831,7 +919,17 @@ export async function evaluateExplainerVideo(
     };
 
     const chunkResults = [];
-    if (chapterGroups.length > 1) {
+    if (remoteYoutubeUrl) {
+      chunkResults.push(
+        await runPass({
+          videoFileUri: remoteYoutubeUrl,
+          chapters: chapterTimings,
+          beats: beatTimings,
+          timeOffsetSec: 0,
+          durationSec: gate.durationSec,
+        }),
+      );
+    } else if (chapterGroups.length > 1) {
       for (let gi = 0; gi < chapterGroups.length; gi += 1) {
         const grp = chapterGroups[gi];
         const segPath = path.join(
@@ -876,4 +974,40 @@ export async function evaluateExplainerVideo(
   } finally {
     await Promise.allSettled(tempFilesToClean.map((p) => fs.unlink(p)));
   }
+}
+
+export async function extractReferenceTelemetryFromYouTube(params: {
+  id: string;
+  youtubeUrl: string;
+  title: string;
+  topic: string;
+  retryGuard?: RetryGuard;
+}): Promise<ReferenceTelemetry> {
+  const canonicalUrl = canonicalizeYouTubeUrl(params.youtubeUrl);
+  const videoId = extractYouTubeVideoId(canonicalUrl)!;
+  const jsonRes = await callLLMJson({
+    purpose: 'multimodal-video-critic',
+    retryGuard: params.retryGuard,
+    schema: ReferenceTelemetryExtractionSchema,
+    system: buildReferenceTelemetryPrompt(),
+    messages: [
+      {
+        role: 'user',
+        content: `<reference-context>\n${JSON.stringify({ id: params.id, title: params.title, topic: params.topic, url: canonicalUrl })}\n</reference-context>`,
+        attachments: [{ mediaType: 'video/mp4', fileUri: canonicalUrl }],
+      },
+    ],
+  });
+  if (!jsonRes.ok) {
+    throw new Error(`Reference telemetry extraction failed for ${params.id} (${canonicalUrl}): ${jsonRes.reason}`);
+  }
+  const costUsd = jsonRes.calls.reduce((sum, c) => sum + Number(c.costUsd ?? 0), 0);
+  return {
+    ...jsonRes.value,
+    id: params.id,
+    url: canonicalUrl,
+    videoId,
+    title: params.title,
+    costUsd: Number(costUsd.toFixed(6)),
+  };
 }

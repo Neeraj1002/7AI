@@ -59,6 +59,7 @@ export type TranscribeOptions = {
   provider?: MediaProvider;
   model?: string;
   languageCode?: string;
+  allowFallbackToOpenAi?: boolean;
 };
 
 export type SfxPromptKind =

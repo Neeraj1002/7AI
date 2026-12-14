@@ -201,6 +201,8 @@ const EnvSchema = z.object({
     (val) => {
       const primary = typeof val === 'string' ? val.trim() : '';
       if (primary) return primary;
+      const labsAlias = typeof process.env.ELEVENLABS_KEY === 'string' ? process.env.ELEVENLABS_KEY.trim() : '';
+      if (labsAlias) return labsAlias;
       const alias = typeof process.env.ELEVENLAB_KEY === 'string' ? process.env.ELEVENLAB_KEY.trim() : '';
       return alias;
     },

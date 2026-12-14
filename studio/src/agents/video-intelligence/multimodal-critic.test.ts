@@ -36,12 +36,16 @@ vi.mock('../../llm/json', async (orig) => ({
 
 import {
   evaluateExplainerVideo,
+  extractReferenceTelemetryFromYouTube,
   groupChaptersForChunkedReview,
   mergeChunkCriticResults,
   resolveBeatIdForTimestamp,
 } from './multimodal-critic';
-import { buildMultimodalVideoCriticPrompt } from '../../prompts/system-prompts';
+import { buildMultimodalVideoCriticPrompt, buildReferenceTelemetryPrompt } from '../../prompts/system-prompts';
 import {
+  aggregateReferenceProfile,
+  CalibrationEntrySchema,
+  canonicalizeYouTubeUrl,
   computeCalibrationReport,
   formatCalibrationSummary,
   matchExpectedDefects,
@@ -391,6 +395,19 @@ describe('Long-form chapter grouping & calibration metrics', () => {
     expect(groups[1].chapters.map((c) => c.chapterIndex)).toEqual([2]);
     expect(groups[2].chapters.map((c) => c.chapterIndex)).toEqual([3]);
 
+    const makeScores = (hookPull: number) => ({
+      hookPull,
+      visualNarrationSync: 7,
+      visualConsistency: 7,
+      motionQuality: 7,
+      cardLegibility: 7,
+      narrationProsody: 7,
+      musicSfxBalance: 7,
+      pacingVariety: 7,
+      factualConsistency: 7,
+      overallCoherence: 7,
+    });
+
     const merged = mergeChunkCriticResults(
       [
         {
@@ -398,7 +415,7 @@ describe('Long-form chapter grouping & calibration metrics', () => {
             verdict: 'pass',
             overallPass: true,
             rationale: 'Chunk 1 ok',
-            dimensionScores: { hookPull: 8 },
+            dimensionScores: makeScores(8),
             defects: [],
           },
           beatTimings: groups[0].beats,
@@ -411,7 +428,7 @@ describe('Long-form chapter grouping & calibration metrics', () => {
             verdict: 'surgical_fix',
             overallPass: false,
             rationale: 'Chunk 2 card overlap',
-            dimensionScores: { hookPull: 6 },
+            dimensionScores: makeScores(6),
             defects: [
               {
                 beatId: null,
@@ -491,5 +508,183 @@ describe('Long-form chapter grouping & calibration metrics', () => {
     expect(report.clipAgreementRate).toBe(1);
     expect(report.humanReferencePassed).toBe(1);
     expect(formatCalibrationSummary(report)).toContain('Gate (>= 85.0% + all human refs pass): PASS');
+  });
+});
+
+describe('YouTube URL fileUri support & ReferenceBenchmarkProfile', () => {
+  it('canonicalizes YouTube URLs and enforces mp4Path XOR youtubeUrl in CalibrationEntrySchema', () => {
+    expect(canonicalizeYouTubeUrl('https://youtu.be/yd1JhZzoS6A?t=12')).toBe(
+      'https://www.youtube.com/watch?v=yd1JhZzoS6A',
+    );
+    expect(canonicalizeYouTubeUrl('https://m.youtube.com/watch?v=VpJ4AjsYp4A&feature=share')).toBe(
+      'https://www.youtube.com/watch?v=VpJ4AjsYp4A',
+    );
+    expect(() => canonicalizeYouTubeUrl('https://example.com/video.mp4')).toThrow(/Invalid YouTube/);
+
+    expect(
+      CalibrationEntrySchema.safeParse({
+        id: 'yt-1',
+        kind: 'human_reference',
+        youtubeUrl: 'https://www.youtube.com/watch?v=yd1JhZzoS6A',
+        title: 'Ref 1',
+        topic: 'Undersea cables',
+        expectedOverallPass: true,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      CalibrationEntrySchema.safeParse({
+        id: 'bad-both',
+        kind: 'human_reference',
+        mp4Path: './a.mp4',
+        youtubeUrl: 'https://www.youtube.com/watch?v=yd1JhZzoS6A',
+        title: 'Ref',
+        topic: 'Topic',
+        expectedOverallPass: true,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      CalibrationEntrySchema.safeParse({
+        id: 'bad-neither',
+        kind: 'failed_cut',
+        title: 'Fail',
+        topic: 'Topic',
+        expectedOverallPass: false,
+      }).success,
+    ).toBe(false);
+  });
+
+  it('evaluates a YouTube URL directly via fileUri without local ffprobe/ebur128 calls and injects ReferenceBenchmarkProfile priors', async () => {
+    const bible = makeBible();
+    const profile = aggregateReferenceProfile([
+      {
+        id: 'ref-1',
+        url: 'https://www.youtube.com/watch?v=yd1JhZzoS6A',
+        videoId: 'yd1JhZzoS6A',
+        title: 'Ref 1',
+        costUsd: 0.04,
+        durationEstimateSec: 420,
+        hookStructure: {
+          openingPattern: 'concrete-paradox',
+          beatCountFirst30s: 7,
+          timeToFirstVisualChangeSec: 2.5,
+          timeToCoreParadoxSec: 12,
+          audioVisualImmediatePull: true,
+        },
+        pacing: {
+          medianShotLengthSec: 4.2,
+          longestStaticHoldSec: 7.0,
+          shotsPerMinute: 14,
+          transitionCadence: 'crisp cuts between scenes, dissolves only on era shifts',
+        },
+        visualMixPercent: {
+          diagramsAndSchematics: 40,
+          motionAndAnimation: 30,
+          mapsAndGeography: 15,
+          archivalOrLiveFootage: 10,
+          editorialCardsAndText: 5,
+        },
+        audioAndMusic: {
+          narrationPaceWpmEstimate: 155,
+          musicDynamicPattern: 'subtle pulse shifting across turns',
+          sfxCadence: 'restrained transition cues',
+          pauseUsage: '0.8s breaths at structural turns',
+        },
+        structuralTakeaways: ['Open with physical scale paradox before definitions.'],
+      },
+    ]);
+
+    mocks.callLLMJson.mockResolvedValueOnce({
+      ok: true,
+      failures: [],
+      calls: [{ model: 'gemini-2.5-pro', costUsd: '0.050000' }],
+      value: {
+        verdict: 'pass',
+        overallPass: true,
+        rationale: 'Strong hook and pacing.',
+        dimensionScores: {
+          hookPull: 9,
+          visualNarrationSync: 9,
+          visualConsistency: 9,
+          motionQuality: 9,
+          cardLegibility: 9,
+          narrationProsody: 9,
+          musicSfxBalance: 9,
+          pacingVariety: 9,
+          factualConsistency: 9,
+          overallCoherence: 9,
+        },
+        defects: [],
+      },
+    });
+
+    const res = await evaluateExplainerVideo(bible, 'https://youtu.be/yd1JhZzoS6A?t=10', {
+      referenceProfile: profile,
+      mutateBible: false,
+    });
+
+    expect(mocks.measureQualityMetrics).not.toHaveBeenCalled();
+    expect(mocks.probeAudioTimeline).not.toHaveBeenCalled();
+    expect(res.deterministic.checks[0].name).toBe('remote_youtube_target');
+    expect(res.verdict.overallPass).toBe(true);
+    const callArg = mocks.callLLMJson.mock.calls[0][0];
+    expect(callArg.messages[0].attachments).toEqual([
+      { mediaType: 'video/mp4', fileUri: 'https://www.youtube.com/watch?v=yd1JhZzoS6A' },
+    ]);
+    expect(callArg.messages[0].content).toContain('<reference-benchmark-priors>');
+    expect(callArg.messages[0].content).toContain('concrete-paradox');
+  });
+
+  it('extracts ReferenceTelemetry via neutral prompt without channel literals', async () => {
+    const prompt = buildReferenceTelemetryPrompt();
+    expect(prompt).not.toMatch(/NIYT|Cold Open|Mexico City|Tenochtitlan|Panama|Netherlands/i);
+
+    mocks.callLLMJson.mockResolvedValueOnce({
+      ok: true,
+      failures: [],
+      calls: [{ model: 'gemini-2.5-pro', costUsd: '0.032000' }],
+      value: {
+        durationEstimateSec: 540,
+        hookStructure: {
+          openingPattern: 'scale-contrast',
+          beatCountFirst30s: 8,
+          timeToFirstVisualChangeSec: 2,
+          timeToCoreParadoxSec: 15,
+          audioVisualImmediatePull: true,
+        },
+        pacing: {
+          medianShotLengthSec: 3.8,
+          longestStaticHoldSec: 6.5,
+          shotsPerMinute: 15,
+          transitionCadence: 'cuts on clauses',
+        },
+        visualMixPercent: {
+          diagramsAndSchematics: 45,
+          motionAndAnimation: 25,
+          mapsAndGeography: 15,
+          archivalOrLiveFootage: 10,
+          editorialCardsAndText: 5,
+        },
+        audioAndMusic: {
+          narrationPaceWpmEstimate: 158,
+          musicDynamicPattern: 'rises on mechanism payoff',
+          sfxCadence: 'subtle mechanical ticks',
+          pauseUsage: 'short pause before reveal',
+        },
+        structuralTakeaways: ['Break explanations into 4s visual beats.'],
+      },
+    });
+
+    const sample = await extractReferenceTelemetryFromYouTube({
+      id: 'ref-test',
+      youtubeUrl: 'https://youtu.be/VpJ4AjsYp4A',
+      title: 'Test Ref',
+      topic: 'Foundation engineering',
+    });
+
+    expect(sample.videoId).toBe('VpJ4AjsYp4A');
+    expect(sample.url).toBe('https://www.youtube.com/watch?v=VpJ4AjsYp4A');
+    expect(sample.costUsd).toBe(0.032);
   });
 });

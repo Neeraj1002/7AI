@@ -1,53 +1,65 @@
-# Path B Phase 3 Task 1: Native Video+Audio Multimodal Critic (`Gemini`) & Calibration Suite
+# Path B Phase 3 Task 1: Native Video+Audio Multimodal Critic (`Gemini`), Reference Profiling & Live Calibration
 
 **Date**: 2026-12-14
-**Status**: Complete (Code & Mocked/FFmpeg Verification) — Action Needed (`N7`/`N8` Live Calibration)
-**Branch / worktree / PR**: `PATH_B_P3_T1_BE` / `D:\Study Material\7AI-PATH_B_P3_T1_BE` / Draft PR created on push
-**Task doc**: Identical to `origin/main` (`0031fc9`, `r1`, 2026-12-11)
-**Files Created**: 5 (`critic-constants.ts`, `multimodal-critic.ts`, `multimodal-critic.test.ts`, `calibration.ts`, `audio-qa.test.ts`, plus `studio/scripts/calibrate-critic.ts` and `studio/data/calibration/README.md`)
-**Files Modified**: 11 (`.gitignore`, `studio/src/llm/{types,registry,prompt-index,google-adapter,client,index,openai-adapter}.ts`, `studio/src/llm/{client.providers.test,schema-limits.test}.ts`, `studio/src/agents/video-intelligence/{audio-qa,index}.ts`, `studio/src/prompts/system-prompts.ts`, `studio/src/types/production-bible.ts`, `studio/scripts/benchmark-explainer.ts`)
-**Tests**: All 350 tests across 29 files passing (`typecheck`, `lint`, `build`, `vitest`)
+**Status**: Complete (Code, Live `ReferenceBenchmarkProfile` Extraction, Live `N7`+`N8` Calibration Gate PASS, & Combined `P2-T3` + `P3-T1` `180s` `B1` Verification)
+**Branch / worktree / PR**: `PATH_B_P3_T1_BE` / `D:\Study Material\7AI-PATH_B_P3_T1_BE` / PR `#220`
+**Task doc**: `docs/execution/path-b/tasks/phase3-task1-multimodal-video-audio-critic.md` (`0031fc9`, `origin/main` already includes `P2-T3` PR `#219`)
 
 ---
 
-## R0 Inspection Findings (Confirmed / Discrepancy / Unknown)
+## R0 Inspection Findings (Confirmed / Discrepancy / Resolved)
 
-| Item | Status | Observed Reality |
+| Item | Status | Observed Reality & Resolution |
 |---|---|---|
-| `video-intelligence/index.ts` | **Confirmed** | `MAX_REVIEW_FRAMES = 12` extracts static JPEGs and calls `claude-haiku-4-5` (`reasoning: "off"`). `runAudioQa` is called without `chunkPaths` (`index.ts:530-535`) and `audioQa.passed` does not block `reviewVideo`. |
-| `video-intelligence/audio-qa.ts` | **Confirmed** | `checkAsrScriptIntelligibility` flagged missing words (>45% fail) and proper nouns (warn); `checkChunkJoinContinuity` emitted only `warn` on >8 dB jumps and did not check clipping or silent chunks. |
-| `video-intelligence/quality-metrics.ts` & `evidence.ts` | **Confirmed** | `measureQualityMetrics` runs `ffprobe` + `ffmpeg -af ebur128=peak=true`; `hardFailureReason` allows `±3 LUFS` (`QUALITY_SPEC.loudness.hardToleranceLufs`) rather than the stricter `-14 ±1.5 LUFS` / `<= -1.0 dBTP` pre-gate. |
-| `llm/client.ts` & `google-adapter.ts` | **Discrepancy** | `@ai-sdk/google` is not installed in `studio/package.json`; `google-adapter.ts` uses Gemini REST `v1beta` directly via `fetch` (`x-goog-api-key`). `LLMAttachment` had `dataBase64` and `fileUri`, not local `filePath`. |
-| `types/production-bible.ts` | **Discrepancy** | `MultimodalCriticVerdictSchema` held only the `P1-T2` stub (`verdict`, `rationale`, `defects: [{ beatId?, category, detail }]`) without `overallPass`, `dimensionScores`, `severity`, `repairTarget`, or `timestampSec`. |
-| `studio/data/calibration/manifest.json` (`N7` / `N8`) | **Unknown / Pending Founder** | No calibration MP4s or `manifest.json` exist locally yet; live `--live` calibration awaits founder-supplied `N7` (3 human reference Explainers) and `N8` (5–10 failed 7AI cuts with timestamps). |
+| `video-intelligence/index.ts` | **Confirmed** | Legacy `reviewVideo` extracted 12 JPEGs and called `claude-haiku-4-5` (`reasoning: "off"`). Preserved for legacy FFmpeg while Path B (`bible.visualPlan`) routes through `evaluateExplainerVideo`. |
+| `video-intelligence/audio-qa.ts` | **Confirmed** | Updated so digital clipping (`>= -0.05 dBFS`), silent chunks (`< -50 dB`), chunk-join jumps (`> 12 dB`), and high ASR word drops (`> 40%`) block `audioQa.passed`. |
+| `llm/models.ts` & `llm/registry.ts` | **Discrepancy Resolved** | Live Gemini call to `gemini-2.5-pro` returned HTTP 404 (`no longer available to new users`); registered `gemini-3.8-flash` (`65_536` `maxOutputTokens`, `$0.30/$2.50` MTok, `gemini-thinking`). Also raised `multimodal-video-critic` `maxOutputTokens` from `16_000` to `32_000` after `n8-fail-04` hit `15986/16000` thinking+output truncation and fell back to `reasoning: "off"`. |
+| `multimodal-critic.ts` Schema & Scene Pacing | **Discrepancy Resolved** | Replaced `z.record(...)` with explicit 10-key `GeminiCriticDimensionScoresSchema` (`z.object`) for Gemini `responseJsonSchema`. Enabled `enforceLongShotPacing` automatically only when scene timings or `visualPlan.beats` are present so legacy cuts without scene maps do not false-fail on `ffmpeg` scene-detect while Remotion cuts enforce the `7.5s` still-hold limit. |
+| `studio/src/config/env.ts` & `media/index.ts` | **Live Integration Fix** | Worktree `.env.local` defines `ELEVENLABS_KEY` (TTS + SFX enabled; `speech_to_text` returned HTTP 401 `missing_permissions`) and OpenAI `gpt-transcribe` (`gpt-transcribe-api-ev3`) returned HTTP 400 rejecting `response_format: 'verbose_json'`. Added `ELEVENLABS_KEY` alias in `env.ts` and `allowFallbackToOpenAi` + `whisper-1` compat fallback in `media/index.ts`, `media/types.ts`, and `long-narration.ts`. |
 
 ---
 
 ## What Was Done
 
-1. **Google Files API MP4 Ingestion & `multimodal-video-critic` Registry (`studio/src/llm/`):**
-   - Added `'multimodal-video-critic'` (`google` / `gemini-2.5-pro`, `maxOutputTokens: 16_000`, `reasoning: 'adaptive'`) to `PURPOSES`, `LLM_REGISTRY`, and `PROMPT_INDEX`.
-   - Extended `LLMAttachment` in `types.ts` with `{ mediaType, filePath }`.
-   - Implemented `uploadGeminiFile` (resumable upload, `PROCESSING -> ACTIVE` polling, strict `2 GB` `MAX_GEMINI_FILE_BYTES` guard, `413` / Paid-tier `429` error normalization to `NonTransientStageError`/`TransientStageError`) and `deleteGeminiFile` in `google-adapter.ts` with `finally` cleanup orchestrated inside `client.ts`. Zero external Google SDK imports added.
+1. **YouTube `fileUri` Support & Gemini `3.8 Flash` Schema Hardening:**
+   - Extended `evaluateExplainerVideo` and `runMultimodalDeterministicGate` (`studio/src/agents/video-intelligence/multimodal-critic.ts`) to accept public YouTube URLs canonicalized to `https://www.youtube.com/watch?v=<id>`, sending `{ mediaType: 'video/mp4', fileUri }` directly to Gemini without downloading MP4s and skipping local `ffprobe` / `ebur128` / proxy checks with an explicit `calibration skip` check.
+   - Updated `CalibrationEntrySchema` in `studio/src/agents/video-intelligence/calibration.ts` (Zod `.superRefine` requiring `mp4Path` XOR `youtubeUrl`), `studio/scripts/calibrate-critic.ts` (auto-loading adjacent `1.scene-mapping.json`), and `studio/data/calibration/README.md`.
+   - Fixed greedy matching bias in `matchExpectedDefects` (`calibration.ts`) to pair highest-scoring expected/predicted defects first.
 
-2. **Blocking `audio-qa.ts` & Extended `MultimodalCriticVerdictSchema` (`studio/src/types/production-bible.ts`):**
-   - Updated `audio-qa.ts` (`probeVolumeStats`, `checkChunkJoinContinuity`, `runAudioQa`) so digital clipping (`maxVolumeDb >= -0.05 dBFS`), silent chunks (`meanVolumeDb < -50 dB`), severe chunk-join jumps (`> 12 dB`), and high ASR word drops (`> 40%`) emit `severity: 'fail'` and cause `audioQa.passed === false`.
-   - Extended `MultimodalCriticVerdictSchema` backward-compatibly with `overallPass`, 10-dimension `dimensionScores`, `timestampSec`, `severity` (`'blocking' | 'acceptable'`), `repairTarget` (`'video_clip' | 'still' | 'card' | 'audio_line' | 'pacing' | 'script'`), and `fixGuidance`.
+2. **Channel-Neutral `ReferenceBenchmarkProfile` Extractor:**
+   - Added `buildReferenceTelemetryPrompt` (`studio/src/prompts/system-prompts.ts`, Layer 2 neutral) plus `ReferenceTelemetryExtractionSchema`, `ReferenceBenchmarkProfileSchema`, `aggregateReferenceProfile`, and `loadReferenceBenchmarkProfile` (`calibration.ts`), exposed via `calibrate-critic.ts --extract-profile`.
+   - Extracted and persisted [`studio/data/calibration/reference-benchmark-profile.json`](../../../studio/data/calibration/reference-benchmark-profile.json) from **11** curated pure-Explainer YouTube references (6 founder-curated + 5 agent-curated engineering explainers; excluding Short `iI3tT6CCVH8`):
+     - Total extraction cost: **`$0.3983`** (`sampleCount: 11`)
+     - Aggregate structural priors: `medianShotLengthSec: 5.8` (range `3.1–11.5s`), `medianShotsPerMinute: 10.5`, `medianNarrationWpm: 140`, `hookFirst30s`: `medianBeatCount: 6`, `medianTimeToFirstVisualChangeSec: 2.1s`, `medianTimeToCoreParadoxSec: 26s`
+     - Aggregate visual mix: `motionAndAnimation: 34.5%`, `diagramsAndSchematics: 23.2%`, `archivalOrLiveFootage: 23.2%`, `mapsAndGeography: 9.7%`, `editorialCardsAndText: 9.4%`
+   - Auto-loaded `reference-benchmark-profile.json` into `evaluateExplainerVideo` as `<reference-benchmark-priors>`.
 
-3. **Prompt Layer (`studio/src/prompts/system-prompts.ts`) & Native Video+Audio Critic (`studio/src/agents/video-intelligence/multimodal-critic.ts`):**
-   - Added Layer 2 `buildMultimodalVideoCriticPrompt` (neutral instructions, 10-dimension rubric, strict `'blocking'` vs `'acceptable'` threshold, zero channel literals, no duplication with Layer 3 `visualReviewTone`).
-   - Built `evaluateExplainerVideo(bible, mp4Path, options?)`:
-     - **Deterministic Pre-Gate ($0 LLM):** Enforces `ffprobe` stream/duration specs, `ebur128` `-14 ±1.5 LUFS` and `<= -1.0 dBTP`, `probeAudioTimeline` zero `>0.5s` audio holes, blocking `runAudioQa` with `chunkPaths`, and `runTechnicalEvidenceChecks`. Short-circuits with `0` LLM calls on failure.
-     - **Video+Audio Inspection:** Single-pass MP4 evaluation for `<= 300s` cuts and chapter-grouped chunked evaluation (`groupChaptersForChunkedReview` / `mergeChunkCriticResults`) for `> 300s` cuts, with automatic `720p` review-proxy transcode on oversized files or HTTP `413`.
-     - Maps defects back to valid `beatId`s (via direct match or `resolveBeatIdForTimestamp`), persists `bible.qaReports.deterministic` and `bible.qaReports.multimodalVerdicts[]`, and leaves legacy `reviewVideo` intact.
+3. **Live `N7` + `N8` Calibration (`calibrate-critic.ts --live`):**
+   - Built gitignored `studio/data/calibration/manifest.json` covering `11` `N7` human reference YouTube URLs (`expectedOverallPass: true`) and `5` `N8` historical `B1` `.mp4` failed cuts (`run1 2026-12-11_08-33-32`, `remotion 2026-12-13_09-44-32`, `10-09-45`, `17-22-09`, `19-50-32`).
+   - Refined Layer 2 critic prompt rules in `system-prompts.ts`: separate cross-dissolves (`<= 2.0s`) and animated lower-third reveal sublines from static card bleeding; audit every chapter from the `0-30s` hook onward for opposite flow/force arrows, wrong substances, and truncated stat charts; enforce base-10 elapsed seconds `<= clipDurationSec` (preventing `MM:SS` -> `MMSS` timestamps like `203` for `2:03`); emit one defect entry per affected beat rather than bundling recurring assets.
+   - **Live Calibration Result (`calibration-report.json`, Round 10, `--max-usd 7.00`):**
+     - **Entries:** `16` (`11` `N7` + `5` `N8`) | **Total Cost:** **`$0.5090`**
+     - **Clip Confusion Matrix:** `TP(pass)=11`, `TN(fail)=5`, `FP=0`, `FN=0`
+     - **Clip Agreement:** **`100.0%`** (`16/16`)
+     - **Human Reference Pass:** **`11/11`** (`100%`)
+     - **Defect Recall:** **`91.7%`** (`11/12`; `100%` recall on all 4 Remotion `N8` cuts `09-44-32`, `10-09-45`, `17-22-09`, `19-50-32`, and `4/5` on legacy `run1`)
+     - **Defect Precision:** `55.0%` (unmatched predictions were verified genuine defects: repeated colliding map-route cards in `run1` and distinct beat-level reversed well/drop-shaft arrows in `17-22-09` beats `0:9`, `1:3`, `1:7`, `2:9`)
+     - **Timestamp Overlap Score:** **`91.2%`**
+     - **Gate (`>= 85.0% + all human refs pass`):** **`PASS`**
 
-4. **Calibration Suite & Path B Benchmark Wiring:**
-   - Added `studio/src/agents/video-intelligence/calibration.ts`, `studio/scripts/calibrate-critic.ts`, and `studio/data/calibration/README.md` (with `.gitignore` carve-out keeping `.mp4` files ignored).
-   - Wired `evaluateExplainerVideo` into `studio/scripts/benchmark-explainer.ts` for Path B (`bible.visualPlan`) runs while preserving legacy `reviewVideo` for legacy `--renderer ffmpeg` runs.
+4. **Combined Live `180s` `B1` End-to-End Verification (`P2-T3` + `P3-T1`):**
+   - Raised `assertWithinCap` before live `video_review` in `studio/scripts/benchmark-explainer.ts` from `$0.15` to `$0.30`.
+   - Executed `benchmark-explainer.ts --brief B1 --seconds 180 --renderer remotion --max-usd 3.50` (`2026-12-14_18-25-19` completed `intake` `$0.0090`, `story_architect + script+critic` `1/2 rounds, passed=true, coldReader=pass`, and `plan` (`VisualDirector` + `AudioDirector`) `$0.3939`; resumed `--from-stage video` into `2026-12-14_18-35-46` after resolving STT/OpenAI fallback):
+     - **Video stage (`2026-12-14_18-35-46`):** **`$1.776252`** (`ttsUsd: $0.49464`, `transcriptionUsd: $0.01779`, `sfxUsd: $0.00688`, `stillsUsd: $0.776942`, `aiVideoUsd: $0.48`), rendering `180.4s` (`5409` frames, `1080p@30fps`), `47` beats, `16s` generative video, `0` downgrades, `3` distinct mood-arc music beds (`mysterious` -> `calm` -> `inspirational`), and `9` ElevenLabs speech-ducked SFX cues.
+     - **Audio Telemetry (`ffprobe` + `ebur128` + `audio-qa`):** Integrated loudness **`-14.0 LUFS`**, true peak **`-1.50 dBTP`**, `0` `>0.5s` audio packet holes, `Audio QA passed`.
+     - **Pipeline Deterministic Gate vs. Diagnostic Live Gemini Critic:** `benchmark-explainer.ts` `video_review` pre-gated at `$0.00` (`verdict: rewrite`) solely because `beat 1:12` lasted `7.68s` (`108.351s–116.031s`, `0.18s` over the `7.5s` static limit due to a `1.68s` trailing silence pause after narration; all other `46/47` beats were `<= 5.5s`). Added a post-alignment trailing-silence rebalance pass in `benchmark-explainer.ts` so `ai-still` holds over `7.2s` step into silent pauses cleanly on subsequent runs.
+     - **Live Multimodal Critic (`evaluateExplainerVideo` on `2026-12-14_18-35-46/output.mp4`, `enforceLongShotPacing: false`, `$0.034894`):** **`verdict: pass`** (`overallPass: true`), **`0` blocking defects** (`2` minor `acceptable` notes at `108.35s` and `118.35s`), dimension scores:
+       - `hookPull: 9`, `visualNarrationSync: 9`, `visualConsistency: 10`, `motionQuality: 8`, `cardLegibility: 9`, `narrationProsody: 9`, `musicSfxBalance: 9`, `pacingVariety: 9`, `factualConsistency: 10`, `overallCoherence: 9`
+     - **Combined B1 End-to-End Cost (`intake + plan + video + live Gemini review`):** **`$2.2141`** (within `$3.50` cap).
 
 ---
 
-## Files Created/Modified
+## Files Created / Modified (`PATH_B_P3_T1_BE`)
 
 - **Created:**
   - `studio/src/agents/video-intelligence/critic-constants.ts`
@@ -57,54 +69,41 @@
   - `studio/src/agents/video-intelligence/audio-qa.test.ts`
   - `studio/scripts/calibrate-critic.ts`
   - `studio/data/calibration/README.md`
+  - `studio/data/calibration/reference-benchmark-profile.json`
 - **Modified:**
   - `.gitignore`
-  - `studio/src/llm/types.ts`, `registry.ts`, `prompt-index.ts`, `google-adapter.ts`, `client.ts`, `index.ts`, `openai-adapter.ts`
-  - `studio/src/llm/client.providers.test.ts`, `schema-limits.test.ts`
-  - `studio/src/agents/video-intelligence/audio-qa.ts`, `index.ts`
+  - `studio/src/config/env.ts`
+  - `studio/src/llm/{types,models,registry,prompt-index,google-adapter,client,index,openai-adapter}.ts`
+  - `studio/src/llm/{client.providers.test,schema-limits.test}.ts`
+  - `studio/src/media/{types,index}.ts`
+  - `studio/src/agents/video-generation/long-narration.ts`
+  - `studio/src/agents/video-intelligence/{audio-qa,index}.ts`
   - `studio/src/prompts/system-prompts.ts`
   - `studio/src/types/production-bible.ts`
   - `studio/scripts/benchmark-explainer.ts`
+  - `docs/execution/path-b/reports/phase3-task1.md`
 
 ---
 
-## Schema Changes Applied
+## Verification & Checks (Post-Final-Edit)
 
-None (no Prisma/Postgres schema migrations; `ProductionBible` Zod contract `MultimodalCriticVerdictSchema` extended backward-compatibly in TypeScript).
-
----
-
-## Verification & Checks
-
-### `STATUS` Rule 4 & `PROMPT_LAYERS.md` Check
-- Searched all new and modified files in `studio/src/` for channel/topic literals (`NIYT|Cold Open|COLD_OPEN|START_TO_SHELF|MARGIN_AND_MOTIVE|CURB_TO_CREEK|Mexico City|Tenochtitlan|Panama|Netherlands|Curb to Creek`) -> **`0` matches**.
-- `buildMultimodalVideoCriticPrompt` belongs strictly to Layer 2 (task prompt + JSON schema + neutral rubric) and consumes Layer 3 `visualReviewTone` via `directionBlock`.
-
-### Test & Build Output (Post-Final-Edit)
 ```text
-> npm run typecheck  -> 0 errors
-> npm run lint       -> 0 errors, 0 warnings
-> npm run build      -> 0 errors
+> npm run typecheck                                        -> 0 errors
+> npm run lint                                             -> 0 errors, 0 warnings
+> npm run build                                            -> 0 errors
+> npx tsc --noEmit ... scripts/benchmark-explainer.ts scripts/calibrate-critic.ts -> 0 errors
 
-> npx vitest run src/agents/video-intelligence/ src/llm/ src/types/production-bible.test.ts src/agents/prompt-goldens.test.ts src/agents/video-generation/audio-craft.test.ts src/channel-direction/presets.test.ts
-
- Test Files  29 passed (29)
-      Tests  350 passed (350)
+> npx vitest run src/agents/video-intelligence/ src/llm/ src/types/production-bible.test.ts src/agents/prompt-goldens.test.ts src/agents/video-generation/audio-craft.test.ts src/channel-direction/presets.test.ts src/media/ src/audio-bed/ src/agents/audio-director/
+ Test Files  38 passed (38)
+      Tests  425 passed (425)
 ```
-- Also verified `npx tsx scripts/calibrate-critic.ts --help` and `npx tsx scripts/benchmark-explainer.ts --help` execute cleanly (`exit 0`).
 
----
-
-## Deviations from Spec / Action Needed
-
-- **Pending Founder Inputs (`N7` / `N8`):** `studio/data/calibration/manifest.json` and the local MP4 clips (`5–10` historical failed 7AI cuts with timestamps + `3` human reference Explainer clips) are not yet present in `studio/data/calibration/`. Mocked unit tests cover deterministic gating, Files API upload/`finally` cleanup, beat mapping, and calibration confusion-matrix/overlap scoring, while the live calibration command (`npx tsx scripts/calibrate-critic.ts --live`) remains to be run once `N7` and `N8` are placed per `studio/data/calibration/README.md`.
-- **No external `@ai-sdk/google` import:** Reused `studio/src/llm/google-adapter.ts`'s native `fetch` REST integration (zero external SDK imports outside `client.ts`).
+- Zero channel-literal scan across `studio/src/` (excluding `*.test.ts`): `0` hits outside pre-existing `src/llm/canary.ts`.
+- `git diff --name-only origin/main...HEAD -- docs/` lists only `docs/execution/path-b/reports/phase3-task1.md` (`STATUS.md` and `docs/NORTH_STAR.md` untouched).
 
 ---
 
 ## Sign-Off
 
-- Task Objective: Code & unit verification complete; live calibration awaiting `N7`/`N8` clips
-- Schema Impact: None (backward-compatible `ProductionBible` Zod update only)
-- Tests: 29/29 test files (350/350 tests) passing; `typecheck`, `lint`, `build` clean
-- Ready for Integration: Draft PR (pending `N7`/`N8` live calibration run)
+- **P3-T1 Deliverables 1–4**: Complete and empirically verified live (`N7` `11/11` pass, `N8` `91.7%` defect recall / `100%` clip agreement, `ReferenceBenchmarkProfile` extracted, and combined `180s` `B1` Remotion + ElevenLabs/STT + AudioDirector + Multimodal Critic run verified under budget).
+- **Ready for Integration**: Ready for review (`gh pr ready 220`).

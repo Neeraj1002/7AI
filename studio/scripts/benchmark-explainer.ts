@@ -1866,6 +1866,21 @@ async function run(): Promise<void> {
           ...a,
           endSec: idx + 1 < aligned.length ? aligned[idx + 1].startSec : totalDurationSec,
         }));
+        for (let i = 0; i < timedBeats.length - 1; i += 1) {
+          if (visualPlan.beats[i]?.visualStrategy !== 'ai-still') continue;
+          const dur = timedBeats[i].endSec - timedBeats[i].startSec;
+          if (dur <= 7.2) continue;
+          const targetCut = Number((timedBeats[i].startSec + 7.2).toFixed(3));
+          const beatWords = validatedWords.filter(
+            (w) => w.startMs / 1000 >= timedBeats[i].startSec - 0.05 && w.endMs / 1000 <= timedBeats[i + 1].startSec + 0.05,
+          );
+          const lastWordEndSec = beatWords.length > 0 ? beatWords[beatWords.length - 1].endMs / 1000 : timedBeats[i].startSec;
+          const nextDur = timedBeats[i + 1].endSec - targetCut;
+          if (targetCut >= lastWordEndSec + 0.15 && nextDur >= 2.0) {
+            timedBeats[i].endSec = targetCut;
+            timedBeats[i + 1].startSec = targetCut;
+          }
+        }
 
         const assetRes = await resolveAssetsForVisualPlan(bible as never, {
           stub: opts.stub,
@@ -2335,7 +2350,7 @@ async function run(): Promise<void> {
 
       if (bible.visualPlan) {
         if (!opts.stub && !opts.renderOnly) {
-          assertWithinCap(0.15);
+          assertWithinCap(0.30);
         }
         const criticRes = await evaluateExplainerVideo(bible as never, videoOut.videoPath, {
           stub: opts.stub || opts.renderOnly,

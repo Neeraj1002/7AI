@@ -1,4 +1,7 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { z } from 'zod';
+import { STUDIO_ROOT } from '../../config/paths';
 import {
   CRITIC_REPAIR_TARGETS,
   type MultimodalCriticDefect,
@@ -8,6 +11,49 @@ import {
 export const DEFAULT_CALIBRATION_MAX_USD = 2.0;
 export const DEFAULT_TIMESTAMP_TOLERANCE_SEC = 5.0;
 export const TARGET_AGREEMENT_RATE = 0.85;
+export const DEFAULT_REFERENCE_PROFILE_PATH = path.join(
+  STUDIO_ROOT,
+  'data',
+  'calibration',
+  'reference-benchmark-profile.json',
+);
+
+export function extractYouTubeVideoId(rawUrl: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+  if (host === 'youtu.be') {
+    const id = parsed.pathname.split('/').filter(Boolean)[0] ?? '';
+    return /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+  }
+  if (host === 'youtube.com' || host === 'm.youtube.com') {
+    if (parsed.pathname === '/watch') {
+      const v = parsed.searchParams.get('v') ?? '';
+      return /^[A-Za-z0-9_-]{11}$/.test(v) ? v : null;
+    }
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    if (parts.length >= 2 && (parts[0] === 'embed' || parts[0] === 'shorts' || parts[0] === 'live')) {
+      return /^[A-Za-z0-9_-]{11}$/.test(parts[1]) ? parts[1] : null;
+    }
+  }
+  return null;
+}
+
+export function isYouTubeUrl(target: string): boolean {
+  return /^https?:\/\//i.test(target.trim()) && extractYouTubeVideoId(target) !== null;
+}
+
+export function canonicalizeYouTubeUrl(rawUrl: string): string {
+  const id = extractYouTubeVideoId(rawUrl);
+  if (!id) {
+    throw new Error(`Invalid YouTube video URL: "${rawUrl}"`);
+  }
+  return `https://www.youtube.com/watch?v=${id}`;
+}
 
 export const CalibrationExpectedDefectSchema = z.object({
   timestampSec: z.number().nonnegative(),
@@ -18,19 +64,209 @@ export const CalibrationExpectedDefectSchema = z.object({
 });
 export type CalibrationExpectedDefect = z.infer<typeof CalibrationExpectedDefectSchema>;
 
-export const CalibrationEntrySchema = z.object({
-  id: z.string().min(1),
-  kind: z.enum(['failed_cut', 'human_reference']),
-  mp4Path: z.string().min(1),
-  title: z.string().min(1),
-  topic: z.string().min(1),
-  targetSeconds: z.number().positive().default(180),
-  productionBiblePath: z.string().optional(),
-  skipRenderSpecChecks: z.boolean().optional(),
-  expectedOverallPass: z.boolean(),
-  expectedDefects: z.array(CalibrationExpectedDefectSchema).default([]),
-});
+export const CalibrationEntrySchema = z
+  .object({
+    id: z.string().min(1),
+    kind: z.enum(['failed_cut', 'human_reference']),
+    mp4Path: z.string().min(1).optional(),
+    youtubeUrl: z.string().url().optional(),
+    title: z.string().min(1),
+    topic: z.string().min(1),
+    targetSeconds: z.number().positive().default(180),
+    productionBiblePath: z.string().optional(),
+    skipRenderSpecChecks: z.boolean().optional(),
+    expectedOverallPass: z.boolean(),
+    expectedDefects: z.array(CalibrationExpectedDefectSchema).default([]),
+  })
+  .superRefine((val, ctx) => {
+    const hasMp4 = Boolean(val.mp4Path && val.mp4Path.trim().length > 0);
+    const hasYt = Boolean(val.youtubeUrl && val.youtubeUrl.trim().length > 0);
+    if (hasMp4 === hasYt) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Calibration entry must specify exactly one of mp4Path or youtubeUrl.',
+        path: hasMp4 ? ['youtubeUrl'] : ['mp4Path'],
+      });
+    }
+    if (val.youtubeUrl && !extractYouTubeVideoId(val.youtubeUrl)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Invalid YouTube video URL: ${val.youtubeUrl}`,
+        path: ['youtubeUrl'],
+      });
+    }
+  });
 export type CalibrationEntry = z.infer<typeof CalibrationEntrySchema>;
+
+export const ReferenceTelemetryExtractionSchema = z.object({
+  durationEstimateSec: z.number().positive(),
+  hookStructure: z.object({
+    openingPattern: z.string().min(1),
+    beatCountFirst30s: z.number().nonnegative(),
+    timeToFirstVisualChangeSec: z.number().nonnegative(),
+    timeToCoreParadoxSec: z.number().nonnegative(),
+    audioVisualImmediatePull: z.boolean(),
+  }),
+  pacing: z.object({
+    medianShotLengthSec: z.number().positive(),
+    longestStaticHoldSec: z.number().positive(),
+    shotsPerMinute: z.number().positive(),
+    transitionCadence: z.string().min(1),
+  }),
+  visualMixPercent: z.object({
+    diagramsAndSchematics: z.number().min(0).max(100),
+    motionAndAnimation: z.number().min(0).max(100),
+    mapsAndGeography: z.number().min(0).max(100),
+    archivalOrLiveFootage: z.number().min(0).max(100),
+    editorialCardsAndText: z.number().min(0).max(100),
+  }),
+  audioAndMusic: z.object({
+    narrationPaceWpmEstimate: z.number().positive(),
+    musicDynamicPattern: z.string().min(1),
+    sfxCadence: z.string().min(1),
+    pauseUsage: z.string().min(1),
+  }),
+  structuralTakeaways: z.array(z.string().min(1)).min(1),
+});
+export type ReferenceTelemetryExtraction = z.infer<typeof ReferenceTelemetryExtractionSchema>;
+
+export const ReferenceTelemetrySchema = ReferenceTelemetryExtractionSchema.extend({
+  id: z.string().min(1),
+  url: z.string().url(),
+  videoId: z.string().min(1),
+  title: z.string().min(1),
+  costUsd: z.number().nonnegative().default(0),
+});
+export type ReferenceTelemetry = z.infer<typeof ReferenceTelemetrySchema>;
+
+export const ReferenceBenchmarkProfileSchema = z.object({
+  version: z.literal(1),
+  extractedAt: z.string().min(1),
+  sampleCount: z.number().int().min(1),
+  totalExtractionCostUsd: z.number().nonnegative(),
+  references: z.array(ReferenceTelemetrySchema).min(1),
+  aggregate: z.object({
+    hookFirst30s: z.object({
+      medianBeatCount: z.number().nonnegative(),
+      medianTimeToFirstVisualChangeSec: z.number().nonnegative(),
+      medianTimeToCoreParadoxSec: z.number().nonnegative(),
+      dominantOpeningPatterns: z.array(z.string()),
+    }),
+    pacing: z.object({
+      medianShotLengthSecRange: z.tuple([z.number().positive(), z.number().positive()]),
+      medianShotLengthSec: z.number().positive(),
+      p90LongestStaticHoldSec: z.number().positive(),
+      medianShotsPerMinute: z.number().positive(),
+      transitionNorms: z.array(z.string()),
+    }),
+    visualMixPercent: z.object({
+      diagramsAndSchematics: z.number().min(0).max(100),
+      motionAndAnimation: z.number().min(0).max(100),
+      mapsAndGeography: z.number().min(0).max(100),
+      archivalOrLiveFootage: z.number().min(0).max(100),
+      editorialCardsAndText: z.number().min(0).max(100),
+    }),
+    audioAndNarration: z.object({
+      medianNarrationWpm: z.number().positive(),
+      musicAndSfxNorms: z.array(z.string()),
+    }),
+    qualityPriors: z.array(z.string()),
+  }),
+});
+export type ReferenceBenchmarkProfile = z.infer<typeof ReferenceBenchmarkProfileSchema>;
+
+function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const val = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  return Number(val.toFixed(2));
+}
+
+function percentile(values: number[], p: number): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * p) - 1));
+  return Number(sorted[idx].toFixed(2));
+}
+
+export function aggregateReferenceProfile(samples: ReferenceTelemetry[]): ReferenceBenchmarkProfile {
+  if (samples.length === 0) {
+    throw new Error('Cannot aggregate ReferenceBenchmarkProfile from 0 samples.');
+  }
+  const shotLengths = samples.map((s) => s.pacing.medianShotLengthSec);
+  const minShot = Number(Math.min(...shotLengths).toFixed(2));
+  const maxShot = Number(Math.max(...shotLengths).toFixed(2));
+  const avgMix = (pick: (s: ReferenceTelemetry) => number) =>
+    Number((samples.reduce((acc, s) => acc + pick(s), 0) / samples.length).toFixed(1));
+
+  const dedupStrings = (items: string[], maxItems: number) =>
+    [...new Set(items.map((x) => x.trim()).filter(Boolean))].slice(0, maxItems);
+
+  const profile: ReferenceBenchmarkProfile = {
+    version: 1,
+    extractedAt: new Date().toISOString(),
+    sampleCount: samples.length,
+    totalExtractionCostUsd: Number(samples.reduce((sum, s) => sum + s.costUsd, 0).toFixed(6)),
+    references: samples,
+    aggregate: {
+      hookFirst30s: {
+        medianBeatCount: median(samples.map((s) => s.hookStructure.beatCountFirst30s)),
+        medianTimeToFirstVisualChangeSec: median(
+          samples.map((s) => s.hookStructure.timeToFirstVisualChangeSec),
+        ),
+        medianTimeToCoreParadoxSec: median(samples.map((s) => s.hookStructure.timeToCoreParadoxSec)),
+        dominantOpeningPatterns: dedupStrings(
+          samples.map((s) => s.hookStructure.openingPattern),
+          5,
+        ),
+      },
+      pacing: {
+        medianShotLengthSecRange: [minShot, maxShot],
+        medianShotLengthSec: median(shotLengths),
+        p90LongestStaticHoldSec: percentile(
+          samples.map((s) => s.pacing.longestStaticHoldSec),
+          0.9,
+        ),
+        medianShotsPerMinute: median(samples.map((s) => s.pacing.shotsPerMinute)),
+        transitionNorms: dedupStrings(
+          samples.map((s) => s.pacing.transitionCadence),
+          5,
+        ),
+      },
+      visualMixPercent: {
+        diagramsAndSchematics: avgMix((s) => s.visualMixPercent.diagramsAndSchematics),
+        motionAndAnimation: avgMix((s) => s.visualMixPercent.motionAndAnimation),
+        mapsAndGeography: avgMix((s) => s.visualMixPercent.mapsAndGeography),
+        archivalOrLiveFootage: avgMix((s) => s.visualMixPercent.archivalOrLiveFootage),
+        editorialCardsAndText: avgMix((s) => s.visualMixPercent.editorialCardsAndText),
+      },
+      audioAndNarration: {
+        medianNarrationWpm: median(samples.map((s) => s.audioAndMusic.narrationPaceWpmEstimate)),
+        musicAndSfxNorms: dedupStrings(
+          samples.flatMap((s) => [s.audioAndMusic.musicDynamicPattern, s.audioAndMusic.sfxCadence]),
+          6,
+        ),
+      },
+      qualityPriors: dedupStrings(
+        samples.flatMap((s) => s.structuralTakeaways),
+        12,
+      ),
+    },
+  };
+
+  return ReferenceBenchmarkProfileSchema.parse(profile);
+}
+
+export async function loadReferenceBenchmarkProfile(
+  filePath: string = DEFAULT_REFERENCE_PROFILE_PATH,
+): Promise<ReferenceBenchmarkProfile | null> {
+  try {
+    const raw = await fs.readFile(filePath, 'utf8');
+    return ReferenceBenchmarkProfileSchema.parse(JSON.parse(raw));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    throw error;
+  }
+}
 
 export const CalibrationManifestSchema = z.object({
   version: z.literal(1),
@@ -90,48 +326,44 @@ export function matchExpectedDefects(
   predictedDefects: MultimodalCriticDefect[],
 ): DefectMatchResult {
   const predictedBlocking = predictedDefects.filter((d) => d.severity !== 'acceptable');
-  const usedPredIdx = new Set<number>();
-  const unmatchedExpected: CalibrationExpectedDefect[] = [];
-  let proximitySum = 0;
+  const candidates: Array<{ expIdx: number; predIdx: number; score: number; proximity: number }> = [];
 
-  for (const exp of expectedDefects) {
+  for (let expIdx = 0; expIdx < expectedDefects.length; expIdx += 1) {
+    const exp = expectedDefects[expIdx];
     const tol = exp.toleranceSec ?? DEFAULT_TIMESTAMP_TOLERANCE_SEC;
-    let bestIdx = -1;
-    let bestScore = -1;
-
-    for (let i = 0; i < predictedBlocking.length; i += 1) {
-      if (usedPredIdx.has(i)) continue;
-      const pred = predictedBlocking[i];
+    for (let predIdx = 0; predIdx < predictedBlocking.length; predIdx += 1) {
+      const pred = predictedBlocking[predIdx];
       const predTs = pred.timestampSec ?? 0;
       const delta = Math.abs(predTs - exp.timestampSec);
       if (delta > tol) continue;
 
-      const targetBoost = exp.repairTarget && pred.repairTarget === exp.repairTarget ? 0.25 : 0;
+      const targetBoost = exp.repairTarget && pred.repairTarget === exp.repairTarget ? 0.5 : 0;
       const catBoost =
         pred.category.toLowerCase().includes(exp.category.toLowerCase()) ||
         exp.category.toLowerCase().includes(pred.category.toLowerCase())
           ? 0.25
           : 0;
       const proximity = Math.max(0, 1 - delta / tol);
-      const score = proximity + targetBoost + catBoost;
-      if (score > bestScore) {
-        bestScore = score;
-        bestIdx = i;
-      }
-    }
-
-    if (bestIdx >= 0) {
-      usedPredIdx.add(bestIdx);
-      const matchedPredTs = predictedBlocking[bestIdx].timestampSec ?? 0;
-      const proximity = Math.max(0, 1 - Math.abs(matchedPredTs - exp.timestampSec) / tol);
-      proximitySum += proximity;
-    } else {
-      unmatchedExpected.push(exp);
+      candidates.push({ expIdx, predIdx, score: proximity + targetBoost + catBoost, proximity });
     }
   }
 
+  candidates.sort((a, b) => b.score - a.score || b.proximity - a.proximity);
+
+  const usedExpIdx = new Set<number>();
+  const usedPredIdx = new Set<number>();
+  let proximitySum = 0;
+
+  for (const cand of candidates) {
+    if (usedExpIdx.has(cand.expIdx) || usedPredIdx.has(cand.predIdx)) continue;
+    usedExpIdx.add(cand.expIdx);
+    usedPredIdx.add(cand.predIdx);
+    proximitySum += cand.proximity;
+  }
+
+  const unmatchedExpected = expectedDefects.filter((_, i) => !usedExpIdx.has(i));
   const unmatchedPredicted = predictedBlocking.filter((_, i) => !usedPredIdx.has(i));
-  const matchedExpected = expectedDefects.length - unmatchedExpected.length;
+  const matchedExpected = usedExpIdx.size;
   const matchedPredicted = usedPredIdx.size;
 
   const recall = expectedDefects.length === 0 ? 1 : matchedExpected / expectedDefects.length;

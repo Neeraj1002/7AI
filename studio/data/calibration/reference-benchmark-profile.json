@@ -1,0 +1,510 @@
+{
+  "version": 1,
+  "extractedAt": "2026-12-14T15:54:38.104Z",
+  "sampleCount": 11,
+  "totalExtractionCostUsd": 0.398302,
+  "references": [
+    {
+      "durationEstimateSec": 384,
+      "hookStructure": {
+        "openingPattern": "Relatable everyday digital habit hook leading immediately to a hidden physical infrastructure reveal and hazard tease",
+        "beatCountFirst30s": 11,
+        "timeToFirstVisualChangeSec": 2.1,
+        "timeToCoreParadoxSec": 7.5,
+        "audioVisualImmediatePull": true
+      },
+      "pacing": {
+        "medianShotLengthSec": 3.1,
+        "longestStaticHoldSec": 7.2,
+        "shotsPerMinute": 19.5,
+        "transitionCadence": "Rapid hard cuts synced to spoken clauses, layered with kinetic text pop-ins and continuous visual movement"
+      },
+      "visualMixPercent": {
+        "diagramsAndSchematics": 10,
+        "motionAndAnimation": 20,
+        "mapsAndGeography": 20,
+        "archivalOrLiveFootage": 45,
+        "editorialCardsAndText": 5
+      },
+      "audioAndMusic": {
+        "narrationPaceWpmEstimate": 160,
+        "musicDynamicPattern": "Constant rhythmic electronic bed maintaining forward momentum with subtle dynamic dips during transitions",
+        "sfxCadence": "Subtle digital whooshes and UI accents synchronized to kinetic typography and diagram reveals",
+        "pauseUsage": "Tightly edited micro-pauses between rhetorical questions and topic shifts with virtually zero dead air"
+      },
+      "structuralTakeaways": [
+        "Opens by contrasting familiar high-level digital user experiences against massive, fragile physical underwater cables to establish immediate personal relevance.",
+        "Structures long-form technical exposition around a sequence of escalating rhetorical inquiries addressing function, vulnerability, cost, and ownership.",
+        "Alternates technical diagrams and 3D cross-sections with industrial archival footage to keep abstract data networking grounded in tangible physical mechanics.",
+        "Escalates from engineering specifications to corporate oligopolies and geopolitical espionage to broaden thematic stakes in the final third."
+      ],
+      "id": "n7-ref-01-undersea-cables",
+      "url": "https://www.youtube.com/watch?v=yd1JhZzoS6A",
+      "videoId": "yd1JhZzoS6A",
+      "title": "Undersea Internet Cables",
+      "costUsd": 0.01894
+    },
+    {
+      "durationEstimateSec": 464,
+      "hookStructure": {
+        "openingPattern": "Immediate environmental peril paired with a counter-intuitive technical mystery followed by a catastrophic failure simulation",
+        "beatCountFirst30s": 5,
+        "timeToFirstVisualChangeSec": 2,
+        "timeToCoreParadoxSec": 16,
+        "audioVisualImmediatePull": true
+      },
+      "pacing": {
+        "medianShotLengthSec": 5.8,
+        "longestStaticHoldSec": 14,
+        "shotsPerMinute": 10.3,
+        "transitionCadence": "Consistent animated camera repositioning, cutting to fresh cross-sections or mechanical exploded views every 4 to 7 seconds"
+      },
+      "visualMixPercent": {
+        "diagramsAndSchematics": 20,
+        "motionAndAnimation": 60,
+        "mapsAndGeography": 5,
+        "archivalOrLiveFootage": 5,
+        "editorialCardsAndText": 10
+      },
+      "audioAndMusic": {
+        "narrationPaceWpmEstimate": 140,
+        "musicDynamicPattern": "Subtle rhythmic electronic drone providing baseline momentum, swelling dynamically during catastrophic collapse beats and resolving into clean beds for technical diagrams",
+        "sfxCadence": "Synchronized tactile Foley accents for machinery operation, soil compression, structural cracks, and wind gusts aligned directly with 3D animation actions",
+        "pauseUsage": "Micro-pauses of 0.8 to 1.5 seconds placed after posing key engineering dilemmas to let questions sink in before presenting the technical resolution"
+      },
+      "structuralTakeaways": [
+        "Hook-with-Catastrophe: Opens with an absurd-sounding vulnerability (foundation requiring continuous electricity) followed immediately by a dramatic toppling collapse visualization within 25 seconds to establish maximum stakes.",
+        "Iterative Problem-Solution Laddering: Deconstructs a monumental engineering feat into five sequential sub-problems (soil settlement, borehole collapse, concrete curing, wind tipping force, galvanic corrosion), resolving each one before escalating to the next.",
+        "Physical Prop Analogy: Bridges difficult geotechnical engineering concepts to common intuition using an isolated tabletop wooden model experiment before re-applying the principle to the full-scale structure.",
+        "Perpetual Threat Re-escalation: Avoids mid-video pacing slumps by ensuring that solving one engineering barrier immediately reveals a deeper, unforeseen failure mode."
+      ],
+      "id": "n7-ref-02-burj-khalifa",
+      "url": "https://www.youtube.com/watch?v=VpJ4AjsYp4A",
+      "videoId": "VpJ4AjsYp4A",
+      "title": "Burj Khalifa Foundation",
+      "costUsd": 0.017556
+    },
+    {
+      "durationEstimateSec": 1392,
+      "hookStructure": {
+        "openingPattern": "Expectation subversion contrasting common intuition of a straight vertical hole against the reality of an S-shaped trajectory",
+        "beatCountFirst30s": 7,
+        "timeToFirstVisualChangeSec": 2,
+        "timeToCoreParadoxSec": 14,
+        "audioVisualImmediatePull": true
+      },
+      "pacing": {
+        "medianShotLengthSec": 5.2,
+        "longestStaticHoldSec": 12.5,
+        "shotsPerMinute": 11.5,
+        "transitionCadence": "Direct cuts synchronized with 3D mechanical cycles and animated camera sweeps through subterranean layers"
+      },
+      "visualMixPercent": {
+        "diagramsAndSchematics": 25,
+        "motionAndAnimation": 55,
+        "mapsAndGeography": 5,
+        "archivalOrLiveFootage": 5,
+        "editorialCardsAndText": 10
+      },
+      "audioAndMusic": {
+        "narrationPaceWpmEstimate": 148,
+        "musicDynamicPattern": "Pulsing low-register synth bed building intensity during technical failures, dropping to near silence during problem-solving prompts",
+        "sfxCadence": "Dense mechanical and hydraulic foley synchronized with cutting head rotation, pipe movement, and pressure flow",
+        "pauseUsage": "Intentional 1 to 2 second rhetorical pauses following counter-intuitive questions to allow viewer mental speculation"
+      },
+      "structuralTakeaways": [
+        "Subverting a baseline assumption within the first 15 seconds establishes immediate intellectual curiosity.",
+        "Posing rhetorical questions paired with visual quiz prompts creates cognitive engagement before revealing mechanical solutions.",
+        "Abstract physical scales are translated into relatable physical metaphors to make complex engineering accessible.",
+        "Narrative tension is sustained by structuring technical challenges around progressive depth milestones."
+      ],
+      "id": "n7-ref-03-kola-borehole",
+      "url": "https://www.youtube.com/watch?v=m4joDZLtI84",
+      "videoId": "m4joDZLtI84",
+      "title": "Kola Borehole",
+      "costUsd": 0.038818
+    },
+    {
+      "durationEstimateSec": 352,
+      "hookStructure": {
+        "openingPattern": "Relatable everyday digital actions immediately contrasted with the massive physical infrastructure behind them",
+        "beatCountFirst30s": 8,
+        "timeToFirstVisualChangeSec": 1.5,
+        "timeToCoreParadoxSec": 5,
+        "audioVisualImmediatePull": true
+      },
+      "pacing": {
+        "medianShotLengthSec": 4.2,
+        "longestStaticHoldSec": 16,
+        "shotsPerMinute": 14.5,
+        "transitionCadence": "Consistent rhythmic straight cuts every 3 to 5 seconds synced to spoken clause boundaries with occasional graphic bumpers"
+      },
+      "visualMixPercent": {
+        "diagramsAndSchematics": 10,
+        "motionAndAnimation": 25,
+        "mapsAndGeography": 5,
+        "archivalOrLiveFootage": 50,
+        "editorialCardsAndText": 10
+      },
+      "audioAndMusic": {
+        "narrationPaceWpmEstimate": 135,
+        "musicDynamicPattern": "Subtle ambient corporate-electronic bed that maintains steady baseline tension without overpowering speech",
+        "sfxCadence": "Sparse functional audio cues used primarily on graphic titles and sequence breaks",
+        "pauseUsage": "Deliberate brief pauses of 0.5 to 1.0 second between major thematic pillars to delineate conceptual boundaries"
+      },
+      "structuralTakeaways": [
+        "Micro-to-macro opening anchors abstract computing concepts in tangible physical machinery within the first five seconds.",
+        "The core explanation is chunked into a clear three-pillar framework (power, cooling, continuous operation) to prevent cognitive overload.",
+        "Visual pacing prevents fatigue by systematically alternating between detailed internal hardware, human technician scale, exterior facility aerials, and 3D schematics.",
+        "Presents each mechanical challenge as a high-stakes engineering constraint before unveiling the redundancy systems designed to solve it."
+      ],
+      "id": "n7-ref-04-data-centers",
+      "url": "https://www.youtube.com/watch?v=cTwvUqLNQrM",
+      "videoId": "cTwvUqLNQrM",
+      "title": "How Data Centers Work",
+      "costUsd": 0.016647
+    },
+    {
+      "durationEstimateSec": 1115,
+      "hookStructure": {
+        "openingPattern": "Cold open historical anchor transitioning from dramatic rocket footage into mystery-tinged night-sky phenomena and immediate global scope reveal",
+        "beatCountFirst30s": 9,
+        "timeToFirstVisualChangeSec": 2.2,
+        "timeToCoreParadoxSec": 31,
+        "audioVisualImmediatePull": true
+      },
+      "pacing": {
+        "medianShotLengthSec": 4.8,
+        "longestStaticHoldSec": 8.5,
+        "shotsPerMinute": 13.2,
+        "transitionCadence": "Rapid straight cuts during live-action hooks shifting into smooth camera pans, orbital zooms, and graphic match cuts during technical breakdowns"
+      },
+      "visualMixPercent": {
+        "diagramsAndSchematics": 35,
+        "motionAndAnimation": 30,
+        "mapsAndGeography": 10,
+        "archivalOrLiveFootage": 20,
+        "editorialCardsAndText": 5
+      },
+      "audioAndMusic": {
+        "narrationPaceWpmEstimate": 148,
+        "musicDynamicPattern": "Pulsing electronic ambient score that swells during global transitions and recedes into low-frequency rhythmic pads beneath intricate technical explanations",
+        "sfxCadence": "Moderate cadence with crisp whooshes on scene switches, laser pulse blips, and subtle tactile clicks on graphic callouts",
+        "pauseUsage": "Frequent brief micro-pauses after rhetorical questions to allow mechanical concepts to register before introducing technical answers"
+      },
+      "structuralTakeaways": [
+        "Anchors complex engineering mechanisms by first deconstructing familiar legacy technology before revealing novel phased-array hardware.",
+        "Maintains viewer engagement across long technical stretches by punctuating abstract network schematics with real-world geopolitical and crisis footage.",
+        "Structures complex end-to-end signal pipelines into digestible three-part stages (receiver, satellite, gateway) before zooming out to planetary constellation dynamics.",
+        "Employs explicit verbal inquiry checkpoints as narrative bridges to introduce successive constraints such as atmospheric scattering and orbital latency."
+      ],
+      "id": "n7-ref-05-starlink",
+      "url": "https://www.youtube.com/watch?v=DW-aL_MiUz4",
+      "videoId": "DW-aL_MiUz4",
+      "title": "How Starlink Works",
+      "costUsd": 0.035307
+    },
+    {
+      "durationEstimateSec": 98,
+      "hookStructure": {
+        "openingPattern": "Direct foundational question followed by literal definition over slow-moving 3D CGI server environment",
+        "beatCountFirst30s": 5,
+        "timeToFirstVisualChangeSec": 8,
+        "timeToCoreParadoxSec": 26,
+        "audioVisualImmediatePull": false
+      },
+      "pacing": {
+        "medianShotLengthSec": 8,
+        "longestStaticHoldSec": 11,
+        "shotsPerMinute": 7.3,
+        "transitionCadence": "Gentle cross-dissolves and thematic cuts strictly aligned to sentence completions"
+      },
+      "visualMixPercent": {
+        "diagramsAndSchematics": 25,
+        "motionAndAnimation": 45,
+        "mapsAndGeography": 0,
+        "archivalOrLiveFootage": 0,
+        "editorialCardsAndText": 30
+      },
+      "audioAndMusic": {
+        "narrationPaceWpmEstimate": 138,
+        "musicDynamicPattern": "Subtle, continuous ambient electronic synth pulse maintaining uniform energy and journalistic neutrality throughout",
+        "sfxCadence": "Sparse to absent, prioritizing clean voiceover clarity over diegetic or UI sound effects",
+        "pauseUsage": "Consistent micro-pauses at clause and paragraph boundaries to allow data points to register"
+      },
+      "structuralTakeaways": [
+        "Starts with a baseline conceptual definition before progressively layering complexity toward a macro systemic conflict.",
+        "Bridges abstract technical computations to real-world impact using concrete relatable visual metrics like car fleets.",
+        "Synchronizes prominent on-screen typography with narration to reinforce information retention for sound-off viewing.",
+        "Maintains a consistent 3D visual language throughout rather than mixing disparate footage types, creating an analytical and unified tone."
+      ],
+      "id": "n7-ref-06-ap-data-centers",
+      "url": "https://www.youtube.com/watch?v=3Yh9OddmgS0",
+      "videoId": "3Yh9OddmgS0",
+      "title": "AP News Data Centers Explainer",
+      "costUsd": 0.011374
+    },
+    {
+      "durationEstimateSec": 1105,
+      "hookStructure": {
+        "openingPattern": "Direct-to-camera crisis exposition framing massive evacuation and safety audit paradox",
+        "beatCountFirst30s": 3,
+        "timeToFirstVisualChangeSec": 21,
+        "timeToCoreParadoxSec": 35,
+        "audioVisualImmediatePull": false
+      },
+      "pacing": {
+        "medianShotLengthSec": 7.5,
+        "longestStaticHoldSec": 42,
+        "shotsPerMinute": 8.2,
+        "transitionCadence": "Sentence-aligned topical cuts alternating between talking-head context and archival disaster footage"
+      },
+      "visualMixPercent": {
+        "diagramsAndSchematics": 15,
+        "motionAndAnimation": 20,
+        "mapsAndGeography": 10,
+        "archivalOrLiveFootage": 50,
+        "editorialCardsAndText": 5
+      },
+      "audioAndMusic": {
+        "narrationPaceWpmEstimate": 140,
+        "musicDynamicPattern": "Low-intensity atmospheric electronic underscore that subtly rises during chronological crises and attenuates during technical breakdowns",
+        "sfxCadence": "Sparse and naturalistic, relying primarily on raw recorded floodwater roar under archival b-roll",
+        "pauseUsage": "Measured didactic pauses at section boundaries and operational decision points"
+      },
+      "structuralTakeaways": [
+        "Grounding an investigative technical breakdown in a minute-by-minute operational timeline converts static engineering reports into dramatic narrative stakes.",
+        "Physical tabletop scale flume demonstrations bridge the gap between abstract fluid mechanics concepts and full-scale civil engineering failure.",
+        "Framing historical crisis management as a sequence of high-stakes binary decisions forces the audience to actively evaluate engineering tradeoffs.",
+        "Deliberate talking-head holds act as narrative breathing rooms between visually dense archival disaster sequences to regulate cognitive load."
+      ],
+      "id": "n7-ref-07-oroville-spillway",
+      "url": "https://www.youtube.com/watch?v=jxNM4DGBRMU",
+      "videoId": "jxNM4DGBRMU",
+      "title": "What Really Happened at the Oroville Dam Spillway?",
+      "costUsd": 0.039287
+    },
+    {
+      "durationEstimateSec": 518,
+      "hookStructure": {
+        "openingPattern": "Direct address hook establishing real-world stakes and catastrophic failure case studies before introducing an analogous physical bench experiment",
+        "beatCountFirst30s": 5,
+        "timeToFirstVisualChangeSec": 8,
+        "timeToCoreParadoxSec": 26,
+        "audioVisualImmediatePull": false
+      },
+      "pacing": {
+        "medianShotLengthSec": 5.8,
+        "longestStaticHoldSec": 14.2,
+        "shotsPerMinute": 10.5,
+        "transitionCadence": "Consistent hard-cut alternation between direct-to-camera address, 2D vector diagrams, and workshop experiment footage"
+      },
+      "visualMixPercent": {
+        "diagramsAndSchematics": 25,
+        "motionAndAnimation": 15,
+        "mapsAndGeography": 0,
+        "archivalOrLiveFootage": 55,
+        "editorialCardsAndText": 5
+      },
+      "audioAndMusic": {
+        "narrationPaceWpmEstimate": 145,
+        "musicDynamicPattern": "Steady, understated mid-tempo acoustic-electronic bed that remains level under explanations and pauses slightly during key physical demonstrations",
+        "sfxCadence": "Primarily diegetic workshop audio such as power tools, falling gravel, and mechanical tightening paired with light informational graphic cues",
+        "pauseUsage": "Measured micro-pauses following conceptual questions and preceding visual payoff demonstrations"
+      },
+      "structuralTakeaways": [
+        "Ground theoretical mechanics in a custom physical desktop apparatus that translates invisible subterranean forces into visible aggregate behavior",
+        "Establish real-world failure modes and human stakes within the opening thirty seconds before diving into engineering equations or nomenclature",
+        "Structure the visual rhythm into a repeatable triad: talking-head framing, schematic stress-vector diagrams, and tactile workshop demonstration",
+        "Build toward a high-stakes proof-of-concept climax by placing the presenter's own weight directly onto the experimental assembly"
+      ],
+      "id": "n7-ref-08-tunnels",
+      "url": "https://www.youtube.com/watch?v=xNDppVTVUss",
+      "videoId": "xNDppVTVUss",
+      "title": "Why Tunnels Don't Collapse",
+      "costUsd": 0.019997
+    },
+    {
+      "durationEstimateSec": 3960,
+      "hookStructure": {
+        "openingPattern": "Establishes human-to-monolith scale comparison with a lone human silhouette on a colossal concrete ledge before pulling back into a grand aerial perspective and transparent structural cross-section",
+        "beatCountFirst30s": 5,
+        "timeToFirstVisualChangeSec": 2,
+        "timeToCoreParadoxSec": 54,
+        "audioVisualImmediatePull": true
+      },
+      "pacing": {
+        "medianShotLengthSec": 11.5,
+        "longestStaticHoldSec": 32,
+        "shotsPerMinute": 5.2,
+        "transitionCadence": "Deliberate continuous 3D camera tracks and orbital sweeps punctuated by cutaway transparency fades and occasional direct cuts between engineering phases"
+      },
+      "visualMixPercent": {
+        "diagramsAndSchematics": 35,
+        "motionAndAnimation": 45,
+        "mapsAndGeography": 10,
+        "archivalOrLiveFootage": 0,
+        "editorialCardsAndText": 10
+      },
+      "audioAndMusic": {
+        "narrationPaceWpmEstimate": 130,
+        "musicDynamicPattern": "Subtle cinematic ambient synthesizer beds providing steady contemplative momentum, dipping during complex component analysis and swelling on macroscopic reveals",
+        "sfxCadence": "Restrained foley emphasizing mechanical rotation, water flow, concrete placement, and subtle whooshes timed to graphical cross-sections",
+        "pauseUsage": "Methodical 1 to 2 second pauses following major metric callouts or engineering hurdles to let spatial models register before technical explanation resumes"
+      },
+      "structuralTakeaways": [
+        "Anchor monumental scale by recurrently placing human scale references next to gigantic components to ground viewer comprehension.",
+        "Structure multifaceted infrastructure explanations through chronological problem-solution stages rather than static component encyclopedias.",
+        "Utilize translucent ghosting and x-ray shell transitions to show internal fluid dynamics and mechanics without breaking geographical orientation.",
+        "Maintain an even, deliberate narration pace paired with ambient underscore to prevent cognitive overload during deeply technical explanations."
+      ],
+      "id": "n7-ref-09-hoover-dam",
+      "url": "https://www.youtube.com/watch?v=4EdMImlZE2s",
+      "videoId": "4EdMImlZE2s",
+      "title": "How Hoover Dam Works",
+      "costUsd": 0.115123
+    },
+    {
+      "durationEstimateSec": 943,
+      "hookStructure": {
+        "openingPattern": "Specific localized mystery presented via an annotated map showing an unexpected mathematical regularity in settlement spacing.",
+        "beatCountFirst30s": 6,
+        "timeToFirstVisualChangeSec": 8,
+        "timeToCoreParadoxSec": 26,
+        "audioVisualImmediatePull": false
+      },
+      "pacing": {
+        "medianShotLengthSec": 5.8,
+        "longestStaticHoldSec": 28,
+        "shotsPerMinute": 10.3,
+        "transitionCadence": "Smooth cross-dissolves and straight cuts alternating between minimalist geometric diagrams, thematic maps, and contextual stock b-roll."
+      },
+      "visualMixPercent": {
+        "diagramsAndSchematics": 20,
+        "motionAndAnimation": 15,
+        "mapsAndGeography": 40,
+        "archivalOrLiveFootage": 20,
+        "editorialCardsAndText": 5
+      },
+      "audioAndMusic": {
+        "narrationPaceWpmEstimate": 152,
+        "musicDynamicPattern": "Continuous, low-key ambient soundtrack maintaining a steady intellectual rhythm with subtle volume swells across chapter transitions.",
+        "sfxCadence": "Sparingly used subtle UI clicks, pops, and whooshes accompanying pins, radii highlights, and text callouts.",
+        "pauseUsage": "Brief deliberate pauses of 0.5 to 1.0 second between conceptual deductions to allow viewer processing of map overlays."
+      },
+      "structuralTakeaways": [
+        "Grounds an abstract macroeconomic model by opening with a tangible micro-case anomaly before expanding to continental and global scales.",
+        "Utilizes an idealized theoretical construct (the featureless isotropic plane) to strip away real-world noise, then reintroduces geographical variables sequentially.",
+        "Keeps extended static map views dynamic by progressively layering vector graphics, travel radii, and distance measurements.",
+        "Concludes an open-ended theoretical inquiry by applying all cumulative geographic rules to identify a single optimal real-world location."
+      ],
+      "id": "n7-ref-10-wendover-cities",
+      "url": "https://www.youtube.com/watch?v=3PWWtqfwacQ",
+      "videoId": "3PWWtqfwacQ",
+      "title": "Why Cities Are Where They Are",
+      "costUsd": 0.033336
+    },
+    {
+      "durationEstimateSec": 1708,
+      "hookStructure": {
+        "openingPattern": "Rhetorical question introducing an incomprehensibly large scale, followed by an escalating historical timeline of hardware compute milestones",
+        "beatCountFirst30s": 8,
+        "timeToFirstVisualChangeSec": 1.5,
+        "timeToCoreParadoxSec": 40,
+        "audioVisualImmediatePull": true
+      },
+      "pacing": {
+        "medianShotLengthSec": 4.8,
+        "longestStaticHoldSec": 11.2,
+        "shotsPerMinute": 12.5,
+        "transitionCadence": "Fluid 3D virtual camera sweeps, exploded component assemblies, and continuous depth zooms into silicon layers rather than hard editorial cuts"
+      },
+      "visualMixPercent": {
+        "diagramsAndSchematics": 35,
+        "motionAndAnimation": 50,
+        "mapsAndGeography": 2,
+        "archivalOrLiveFootage": 5,
+        "editorialCardsAndText": 8
+      },
+      "audioAndMusic": {
+        "narrationPaceWpmEstimate": 140,
+        "musicDynamicPattern": "Ambient synth and rhythmic electronic underscore providing steady cognitive momentum, swelling subtly during chapter transitions and scale reveals",
+        "sfxCadence": "Frequent synchronized mechanical swooshes, data stream hums, and subtle digital clicks accentuating visual component movement",
+        "pauseUsage": "Deliberate micro-pauses between conceptual sections allowing complex architectural graphics to settle before introducing the next logical tier"
+      },
+      "structuralTakeaways": [
+        "Grounds incomprehensible numerical scale by contrasting historical baselines before translating figures into physical global analogies",
+        "Explains macro-to-micro hardware hierarchies via continuous seamless camera zooms from full consumer enclosures down to nanometer-scale logic units",
+        "Employs concrete dual-metaphor analogies to intuitively differentiate high-throughput parallel pipelines from low-latency serial systems",
+        "Deconstructs highly complex engineering systems layer by layer, isolating single computational elements before zooming back out to show coordinated scaling"
+      ],
+      "id": "n7-ref-11-branch-gpu",
+      "url": "https://www.youtube.com/watch?v=h9Z4oGN89MU",
+      "videoId": "h9Z4oGN89MU",
+      "title": "How do Graphics Cards Work? Exploring GPU Architecture",
+      "costUsd": 0.051917
+    }
+  ],
+  "aggregate": {
+    "hookFirst30s": {
+      "medianBeatCount": 6,
+      "medianTimeToFirstVisualChangeSec": 2.1,
+      "medianTimeToCoreParadoxSec": 26,
+      "dominantOpeningPatterns": [
+        "Relatable everyday digital habit hook leading immediately to a hidden physical infrastructure reveal and hazard tease",
+        "Immediate environmental peril paired with a counter-intuitive technical mystery followed by a catastrophic failure simulation",
+        "Expectation subversion contrasting common intuition of a straight vertical hole against the reality of an S-shaped trajectory",
+        "Relatable everyday digital actions immediately contrasted with the massive physical infrastructure behind them",
+        "Cold open historical anchor transitioning from dramatic rocket footage into mystery-tinged night-sky phenomena and immediate global scope reveal"
+      ]
+    },
+    "pacing": {
+      "medianShotLengthSecRange": [
+        3.1,
+        11.5
+      ],
+      "medianShotLengthSec": 5.8,
+      "p90LongestStaticHoldSec": 32,
+      "medianShotsPerMinute": 10.5,
+      "transitionNorms": [
+        "Rapid hard cuts synced to spoken clauses, layered with kinetic text pop-ins and continuous visual movement",
+        "Consistent animated camera repositioning, cutting to fresh cross-sections or mechanical exploded views every 4 to 7 seconds",
+        "Direct cuts synchronized with 3D mechanical cycles and animated camera sweeps through subterranean layers",
+        "Consistent rhythmic straight cuts every 3 to 5 seconds synced to spoken clause boundaries with occasional graphic bumpers",
+        "Rapid straight cuts during live-action hooks shifting into smooth camera pans, orbital zooms, and graphic match cuts during technical breakdowns"
+      ]
+    },
+    "visualMixPercent": {
+      "diagramsAndSchematics": 23.2,
+      "motionAndAnimation": 34.5,
+      "mapsAndGeography": 9.7,
+      "archivalOrLiveFootage": 23.2,
+      "editorialCardsAndText": 9.4
+    },
+    "audioAndNarration": {
+      "medianNarrationWpm": 140,
+      "musicAndSfxNorms": [
+        "Constant rhythmic electronic bed maintaining forward momentum with subtle dynamic dips during transitions",
+        "Subtle digital whooshes and UI accents synchronized to kinetic typography and diagram reveals",
+        "Subtle rhythmic electronic drone providing baseline momentum, swelling dynamically during catastrophic collapse beats and resolving into clean beds for technical diagrams",
+        "Synchronized tactile Foley accents for machinery operation, soil compression, structural cracks, and wind gusts aligned directly with 3D animation actions",
+        "Pulsing low-register synth bed building intensity during technical failures, dropping to near silence during problem-solving prompts",
+        "Dense mechanical and hydraulic foley synchronized with cutting head rotation, pipe movement, and pressure flow"
+      ]
+    },
+    "qualityPriors": [
+      "Opens by contrasting familiar high-level digital user experiences against massive, fragile physical underwater cables to establish immediate personal relevance.",
+      "Structures long-form technical exposition around a sequence of escalating rhetorical inquiries addressing function, vulnerability, cost, and ownership.",
+      "Alternates technical diagrams and 3D cross-sections with industrial archival footage to keep abstract data networking grounded in tangible physical mechanics.",
+      "Escalates from engineering specifications to corporate oligopolies and geopolitical espionage to broaden thematic stakes in the final third.",
+      "Hook-with-Catastrophe: Opens with an absurd-sounding vulnerability (foundation requiring continuous electricity) followed immediately by a dramatic toppling collapse visualization within 25 seconds to establish maximum stakes.",
+      "Iterative Problem-Solution Laddering: Deconstructs a monumental engineering feat into five sequential sub-problems (soil settlement, borehole collapse, concrete curing, wind tipping force, galvanic corrosion), resolving each one before escalating to the next.",
+      "Physical Prop Analogy: Bridges difficult geotechnical engineering concepts to common intuition using an isolated tabletop wooden model experiment before re-applying the principle to the full-scale structure.",
+      "Perpetual Threat Re-escalation: Avoids mid-video pacing slumps by ensuring that solving one engineering barrier immediately reveals a deeper, unforeseen failure mode.",
+      "Subverting a baseline assumption within the first 15 seconds establishes immediate intellectual curiosity.",
+      "Posing rhetorical questions paired with visual quiz prompts creates cognitive engagement before revealing mechanical solutions.",
+      "Abstract physical scales are translated into relatable physical metaphors to make complex engineering accessible.",
+      "Narrative tension is sustained by structuring technical challenges around progressive depth milestones."
+    ]
+  }
+}
