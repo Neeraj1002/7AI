@@ -39,6 +39,7 @@ model Tenant {
   users                User[]
   notifications        Notification[]
   spendReservations    SpendReservation[]
+  channelMemories      ChannelMemory[]
 
   @@map("tenants")
 }
@@ -174,6 +175,7 @@ model Channel {
   notifications        Notification[]
   agentCredential      AgentCredential?
   spendReservations    SpendReservation[]
+  channelMemory        ChannelMemory?
 
   // Sprint 4 Task 1: null (every existing channel) means "no profile": resolve
   // from legacy fields and platform defaults. See channel-profile/resolve.ts.
@@ -625,4 +627,22 @@ model VisualRepairRecord {
   @@unique([pipelineRunId, operationKey], map: "idx_visual_repair_run_op")
   @@index([pipelineRunId, createdAt], map: "idx_visual_repair_run_created")
   @@map("visual_repair_records")
+}
+
+// Path B Phase 3 Task 2 (ADR-004): retention-backed structured ChannelMemory per channel.
+// Fits concise proven hook rules, drop-off hazards, visual mix stats, scorecard history,
+// and episode post-mortems in structured JSON without any vector database dependency.
+model ChannelMemory {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String   @db.Uuid
+  channelId  String   @unique @db.Uuid
+  version    Int      @default(1)
+  memoryData Json     @default("{}")
+  updatedAt  DateTime @updatedAt
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id])
+  channel Channel @relation(fields: [channelId], references: [id])
+
+  @@index([tenantId, updatedAt], map: "idx_channel_memories_tenant_updated")
+  @@map("channel_memories")
 }

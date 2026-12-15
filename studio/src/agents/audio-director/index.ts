@@ -66,6 +66,8 @@ export type SfxCandidateBeat = {
   pacingIntent?: string;
   purpose?: string;
   spokenAnchor?: string;
+  /** Physical Foley cue from VisualDirector (never spoken narration prose). */
+  sfxHint?: string;
 };
 
 export type SfxCandidateChapterTransition = {
@@ -90,7 +92,8 @@ const DEFAULT_MIN_COOLDOWN_SEC = 6;
 const DEFAULT_MAX_CUES_PER_MINUTE = 4;
 const MIN_SPEECH_GAP_SEC = 0.28;
 const GAP_SNAP_WINDOW_SEC = 0.48;
-const SPEECH_OVERLAP_DUCK_DB = -3;
+const REVEAL_SWELL_GAP_SNAP_WINDOW_SEC = 1.2;
+const SPEECH_OVERLAP_DUCK_DB = -2;
 
 const UNIT_EXPANSIONS: ReadonlyArray<{ pattern: RegExp; hint: string }> = [
   { pattern: /\bm³\/s\b|\bm3\/s\b/i, hint: 'cubic meters per second' },
@@ -216,8 +219,9 @@ function resolveChapterMood(params: {
 
 /**
  * Plans per-chapter expressive voice delivery, ElevenLabs voice settings,
- * pronunciation hints, chapter-gap silences (>=0.8s so silence-dip triggers
- * fire cleanly), and mood-shifted multi-track music beds.
+ * pronunciation hints, clean chapter-gap silences (0.65s routine chapter breath;
+ * 1.05s turning-point pause reserved for heavy music silence-dip transitions),
+ * and mood-shifted multi-track music beds.
  */
 export function planAudioDirection(params: {
   storyArchitecture?: StoryArchitecture;
@@ -270,7 +274,7 @@ export function planAudioDirection(params: {
 
     const voiceSettings = voiceSettingsForArcStage(arcStage);
     const gapBeforeSec =
-      ci === 0 ? 0 : arcStage === 'turning-point' ? 1.1 : 0.85;
+      ci === 0 ? 0 : arcStage === 'turning-point' ? 1.05 : 0.65;
     const moodTag = resolveChapterMood({
       stage: arcStage,
       chapterIndex: ci,
@@ -399,7 +403,7 @@ function isSuppressedBySilenceWindow(
   return windows.some((w) => tSec >= w.startSec - 0.05 && tSec <= w.endSec + 0.05);
 }
 
-function sfxPromptForKind(kind: SfxPromptKind, beat?: SfxCandidateBeat): {
+export function sfxPromptForKind(kind: SfxPromptKind, beat?: SfxCandidateBeat): {
   assetId: string;
   prompt: string;
   baseGainDb: number;
@@ -409,36 +413,40 @@ function sfxPromptForKind(kind: SfxPromptKind, beat?: SfxCandidateBeat): {
     case 'chapter-slate':
       return {
         assetId: 'sfx-chapter-slate',
-        prompt: 'Soft warm wooden mallet chime with gentle harmonic decay, documentary chapter transition',
-        baseGainDb: -10,
+        prompt: 'Clean warm wooden mallet chime with crisp harmonic decay, documentary chapter transition, dry close-mic',
+        baseGainDb: -8,
         durationSeconds: 0.75,
       };
     case 'reveal-swell':
       return {
         assetId: 'sfx-reveal-swell',
-        prompt: 'Subtle low warm analog documentary swell, understated tension lift without harshness',
-        baseGainDb: -11,
+        prompt: 'clean soft bowed-glass and warm brushed-cymbal riser swell with airy mid-high shimmer, crisp documentary reveal cue, dry close-mic',
+        baseGainDb: -8,
         durationSeconds: 1.2,
       };
-    case 'mechanism':
+    case 'mechanism': {
+      const foleyHint = beat?.sfxHint?.trim();
       return {
         assetId: 'sfx-mechanism',
-        prompt: `Subtle restrained engineering mechanism sound cue: ${(beat?.spokenAnchor ?? 'precision valve movement').slice(0, 80)}`,
-        baseGainDb: -12,
+        prompt: foleyHint
+          ? `Physical foley sound cue, dry close-mic, clear mid-frequency presence: ${foleyHint.slice(0, 120)}`
+          : 'Crisp physical mechanical latch and soft flowing-water foley cue, dry close-mic, clear mid-frequency presence',
+        baseGainDb: -9,
         durationSeconds: 0.9,
       };
+    }
     case 'ambient-transition':
       return {
         assetId: 'sfx-ambient-transition',
-        prompt: 'Gentle air room-tone transition whoosh, very soft and clean',
-        baseGainDb: -12,
+        prompt: 'Clean airy transition whoosh with crisp mid-frequency sweep, dry close-mic',
+        baseGainDb: -9,
         durationSeconds: 0.8,
       };
     case 'card-tick':
     default:
       return {
         assetId: 'sfx-card-tick',
-        prompt: 'Crisp subtle paper-and-mechanical drafting tick, documentary diagram UI cue',
+        prompt: 'Crisp paper-and-mechanical drafting tick, clear documentary diagram UI cue, dry close-mic',
         baseGainDb: -11,
         durationSeconds: 0.5,
       };
@@ -446,9 +454,9 @@ function sfxPromptForKind(kind: SfxPromptKind, beat?: SfxCandidateBeat): {
 }
 
 /**
- * Schedules restrained SFX cues (<= 4 cues/min, >= 6s cooldown) synced to chapter transitions,
- * editorial cards, and mechanism/reveal beats. Automatically snaps cues into nearby speech gaps
- * when possible, or applies extra -3 dB ducking if overlapping active narration.
+ * Schedules documentary SFX cues (<= 4 cues/min, >= 6s cooldown) synced to chapter transitions,
+ * editorial cards, and mechanism/reveal beats. Automatically snaps cues into nearby speech/transition
+ * gaps (expanded window for `reveal-swell`), or applies -2 dB ducking if overlapping active narration.
  */
 export function scheduleSpeechAwareSfxCues(params: {
   words: ReadonlyArray<TranscriptSegment>;
@@ -530,12 +538,24 @@ export function scheduleSpeechAwareSfxCues(params: {
     if (c.kind !== 'chapter-slate') {
       const inSpeech = isInsideActiveSpeech(c.timestampSec, params.words);
       if (inSpeech) {
-        const beatMin = c.beat ? c.beat.startSec : c.timestampSec - GAP_SNAP_WINDOW_SEC;
-        const beatMax = c.beat ? c.beat.endSec - 0.25 : c.timestampSec + GAP_SNAP_WINDOW_SEC;
+        const snapWindow =
+          c.kind === 'reveal-swell' ? REVEAL_SWELL_GAP_SNAP_WINDOW_SEC : GAP_SNAP_WINDOW_SEC;
+        const beatMin =
+          c.kind === 'reveal-swell'
+            ? Math.max(0, c.timestampSec - snapWindow)
+            : c.beat
+              ? c.beat.startSec
+              : c.timestampSec - snapWindow;
+        const beatMax =
+          c.kind === 'reveal-swell'
+            ? c.timestampSec + snapWindow
+            : c.beat
+              ? c.beat.endSec - 0.25
+              : c.timestampSec + snapWindow;
         const nearbyGap = gaps.find((g) => {
           const mid = g.startSec + Math.min(0.15, g.durationSec / 2);
           return (
-            Math.abs(mid - c.timestampSec) <= GAP_SNAP_WINDOW_SEC &&
+            Math.abs(mid - c.timestampSec) <= snapWindow &&
             mid >= beatMin &&
             mid <= beatMax
           );

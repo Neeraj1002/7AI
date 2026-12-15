@@ -68,6 +68,12 @@ export type AssetRouterOptions = {
   videoConcurrency?: number;
   videoCacheDir?: string;
   stillsCacheDir?: string;
+  /** Optional subset of beatIds to regenerate during surgical repair; all others reuse `existingShotAssets` at $0.00. */
+  targetBeatIds?: string[];
+  /** Existing beat assets preserved untouched for any beat outside `targetBeatIds`. */
+  existingShotAssets?: ShotAssetManifest[];
+  /** Explicit per-beat cache-bypass nonces applied exclusively to targeted beats during surgical repair. */
+  repairNoncesByBeatId?: Record<string, string>;
   stub?: boolean;
   failOnHookTransientError?: boolean;
   signal?: AbortSignal;
@@ -228,6 +234,14 @@ export async function resolveAssetsForVisualPlan(
   const negativePrompt = bible.channelProfile.visual?.negativePrompt ?? null;
 
   const beats = visualPlan.beats;
+  const targetSet = options.targetBeatIds ? new Set(options.targetBeatIds) : null;
+  const existingByBeatId = new Map((options.existingShotAssets ?? []).map((a) => [a.beatId, a]));
+  const shouldResolveBeat = (beatIdx: number): boolean => {
+    if (!targetSet) return true;
+    return targetSet.has(beats[beatIdx].beatId);
+  };
+  const repairNonceFor = (beatIdx: number): string | undefined =>
+    options.repairNoncesByBeatId?.[beats[beatIdx].beatId];
   const activeStrategies: VisualStrategy[] = beats.map((b) => b.visualStrategy);
   const downgrades: AssetDowngrade[] = [];
   const cardOverStill = new Array<boolean>(beats.length).fill(false);
@@ -241,6 +255,7 @@ export async function resolveAssetsForVisualPlan(
 
   // 1. Validate editorial cards before media dispatch
   for (let i = 0; i < beats.length; i += 1) {
+    if (!shouldResolveBeat(i)) continue;
     if (activeStrategies[i] !== 'editorial-card') continue;
     const rawCard = beats[i].cardSpec;
     const parsed = rawCard ? EditorialCardSpecSchema.safeParse(rawCard) : null;
@@ -277,10 +292,19 @@ export async function resolveAssetsForVisualPlan(
         priority: videoBeatPriority(beat, idx),
       };
     })
-    .filter((c) => activeStrategies[c.idx] === 'generative-video')
+    .filter((c) => shouldResolveBeat(c.idx) && activeStrategies[c.idx] === 'generative-video')
     .sort((a, b) => (b.priority !== a.priority ? b.priority - a.priority : a.idx - b.idx));
 
   let plannedVideoSec = 0;
+  if (targetSet) {
+    for (let i = 0; i < beats.length; i += 1) {
+      if (shouldResolveBeat(i)) continue;
+      const existing = existingByBeatId.get(beats[i].beatId);
+      if (existing?.strategy === 'generative-video') {
+        plannedVideoSec += existing.durationSec ?? beats[i].videoDurationSec ?? 4;
+      }
+    }
+  }
   const keptVideoCandidates: typeof videoCandidates = [];
   for (const c of videoCandidates) {
     if (plannedVideoSec + c.dur <= maxVideoSec) {
@@ -293,7 +317,7 @@ export async function resolveAssetsForVisualPlan(
 
   if (!stub) {
     const baselineStillBeatsCount = activeStrategies.filter(
-      (s, idx) => s === 'ai-still' || cardOverStill[idx],
+      (s, idx) => shouldResolveBeat(idx) && (s === 'ai-still' || cardOverStill[idx]),
     ).length;
     let projectedBaselineStillUsd = baselineStillBeatsCount * estLowStillUsd;
     let projectedVideoUsd = keptVideoCandidates.reduce(
@@ -323,7 +347,7 @@ export async function resolveAssetsForVisualPlan(
   const usedStockIds: string[] = [];
   const stockIndices = beats
     .map((_, idx) => idx)
-    .filter((idx) => activeStrategies[idx] === 'stock-clip');
+    .filter((idx) => shouldResolveBeat(idx) && activeStrategies[idx] === 'stock-clip');
   for (let k = 0; k < stockIndices.length; k += 1) {
     const idx = stockIndices[k];
     options.signal?.throwIfAborted();
@@ -356,9 +380,10 @@ export async function resolveAssetsForVisualPlan(
     .map((_, idx) => idx)
     .filter(
       (idx) =>
-        activeStrategies[idx] === 'ai-still' ||
-        cardOverStill[idx] ||
-        (activeStrategies[idx] === 'generative-video' && beats[idx].videoMode === 'image-to-video'),
+        shouldResolveBeat(idx) &&
+        (activeStrategies[idx] === 'ai-still' ||
+          cardOverStill[idx] ||
+          (activeStrategies[idx] === 'generative-video' && beats[idx].videoMode === 'image-to-video')),
     );
 
   const stillPathByBeat = new Map<number, string>();
@@ -402,6 +427,8 @@ export async function resolveAssetsForVisualPlan(
       const group = beats[idx].continuityRefs?.[0];
       return group ? { continuityGroup: group } : undefined;
     });
+    const repairNonces = stillBeatIndices.map((idx) => repairNonceFor(idx));
+    const hasRepairNonces = repairNonces.some(Boolean);
 
     const stillsRes = await generateStillsFn({
       scenePrompts: prompts,
@@ -409,6 +436,7 @@ export async function resolveAssetsForVisualPlan(
       perSceneQuality: qualities,
       cacheDir: resolvedStillsCacheDir,
       sceneRefs,
+      ...(hasRepairNonces && { repairNonces }),
       signal: options.signal,
       onBeforeStillDispatch: async ({ index }) => {
         if (stub) return;
@@ -457,7 +485,7 @@ export async function resolveAssetsForVisualPlan(
   let videoDone = 0;
   const videoIndices = beats
     .map((_, idx) => idx)
-    .filter((idx) => activeStrategies[idx] === 'generative-video');
+    .filter((idx) => shouldResolveBeat(idx) && activeStrategies[idx] === 'generative-video');
 
   const ensureFallbackStill = async (beatIdx: number): Promise<string | undefined> => {
     const existing = stillPathByBeat.get(beatIdx);
@@ -472,11 +500,13 @@ export async function resolveAssetsForVisualPlan(
       negativePrompt,
       purpose: 'fallback-still',
     });
+    const nonce = repairNonceFor(beatIdx);
     const res = await generateStillsFn({
       scenePrompts: [prompt],
       size: STILL_SIZE_LANDSCAPE,
       quality: beatIdx === 0 ? 'medium' : 'low',
       cacheDir: resolvedStillsCacheDir,
+      ...(nonce && { repairNonces: [nonce] }),
       signal: options.signal,
     });
     const imgPath = res.imagePaths[0];
@@ -514,6 +544,7 @@ export async function resolveAssetsForVisualPlan(
       mode === 'image-to-video' && keyframePath
         ? await videoFileSha256(keyframePath).catch(() => undefined)
         : undefined;
+    const nonce = repairNonceFor(beatIdx);
     const preCacheHash = videoCacheKey({
       provider: modelEntry.provider,
       model: modelEntry.model,
@@ -524,6 +555,7 @@ export async function resolveAssetsForVisualPlan(
       ...(resolution && { resolution }),
       audio: false,
       ...(refSha && { referenceImageSha256: refSha }),
+      ...(nonce && { repairNonce: nonce }),
     });
     const preCachedHit = await cachedVideoExists(videoCachePath(resolvedVideoCacheDir, preCacheHash));
 
@@ -560,7 +592,8 @@ export async function resolveAssetsForVisualPlan(
               audio: false,
               ...(mode === 'image-to-video' && keyframePath ? { referenceImagePath: keyframePath } : {}),
               cacheDir: resolvedVideoCacheDir,
-              idempotencyKey: `${bible.runId}-${beat.beatId}-a${attempt}`,
+              idempotencyKey: `${bible.runId}-${beat.beatId}${nonce ? `-${nonce}` : ''}-a${attempt}`,
+              ...(nonce && { repairNonce: nonce }),
               signal: options.signal,
             },
             { stub },
@@ -628,6 +661,15 @@ export async function resolveAssetsForVisualPlan(
   // 6. Build ShotAssetManifest[] aligned 1:1 with beats
   let generativeVideoSecondsUsed = 0;
   const shotAssets: ShotAssetManifest[] = beats.map((beat, idx) => {
+    if (!shouldResolveBeat(idx)) {
+      const preserved = existingByBeatId.get(beat.beatId);
+      if (preserved) {
+        if (preserved.strategy === 'generative-video') {
+          generativeVideoSecondsUsed += preserved.durationSec ?? beat.videoDurationSec ?? 4;
+        }
+        return { ...preserved, cached: true, costUsd: 0 };
+      }
+    }
     const finalStrategy = activeStrategies[idx];
     const downgrade = downgrades.find((d) => d.beatId === beat.beatId);
 

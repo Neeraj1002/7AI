@@ -22,6 +22,7 @@ export function hashVideoClipRequest(req: VideoClipRequest): string {
     ...(resolution && { resolution }),
     audio: req.audio ?? false,
     referenceImagePath: req.referenceImagePath ?? null,
+    ...(req.repairNonce && { repairNonce: req.repairNonce }),
   });
   return createHash('sha256').update(payload, 'utf8').digest('hex');
 }

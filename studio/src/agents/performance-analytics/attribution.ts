@@ -1,4 +1,5 @@
 import type { RetentionCurvePoint } from '../../types';
+import type { ProductionBible } from '../../types/production-bible';
 import type {
   PresetAttributionDashboard,
   PresetAttributionGroup,
@@ -301,4 +302,353 @@ export function formatAttributionMarkdown(dashboard: PresetAttributionDashboard)
       .join(' | '),
   );
   return [header, sep, ...rows.map((r) => `| ${r} |`), '', `_${dashboard.metricsNote}_`].join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// Path B Phase 3 Task 2: Chapter & visual-strategy retention curve alignment
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_STATIC_STRETCH_THRESHOLD_SEC = 15;
+export const DEFAULT_CHAPTER_DROP_THRESHOLD = -0.12;
+export const DEFAULT_CHAPTER_SLOPE_THRESHOLD_PER_MIN = -0.1;
+
+export type ChapterTimingInput = {
+  chapterIndex: number;
+  title: string;
+  startSec: number;
+  endSec: number;
+};
+
+export type ShotTimingInput = {
+  beatId: string;
+  chapterIndex: number;
+  visualStrategy: string;
+  startSec: number;
+  endSec: number;
+};
+
+export type ChapterRetentionSlice = {
+  chapterIndex: number;
+  title: string;
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+  startRetention: number | null;
+  endRetention: number | null;
+  avgRetention: number | null;
+  dropDelta: number | null;
+  dropSlopePerMin: number | null;
+  steepestDropSec: number | null;
+  flaggedDrop: boolean;
+};
+
+export type VisualStretchAttribution = {
+  beatIds: string[];
+  chapterIndex: number;
+  visualStrategy: string;
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+  isStaticStretch: boolean;
+  startRetention: number | null;
+  endRetention: number | null;
+  retentionDelta: number | null;
+  dropSlopePerMin: number | null;
+};
+
+export type RetentionCurveAlignment = {
+  durationSeconds: number;
+  curvePointCount: number;
+  checkpoints: RetentionCheckpoints;
+  hookRetention30s: number | null;
+  avgRetentionEstimate: number | null;
+  chapters: ChapterRetentionSlice[];
+  stretches: VisualStretchAttribution[];
+  flaggedChapters: ChapterRetentionSlice[];
+  staticStretches: VisualStretchAttribution[];
+  steepestDrop: {
+    timestampSec: number;
+    delta: number;
+    chapterIndex?: number;
+    beatId?: string;
+    visualStrategy?: string;
+  } | null;
+};
+
+function sampleAverageRetention(
+  curve: RetentionCurvePoint[],
+  startSec: number,
+  endSec: number,
+  durationSeconds: number,
+  samples = 5,
+): number | null {
+  if (curve.length === 0 || durationSeconds <= 0 || endSec <= startSec) return null;
+  const vals: number[] = [];
+  for (let i = 0; i < samples; i += 1) {
+    const t = startSec + ((endSec - startSec) * i) / Math.max(1, samples - 1);
+    const v = interpolateRetentionAt(curve, t / durationSeconds);
+    if (v !== null) vals.push(v);
+  }
+  if (vals.length === 0) return null;
+  return Number((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(4));
+}
+
+function buildVisualStretches(
+  shots: ShotTimingInput[],
+  curve: RetentionCurvePoint[],
+  durationSeconds: number,
+  staticStretchSec: number,
+): VisualStretchAttribution[] {
+  if (shots.length === 0) return [];
+  const merged: Array<{
+    beatIds: string[];
+    chapterIndex: number;
+    visualStrategy: string;
+    startSec: number;
+    endSec: number;
+  }> = [];
+
+  for (const shot of shots) {
+    const prev = merged[merged.length - 1];
+    if (
+      prev &&
+      prev.visualStrategy === shot.visualStrategy &&
+      prev.chapterIndex === shot.chapterIndex &&
+      shot.startSec - prev.endSec <= 0.5
+    ) {
+      prev.beatIds.push(shot.beatId);
+      prev.endSec = Math.max(prev.endSec, shot.endSec);
+    } else {
+      merged.push({
+        beatIds: [shot.beatId],
+        chapterIndex: shot.chapterIndex,
+        visualStrategy: shot.visualStrategy,
+        startSec: shot.startSec,
+        endSec: shot.endSec,
+      });
+    }
+  }
+
+  return merged.map((seg) => {
+    const dur = Math.max(0, Number((seg.endSec - seg.startSec).toFixed(3)));
+    const startRet = durationSeconds > 0 ? interpolateRetentionAt(curve, seg.startSec / durationSeconds) : null;
+    const endRet = durationSeconds > 0 ? interpolateRetentionAt(curve, seg.endSec / durationSeconds) : null;
+    const delta =
+      startRet !== null && endRet !== null ? Number((endRet - startRet).toFixed(4)) : null;
+    const slopePerMin =
+      delta !== null && dur > 0 ? Number(((delta / dur) * 60).toFixed(4)) : null;
+    const isStatic = seg.visualStrategy === 'ai-still' && dur > staticStretchSec;
+
+    return {
+      beatIds: seg.beatIds,
+      chapterIndex: seg.chapterIndex,
+      visualStrategy: seg.visualStrategy,
+      startSec: Number(seg.startSec.toFixed(3)),
+      endSec: Number(seg.endSec.toFixed(3)),
+      durationSec: dur,
+      isStaticStretch: isStatic,
+      startRetention: startRet,
+      endRetention: endRet,
+      retentionDelta: delta,
+      dropSlopePerMin: slopePerMin,
+    };
+  });
+}
+
+/**
+ * Aligns YouTube `retentionCurve` (`elapsedVideoTimeRatio` -> `audienceWatchRatio`)
+ * onto explicit chapter timings and visual-strategy shot stretches to identify
+ * where and why viewers dropped off.
+ */
+export function alignRetentionCurveToTimeline(params: {
+  retentionCurve: RetentionCurvePoint[] | null | undefined;
+  durationSeconds: number;
+  chapterTimings: ChapterTimingInput[];
+  shotTimings?: ShotTimingInput[];
+  staticStretchThresholdSec?: number;
+  chapterDropThreshold?: number;
+  chapterSlopeThresholdPerMin?: number;
+}): RetentionCurveAlignment {
+  const curve = (params.retentionCurve ?? [])
+    .filter(
+      (p) =>
+        Number.isFinite(p.elapsedVideoTimeRatio) &&
+        Number.isFinite(p.audienceWatchRatio),
+    )
+    .sort((a, b) => a.elapsedVideoTimeRatio - b.elapsedVideoTimeRatio);
+  const durationSeconds = Math.max(0, Number(params.durationSeconds) || 0);
+  const staticThreshold = params.staticStretchThresholdSec ?? DEFAULT_STATIC_STRETCH_THRESHOLD_SEC;
+  const dropThreshold = params.chapterDropThreshold ?? DEFAULT_CHAPTER_DROP_THRESHOLD;
+  const slopeThreshold = params.chapterSlopeThresholdPerMin ?? DEFAULT_CHAPTER_SLOPE_THRESHOLD_PER_MIN;
+
+  const checkpoints = extractRetentionCheckpoints(curve, durationSeconds);
+  const avgRetentionEstimate =
+    curve.length > 0 && durationSeconds > 0
+      ? sampleAverageRetention(curve, 0, durationSeconds, durationSeconds, 20)
+      : null;
+
+  const shots = (params.shotTimings ?? []).slice().sort((a, b) => a.startSec - b.startSec);
+
+  let steepestDrop: RetentionCurveAlignment['steepestDrop'] = null;
+  for (let i = 1; i < curve.length; i += 1) {
+    const prev = curve[i - 1];
+    const curr = curve[i];
+    const delta = Number((curr.audienceWatchRatio - prev.audienceWatchRatio).toFixed(4));
+    if (delta < 0 && (!steepestDrop || delta < steepestDrop.delta)) {
+      const ts = Number((curr.elapsedVideoTimeRatio * durationSeconds).toFixed(2));
+      const ch = params.chapterTimings.find((c) => c.startSec <= ts && ts <= c.endSec);
+      const shot = shots.find((s) => s.startSec <= ts && ts <= s.endSec);
+      steepestDrop = {
+        timestampSec: ts,
+        delta,
+        ...(ch ? { chapterIndex: ch.chapterIndex } : {}),
+        ...(shot ? { beatId: shot.beatId, visualStrategy: shot.visualStrategy } : {}),
+      };
+    }
+  }
+
+  const chapters: ChapterRetentionSlice[] = params.chapterTimings.map((ch) => {
+    const dur = Math.max(0, Number((ch.endSec - ch.startSec).toFixed(3)));
+    const startRet = durationSeconds > 0 ? interpolateRetentionAt(curve, ch.startSec / durationSeconds) : null;
+    const endRet = durationSeconds > 0 ? interpolateRetentionAt(curve, ch.endSec / durationSeconds) : null;
+    const avgRet = sampleAverageRetention(curve, ch.startSec, ch.endSec, durationSeconds);
+    const dropDelta =
+      startRet !== null && endRet !== null ? Number((endRet - startRet).toFixed(4)) : null;
+    const dropSlopePerMin =
+      dropDelta !== null && dur > 0 ? Number(((dropDelta / dur) * 60).toFixed(4)) : null;
+
+    let chSteepestSec: number | null = null;
+    let chSteepestDelta = 0;
+    for (let i = 1; i < curve.length; i += 1) {
+      const ts = curve[i].elapsedVideoTimeRatio * durationSeconds;
+      if (ts < ch.startSec || ts > ch.endSec) continue;
+      const d = curve[i].audienceWatchRatio - curve[i - 1].audienceWatchRatio;
+      if (d < chSteepestDelta) {
+        chSteepestDelta = d;
+        chSteepestSec = Number(ts.toFixed(2));
+      }
+    }
+
+    const flaggedDrop =
+      (dropDelta !== null && dropDelta <= dropThreshold) ||
+      (dropSlopePerMin !== null && dropSlopePerMin <= slopeThreshold);
+
+    return {
+      chapterIndex: ch.chapterIndex,
+      title: ch.title,
+      startSec: Number(ch.startSec.toFixed(3)),
+      endSec: Number(ch.endSec.toFixed(3)),
+      durationSec: dur,
+      startRetention: startRet,
+      endRetention: endRet,
+      avgRetention: avgRet,
+      dropDelta,
+      dropSlopePerMin,
+      steepestDropSec: chSteepestSec,
+      flaggedDrop,
+    };
+  });
+
+  const stretches = buildVisualStretches(shots, curve, durationSeconds, staticThreshold);
+
+  return {
+    durationSeconds,
+    curvePointCount: curve.length,
+    checkpoints,
+    hookRetention30s: checkpoints.sec30,
+    avgRetentionEstimate,
+    chapters,
+    stretches,
+    flaggedChapters: chapters.filter((c) => c.flaggedDrop),
+    staticStretches: stretches.filter((s) => s.isStaticStretch),
+    steepestDrop,
+  };
+}
+
+/**
+ * Convenience helper deriving `chapterTimings` and `shotTimings` straight from a
+ * `ProductionBible` (`renderedAssets.narrationSegments`, `visualPlan.beats`, and `renderedAssets.shotAssets`).
+ */
+export function alignRetentionCurveToBible(
+  retentionCurve: RetentionCurvePoint[] | null | undefined,
+  bible: ProductionBible,
+  options?: {
+    durationSeconds?: number;
+    chapterTimings?: ChapterTimingInput[];
+    shotTimings?: ShotTimingInput[];
+    staticStretchThresholdSec?: number;
+  },
+): RetentionCurveAlignment {
+  const rawSegments = (bible.renderedAssets?.narrationSegments ?? []) as Array<{
+    chapterIndex?: unknown;
+    title?: unknown;
+    startSec?: unknown;
+    endSec?: unknown;
+  }>;
+
+  let chapterTimings: ChapterTimingInput[] = options?.chapterTimings ?? [];
+  if (chapterTimings.length === 0) {
+    const validSegs = rawSegments
+      .filter((s) => typeof s.startSec === 'number' && typeof s.endSec === 'number')
+      .map((s, idx) => ({
+        chapterIndex: typeof s.chapterIndex === 'number' ? s.chapterIndex : idx,
+        title: typeof s.title === 'string' && s.title ? s.title : `Chapter ${idx + 1}`,
+        startSec: s.startSec as number,
+        endSec: s.endSec as number,
+      }));
+    if (validSegs.length > 0) {
+      chapterTimings = validSegs;
+    } else if (bible.storyArchitecture?.chapters.length) {
+      let cursor = 0;
+      chapterTimings = bible.storyArchitecture.chapters.map((ch) => {
+        const startSec = cursor;
+        cursor += ch.targetSeconds;
+        return {
+          chapterIndex: ch.chapterIndex,
+          title: ch.title,
+          startSec,
+          endSec: cursor,
+        };
+      });
+    }
+  }
+
+  let shotTimings: ShotTimingInput[] = options?.shotTimings ?? [];
+  if (shotTimings.length === 0 && bible.visualPlan?.beats.length) {
+    const assetByBeat = new Map(
+      (bible.renderedAssets?.shotAssets ?? []).map((a) => [a.beatId, a]),
+    );
+    let cursor = 0;
+    shotTimings = bible.visualPlan.beats.map((beat) => {
+      const asset = assetByBeat.get(beat.beatId);
+      const dur =
+        asset?.durationSec && asset.durationSec > 0
+          ? asset.durationSec
+          : beat.estimatedDurationSec ?? 4;
+      const startSec = cursor;
+      cursor += dur;
+      return {
+        beatId: beat.beatId,
+        chapterIndex: beat.chapterIndex,
+        visualStrategy: asset?.strategy ?? beat.visualStrategy,
+        startSec,
+        endSec: cursor,
+      };
+    });
+  }
+
+  const maxChapterEnd = chapterTimings.reduce((m, c) => Math.max(m, c.endSec), 0);
+  const maxShotEnd = shotTimings.reduce((m, s) => Math.max(m, s.endSec), 0);
+  const durationSeconds =
+    options?.durationSeconds && options.durationSeconds > 0
+      ? options.durationSeconds
+      : Math.max(maxChapterEnd, maxShotEnd, bible.targetSeconds);
+
+  return alignRetentionCurveToTimeline({
+    retentionCurve,
+    durationSeconds,
+    chapterTimings,
+    shotTimings,
+    staticStretchThresholdSec: options?.staticStretchThresholdSec,
+  });
 }

@@ -208,4 +208,24 @@ describe('StorySpine & Story Architect (B2-2 Stage 1)', () => {
     expect(stub.competingHooks.length).toBeGreaterThanOrEqual(2);
     expect(stub.beats.length).toBeGreaterThanOrEqual(3);
   });
+
+  it('injects read-only <channel-memory> block into Story Architect user message', async () => {
+    const { buildStoryArchitectUserMessage } = await import('./story-architect');
+    const msg = buildStoryArchitectUserMessage({
+      topic: 'Bridge Cables',
+      constraints: [],
+      briefText: 'Facts: steel cables hold suspension span.',
+      channelMemory: {
+        version: 1,
+        provenHookPatterns: ['Lead with quantified paradox over immediate motion.'],
+        dropOffHazards: ['Avoid static holds exceeding 15s.'],
+        scorecardHistory: [],
+        postMortems: [],
+      },
+    });
+    expect(msg).toContain('<channel-memory>');
+    expect(msg).toContain('Lead with quantified paradox');
+    expect(msg).toContain('Avoid static holds exceeding 15s');
+    expect(msg).toContain('</channel-memory>');
+  });
 });

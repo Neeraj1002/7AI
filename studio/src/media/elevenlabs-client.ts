@@ -31,13 +31,12 @@ const ELEVENLABS_API_BASE = 'https://api.elevenlabs.io/v1';
 const DEFAULT_MEDIA_TMP_DIR = path.resolve(DATA_DIR, 'media-tmp');
 export const DEFAULT_SFX_CACHE_DIR = path.resolve(DATA_DIR, 'sfx-cache');
 const REQUEST_TIMEOUT_MS = 90_000;
-const SFX_NORM_VERSION = 2;
+const SFX_NORM_VERSION = 3;
 const execFileAsync = promisify(execFile);
 
 /**
- * Normalizes an ElevenLabs SFX MP3 to -16 LUFS (matching procedural SFX in
- * `studio/src/audio-bed/sfx-manifest.ts`) via FFmpeg loudnorm so cues are not
- * buried at -45 LUFS in the final -14 LUFS mix. Returns true if FFmpeg succeeded.
+ * High-passes (<120 Hz) and normalizes an ElevenLabs SFX MP3 to -16 LUFS so loudness budget
+ * sits in the audible 120 Hz–6 kHz range on laptop/phone speakers instead of wasted sub-bass rumble.
  */
 async function normalizeSfxMp3InPlace(audioPath: string): Promise<boolean> {
   const tmpNorm = `${audioPath}.${process.pid}.${Date.now()}.norm.mp3`;
@@ -50,7 +49,7 @@ async function normalizeSfxMp3InPlace(audioPath: string): Promise<boolean> {
       '-i',
       audioPath,
       '-af',
-      'loudnorm=I=-16:TP=-1.5:LRA=7',
+      'highpass=f=120,loudnorm=I=-16:TP=-1.5:LRA=7',
       '-ar',
       '48000',
       '-ac',

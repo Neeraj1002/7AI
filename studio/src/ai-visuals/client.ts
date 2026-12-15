@@ -291,6 +291,7 @@ export async function generateStillsViaProvider(
 
       // Sprint 4 Task 9 (R5.4): a still already paid for (an earlier attempt, a restart) costs nothing.
       const sceneQuality = params.perSceneQuality?.[index] ?? params.quality ?? STILL_QUALITY_DEFAULT;
+      const repairNonce = params.repairNonces?.[index];
       const cachePath = params.cacheDir
         ? stillCachePath(
             params.cacheDir,
@@ -300,6 +301,7 @@ export async function generateStillsViaProvider(
               quality: sceneQuality,
               prompt,
               ...(referenceImageSha256 && { referenceImageSha256 }),
+              ...(repairNonce && { repairNonce }),
             }),
           )
         : undefined;

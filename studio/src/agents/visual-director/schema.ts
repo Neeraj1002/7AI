@@ -78,6 +78,7 @@ export const VisualDirectorBeatReplySchema = z.object({
   initialStateStillPrompt: z.string().trim().min(1).nullable().optional(),
   visualInvariant: z.string().trim().min(1).nullable().optional(),
   stockQuery: z.string().trim().min(1).max(120).nullable().optional(),
+  sfxHint: z.string().trim().min(1).max(160).nullable().optional(),
 });
 export type VisualDirectorBeatReply = z.infer<typeof VisualDirectorBeatReplySchema>;
 

@@ -26,9 +26,11 @@ export function stillCacheKey(params: {
   quality: string;
   prompt: string;
   referenceImageSha256?: string;
+  repairNonce?: string;
 }): string {
   const parts = [params.model, params.size, params.quality, params.prompt];
   if (params.referenceImageSha256) parts.push(params.referenceImageSha256);
+  if (params.repairNonce) parts.push(`repair:${params.repairNonce}`);
   return crypto
     .createHash('sha256')
     .update(parts.join('\u0000'))

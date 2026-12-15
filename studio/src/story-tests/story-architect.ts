@@ -23,6 +23,11 @@ import type { ChapterBounds } from '../long-form/chapter-bounds';
 import { buildStoryArchitectSystemPrompt } from '../prompts/system-prompts';
 import { NonTransientStageError } from '../run-pipeline/retry-with-backoff';
 import { renderResearchDossierBlock, type ResearchDossier } from '../research';
+import {
+  formatChannelMemoryBlock,
+  type ChannelMemoryData,
+} from '../channel-memory/schema';
+import type { ChannelMemorySnapshot } from '../types/production-bible';
 import { buildStorySpine, type StorySpine } from './beat-sheet';
 
 export const StoryArchitectBeatReplySchema = z.object({
@@ -69,6 +74,8 @@ export type DesignStorySpineParams = {
   bannedOpeners?: string[];
   chosenAngle?: { title: string; promise: string } | null;
   researchDossier?: ResearchDossier;
+  /** Layer 5/8 read-only historical telemetry; never overrides brief facts or channel defaults. */
+  channelMemory?: ChannelMemoryData | ChannelMemorySnapshot | null;
   retryGuard?: RetryGuard;
 };
 
@@ -105,6 +112,10 @@ export function buildStoryArchitectUserMessage(
   }
   if (params.researchDossier) {
     lines.push(renderResearchDossierBlock(params.researchDossier));
+  }
+  const channelMemoryBlock = formatChannelMemoryBlock(params.channelMemory);
+  if (channelMemoryBlock) {
+    lines.push(channelMemoryBlock);
   }
   if (!packet && params.videoKind === 'long' && params.sources?.length) {
     lines.push(`Sources (with the brief, the only material facts may come from):\n${params.sources.map((s) => `- ${s}`).join('\n')}`);

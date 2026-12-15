@@ -34,6 +34,9 @@ export type GenerateStillsParams = {
   // Sprint 6 Task 7: optional idempotency key per prompt (passed to provider where supported)
   // and pre-dispatch hook invoked only on cache miss right before the provider call.
   idempotencyKeys?: string[];
+  // Optional per-prompt cache-bypass nonce used during surgical shot repair so a re-prompted
+  // defective still regenerates cleanly without invalidating any passing shots' SHA-256 keys.
+  repairNonces?: Array<string | undefined>;
   onBeforeStillDispatch?: (info: { index: number; prompt: string; idempotencyKey?: string }) => Promise<void> | void;
   // Sprint 6 Task 10 (G8): optional per-scene continuity grouping or explicit reference image path.
   // The first scene in a continuityGroup acts as the anchor (images.generate); subsequent scenes

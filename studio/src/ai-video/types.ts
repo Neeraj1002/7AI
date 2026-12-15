@@ -23,6 +23,8 @@ export type VideoClipRequest = {
   referenceImagePath?: string;
   cacheDir?: string;
   idempotencyKey?: string;
+  /** Optional explicit cache-busting nonce used exclusively during surgical shot repair. */
+  repairNonce?: string;
   signal?: AbortSignal;
 };
 

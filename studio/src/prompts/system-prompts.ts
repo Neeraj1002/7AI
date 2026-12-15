@@ -605,7 +605,8 @@ Respond with ONLY a raw JSON object matching this exact shape:
       "stillPrompt": string | null,
       "initialStateStillPrompt": string | null,
       "visualInvariant": string | null,
-      "stockQuery": string | null
+      "stockQuery": string | null,
+      "sfxHint": string | null
     }
   ]
 }
@@ -636,6 +637,7 @@ Hybrid Asset Routing Rules:
 ${buildEditorialCardPromptSpec('long')}
 - "ai-still": Use for architectural elevations, cross-sections, schematic diagrams, and period scenes. Write concrete 60-120 word "stillPrompt" descriptions matching the channel style, leaving clean margin space and forbidding baked-in text, logos, watermarks, or unstated decay.
 - "stock-clip": Use ONLY for generic contemporary establishing B-roll where photographic footage fits naturally without clashing with illustrated diagrams. Supply a concise 2-5 word visual "stockQuery" (never spoken narration words).
+- "sfxHint": Optional concise concrete physical Foley cue (3-10 words describing tangible material, fluid, or mechanical sound, close-mic and clear — NEVER spoken narration prose) for "generative-video" or key reveal beats; null otherwise.
 - ${audioField}
 ${params.visualStyle ? `Visual style for generated visuals: ${params.visualStyle}\n` : ''}${params.visualNegativePrompt ? `Visual negative constraints: ${params.visualNegativePrompt}\n` : ''}
 Respond with raw JSON only — no markdown code fences, no commentary.` +

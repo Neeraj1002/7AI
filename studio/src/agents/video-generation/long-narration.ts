@@ -32,6 +32,10 @@ export const TTS_CHUNK_MAX_CHARS = 4_000;
 export const TTS_TARGET_LUFS = -16;
 export const TTS_TRUE_PEAK_DB = -1.5;
 export const TTS_LRA = 11;
+export const SILENCE_TRIM_VERSION = 'siltrim-v1';
+export const TTS_SILENCE_TRIM_THRESHOLD_DB = -45;
+export const TTS_MAX_INTERNAL_PAUSE_SEC = 0.55;
+export const TTS_CLAMPED_INTERNAL_PAUSE_SEC = 0.35;
 export const CHAPTER_GAP_SECONDS = 0.5;
 export const CLUE_REVEAL_GAP_SECONDS = 1.1;
 export const CHUNK_GAP_SECONDS = 0.08;
@@ -264,10 +268,26 @@ async function joinAudio(inputs: string[], outputPath: string, signal?: AbortSig
   ], { maxBuffer: 16 * 1024 * 1024, signal });
 }
 
-export async function normalizeSpeechAudio(inputPath: string, outputPath: string, signal?: AbortSignal): Promise<void> {
+export function buildTtsSilenceTrimFilter(): string {
+  const th = `${TTS_SILENCE_TRIM_THRESHOLD_DB}dB`;
+  return (
+    `silenceremove=start_periods=1:start_duration=0.04:start_threshold=${th}` +
+    `:stop_periods=-1:stop_duration=${TTS_MAX_INTERNAL_PAUSE_SEC}:stop_threshold=${th}` +
+    `:stop_silence=${TTS_CLAMPED_INTERNAL_PAUSE_SEC}:detection=rms,` +
+    `areverse,silenceremove=start_periods=1:start_duration=0.04:start_threshold=${th},areverse`
+  );
+}
+
+export async function normalizeSpeechAudio(
+  inputPath: string,
+  outputPath: string,
+  signal?: AbortSignal,
+  options?: { trimSilence?: boolean },
+): Promise<void> {
   await fs.mkdir(path.dirname(outputPath), { recursive: true });
   const inPlace = path.resolve(inputPath) === path.resolve(outputPath);
   const target = inPlace ? `${outputPath}.norm.mp3` : outputPath;
+  const trimPrefix = options?.trimSilence ? `${buildTtsSilenceTrimFilter()},` : '';
   await execFileWithAbort(
     env.FFMPEG_PATH,
     [
@@ -275,7 +295,7 @@ export async function normalizeSpeechAudio(inputPath: string, outputPath: string
       '-i',
       inputPath,
       '-af',
-      `loudnorm=I=${TTS_TARGET_LUFS}:TP=${TTS_TRUE_PEAK_DB}:LRA=${TTS_LRA},aresample=24000,aformat=sample_fmts=fltp:channel_layouts=mono`,
+      `${trimPrefix}loudnorm=I=${TTS_TARGET_LUFS}:TP=${TTS_TRUE_PEAK_DB}:LRA=${TTS_LRA},aresample=24000,aformat=sample_fmts=fltp:channel_layouts=mono`,
       '-c:a',
       'libmp3lame',
       '-b:a',
@@ -284,6 +304,14 @@ export async function normalizeSpeechAudio(inputPath: string, outputPath: string
     ],
     { maxBuffer: 16 * 1024 * 1024, signal },
   );
+  if (options?.trimSilence) {
+    const dur = await probeAudioDurationSeconds(target).catch(() => 0);
+    if (!(dur > 0.05)) {
+      await fs.unlink(target).catch(() => undefined);
+      await normalizeSpeechAudio(inputPath, outputPath, signal, { trimSilence: false });
+      return;
+    }
+  }
   if (inPlace) {
     await fs.rename(target, outputPath);
   }
@@ -328,24 +356,33 @@ async function synthesizeSegmentAudioChunk(params: {
   voiceSettings?: ElevenLabsVoiceSettings;
   previousText?: string;
   nextText?: string;
+  repairNonce?: string;
   allowFallbackToOpenAi?: boolean;
   normalizeToTargetLufs?: boolean;
+  trimSilence?: boolean;
   signal?: AbortSignal;
   onTtsPaid?: (info: { characterCount: number; ttsCostUsd: number }) => Promise<void> | void;
 }): Promise<{ audioPath: string; characterCount: number; ttsCostUsd: number; key: string; cached: boolean }> {
   const segTts = resolveMediaPurpose('tts', params.voice, params.provider);
   const segTtsModel = segTts.model;
+  const shouldTrim = params.trimSilence !== false;
   const settingsSig = params.voiceSettings ? JSON.stringify(params.voiceSettings) : undefined;
-  const extraParts =
-    params.provider || settingsSig || params.previousText || params.nextText
-      ? [
-          params.provider,
-          settingsSig,
-          params.previousText ? params.previousText.slice(-160) : undefined,
-          params.nextText ? params.nextText.slice(0, 160) : undefined,
-        ]
-      : undefined;
-  const key = chunkKey(params.voice, segTtsModel, params.direction, params.text, params.speakerRole, extraParts);
+  const extraParts: Array<string | undefined> = [
+    params.provider,
+    settingsSig,
+    params.previousText ? params.previousText.slice(-160) : undefined,
+    params.nextText ? params.nextText.slice(0, 160) : undefined,
+    shouldTrim ? SILENCE_TRIM_VERSION : undefined,
+    params.repairNonce ? `repair:${params.repairNonce}` : undefined,
+  ];
+  const key = chunkKey(
+    params.voice,
+    segTtsModel,
+    params.direction,
+    params.text,
+    params.speakerRole,
+    extraParts.some(Boolean) ? extraParts : undefined,
+  );
   const audioPath = path.join(params.workDir, `${key}.mp3`);
   const ttsMetaPath = path.join(params.workDir, `${key}.tts.json`);
   let ttsMeta: { characterCount: number; ttsCostUsd: number } | undefined;
@@ -369,7 +406,7 @@ async function synthesizeSegmentAudioChunk(params: {
       }),
     );
     if (params.normalizeToTargetLufs !== false) {
-      await normalizeSpeechAudio(tts.audioPath, audioPath, params.signal).catch(async () => {
+      await normalizeSpeechAudio(tts.audioPath, audioPath, params.signal, { trimSilence: shouldTrim }).catch(async () => {
         await fs.copyFile(tts.audioPath, audioPath);
       });
     } else {
@@ -574,6 +611,8 @@ export type ChapterNarrationDirectionOverride = {
   voice?: string;
   voiceSettings?: ElevenLabsVoiceSettings;
   gapBeforeSec?: number;
+  /** Optional cache-bypass nonce used during surgical audio repair of a single chapter. */
+  repairNonce?: string;
 };
 
 export async function narrateChapters(params: {
@@ -674,20 +713,26 @@ export async function narrateChapters(params: {
             : undefined
         : undefined;
       const settingsSig = chOverride?.voiceSettings ? JSON.stringify(chOverride.voiceSettings) : undefined;
-      const extraParts =
-        params.ttsProvider || settingsSig || previousText || nextText
-          ? [
-              params.ttsProvider,
-              settingsSig,
-              previousText ? previousText.slice(-160) : undefined,
-              nextText ? nextText.slice(0, 160) : undefined,
-            ]
-          : undefined;
+      const extraParts: Array<string | undefined> = [
+        params.ttsProvider,
+        settingsSig,
+        previousText ? previousText.slice(-160) : undefined,
+        nextText ? nextText.slice(0, 160) : undefined,
+        SILENCE_TRIM_VERSION,
+        chOverride?.repairNonce ? `repair:${chOverride.repairNonce}` : undefined,
+      ];
       if (ki > 0) {
         pieces.push(await silenceFile(params.workDir, CHUNK_GAP_SECONDS));
         cursor += CHUNK_GAP_SECONDS;
       }
-      const key = chunkKey(segVoice, segTtsModel, effectiveDirection, text, speakerRole, extraParts);
+      const key = chunkKey(
+        segVoice,
+        segTtsModel,
+        effectiveDirection,
+        text,
+        speakerRole,
+        extraParts.some(Boolean) ? extraParts : undefined,
+      );
       const audioPath = path.join(params.workDir, `${key}.mp3`);
       const metaPath = path.join(params.workDir, `${key}.json`);
       let meta: CachedChunk | undefined;
@@ -711,6 +756,8 @@ export async function narrateChapters(params: {
           voiceSettings: chOverride?.voiceSettings,
           previousText,
           nextText,
+          repairNonce: chOverride?.repairNonce,
+          trimSilence: true,
           allowFallbackToOpenAi: params.allowOpenAiFallback,
           signal: params.signal,
           onTtsPaid: async (ttsMeta) => {

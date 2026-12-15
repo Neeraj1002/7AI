@@ -1,0 +1,572 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { GenerateStillsParams, GeneratedStillsResult } from '../../ai-visuals';
+import type { VideoClipRequest, VideoClipResult } from '../../ai-video';
+import type {
+  MultimodalCriticVerdict,
+  ProductionBible,
+  ShotAssetManifest,
+  VisualPlanBeat,
+} from '../../types/production-bible';
+import {
+  MAX_VIDEO_REPAIR_LOOPS,
+  runSurgicalRepairLoop,
+  scoreCriticVerdict,
+  type RenderAndCritiqueResult,
+} from './index';
+
+function make20BeatBible(): { bible: ProductionBible; shotAssets: ShotAssetManifest[] } {
+  const beats: VisualPlanBeat[] = Array.from({ length: 20 }, (_, i) => {
+    const beatId = `0:${i}`;
+    if (i === 3) {
+      return {
+        beatId,
+        chapterIndex: 0,
+        clauseText: 'Water pushes upward through compressed layers.',
+        spokenAnchor: 'Water pushes upward',
+        visualStrategy: 'generative-video',
+        videoMode: 'text-to-video',
+        videoDurationSec: 4,
+        videoModel: 'veo-lite',
+        videoPrompt: 'Cross section showing water moving upward through dark soil',
+        stillPrompt: 'Static cross section of soil strata',
+        estimatedDurationSec: 4.5,
+      };
+    }
+    if (i === 12) {
+      return {
+        beatId,
+        chapterIndex: 1,
+        clauseText: 'Measured surface drop accelerated across three decades.',
+        spokenAnchor: 'Measured surface drop',
+        visualStrategy: 'ai-still',
+        stillPrompt: 'Cross section diagram of ground settlement',
+        estimatedDurationSec: 4.8,
+      };
+    }
+    if (i === 15) {
+      return {
+        beatId,
+        chapterIndex: 1,
+        clauseText: 'Peak drop rate vs historical baseline.',
+        spokenAnchor: 'Peak drop rate',
+        visualStrategy: 'editorial-card',
+        cardSpec: {
+          kind: 'stat-chart',
+          title: 'Settlement rate vs.',
+          subtitle: 'Comparison of annual subsidence rates over measured intervals',
+          unit: 'cm/yr',
+          items: [
+            { label: 'Early measured period baseline', value: 5, displayValue: '5 cm/yr' },
+            { label: 'Peak local modern hot spot', value: 40, displayValue: '40 cm/yr', highlight: true },
+          ],
+        },
+        estimatedDurationSec: 4.2,
+      };
+    }
+    return {
+      beatId,
+      chapterIndex: i < 10 ? 0 : 1,
+      clauseText: `Beat ${i} explains step ${i} of the physical mechanism.`,
+      spokenAnchor: `Beat ${i} explains`,
+      visualStrategy: 'ai-still',
+      stillPrompt: `Clean diagram for beat ${i}`,
+      estimatedDurationSec: 4.0,
+    };
+  });
+
+  const shotAssets: ShotAssetManifest[] = beats.map((b, i) => ({
+    beatId: b.beatId,
+    strategy: b.visualStrategy,
+    filePath: `/tmp/asset-${i}.${b.visualStrategy === 'generative-video' ? 'mp4' : 'png'}`,
+    contentHash: `hash-${String(i).padStart(4, '0')}`,
+    durationSec: b.estimatedDurationSec ?? 4,
+    costUsd: 0,
+    cached: true,
+  }));
+
+  const bible: ProductionBible = {
+    version: 1,
+    runId: 'repair-test-run',
+    targetSeconds: 180,
+    budgetUsd: 3.5,
+    channelProfile: {
+      offeredFormatKeys: ['chaptered-explainer'],
+      direction: { preset: 'explainer' },
+      visual: { defaultSource: 'hybrid', stylePrompt: 'Clean field diagram style.' },
+      audio: { defaultVoice: 'cedar', defaultMoodTag: 'calm' },
+    },
+    script: {
+      status: 'approved',
+      sanctionedScriptText: 'Chapter one narration text. Chapter two narration text.',
+      sanctionedChapters: [
+        { title: 'Chapter 1', text: 'Chapter one narration text.' },
+        { title: 'Chapter 2', text: 'Chapter two narration text.' },
+      ],
+      drafts: [],
+    },
+    visualPlan: {
+      continuityBible: {},
+      audioDirection: {},
+      beats,
+    },
+    renderedAssets: {
+      narrationSegments: [
+        { chapterIndex: 0, title: 'Chapter 1', startSec: 0, endSec: 40 },
+        { chapterIndex: 1, title: 'Chapter 2', startSec: 40, endSec: 80 },
+      ],
+      wordTimestamps: [],
+      shotAssets,
+      musicTracks: [],
+      sfxCues: [],
+    },
+  };
+
+  return { bible, shotAssets };
+}
+
+function makePassVerdict(score = 9): MultimodalCriticVerdict {
+  return {
+    verdict: 'pass',
+    overallPass: true,
+    rationale: 'Clean pass across all dimensions.',
+    dimensionScores: {
+      hookPull: score,
+      visualNarrationSync: score,
+      visualConsistency: score,
+      motionQuality: score,
+      cardLegibility: score,
+      narrationProsody: score,
+      musicSfxBalance: score,
+      pacingVariety: score,
+      factualConsistency: score,
+      overallCoherence: score,
+    },
+    defects: [],
+    costUsd: 0.03,
+    deterministicPassed: true,
+    evaluatedAt: new Date().toISOString(),
+  };
+}
+
+describe('Surgical Self-Healing Loop (P3-T2)', () => {
+  let tmpDir: string;
+  let fakeStillPaths: string[] = [];
+
+  beforeAll(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'repair-ctrl-test-'));
+    fakeStillPaths = [
+      path.join(tmpDir, 'repaired-still-0.png'),
+      path.join(tmpDir, 'still-0.png'),
+      path.join(tmpDir, 'worse.png'),
+    ];
+    for (const p of fakeStillPaths) {
+      await fs.writeFile(p, Buffer.from(`png-bytes-${path.basename(p)}`));
+    }
+  });
+
+  afterAll(async () => {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('regenerates ONLY 2 defective shots out of 20 with repairNonce while preserving 18 cached assets', async () => {
+    const { bible, shotAssets } = make20BeatBible();
+
+    const generateStillsFn = vi.fn(async (params: GenerateStillsParams): Promise<GeneratedStillsResult> => {
+      const paths: string[] = [];
+      for (let i = 0; i < params.scenePrompts.length; i += 1) {
+        const p = path.join(tmpDir, `repaired-still-${i}.png`);
+        await fs.writeFile(p, Buffer.from(`repaired-${i}`));
+        paths.push(p);
+      }
+      return {
+        imagePaths: paths,
+        provider: 'openai',
+        model: 'gpt-image-1',
+        costUsd: '0.020000',
+        promptIndexes: params.scenePrompts.map((_, i) => i),
+      };
+    });
+
+    const generateVideoClipFn = vi.fn(async (req: VideoClipRequest): Promise<VideoClipResult> => {
+      return {
+        videoPath: '/tmp/repaired-video-3.mp4',
+        provider: 'fal',
+        model: 'veo-3.1-lite',
+        modelKey: 'veo-lite',
+        durationSec: req.durationSec,
+        audio: false,
+        costUsd: '0.120000',
+        cached: false,
+        contentHash: `new-hash-${req.repairNonce}`,
+      };
+    });
+
+    const initialVerdict: MultimodalCriticVerdict = {
+      verdict: 'surgical_fix',
+      overallPass: false,
+      rationale: 'Two localized defects found.',
+      dimensionScores: { hookPull: 8, motionQuality: 4, visualNarrationSync: 5, overallCoherence: 6 },
+      defects: [
+        {
+          beatId: '0:3',
+          chapterIndex: 0,
+          timestampSec: 12,
+          category: 'reversed_motion',
+          severity: 'blocking',
+          repairTarget: 'video_clip',
+          detail: 'Water moved downward instead of upward.',
+          fixGuidance: 'Show buoyant fluid rising upward through pores.',
+        },
+        {
+          beatId: '0:12',
+          chapterIndex: 1,
+          timestampSec: 50,
+          category: 'visual_mismatch',
+          severity: 'blocking',
+          repairTarget: 'still',
+          detail: 'Generic unrelated skyline shown.',
+          fixGuidance: 'Show cutaway cross section of layered settlement.',
+        },
+      ],
+      costUsd: 0.03,
+      deterministicPassed: true,
+      evaluatedAt: '2026-12-15T00:00:00.000Z',
+    };
+
+    const renderAndCritiqueFn = vi.fn(async (ctx): Promise<RenderAndCritiqueResult> => ({
+      mp4Path: `/tmp/out-r${ctx.round}.mp4`,
+      verdict: makePassVerdict(9),
+      criticCostUsd: 0.03,
+    }));
+
+    const result = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRunCostUsd: 2.0,
+      priorSpentUsd: 0.5,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-r0.mp4',
+        verdict: initialVerdict,
+        criticCostUsd: 0.03,
+      },
+      assetRouterOptions: {
+        generateStillsFn,
+        generateVideoClipFn,
+      },
+    });
+
+    expect(result.status).toBe('repaired_and_passed');
+    expect(result.roundsCompleted).toBe(1);
+    expect(result.touchedBeatIds.sort()).toEqual(['0:12', '0:3']);
+
+    // Strictly 1 video clip regenerated (beat 0:3) and 1 still regenerated (beat 0:12)
+    expect(generateVideoClipFn).toHaveBeenCalledTimes(1);
+    expect(generateVideoClipFn.mock.calls[0][0].repairNonce).toMatch(/^r1-/);
+    expect(generateVideoClipFn.mock.calls[0][0].prompt).toContain('buoyant fluid rising upward');
+
+    expect(generateStillsFn).toHaveBeenCalledTimes(1);
+    expect(generateStillsFn.mock.calls[0][0].scenePrompts).toHaveLength(1);
+    expect(generateStillsFn.mock.calls[0][0].repairNonces?.[0]).toMatch(/^r1-/);
+    expect(generateStillsFn.mock.calls[0][0].scenePrompts[0]).toContain('cutaway cross section');
+
+    // All 18 untouched shots remain preserved verbatim at $0.00 / cached: true
+    const finalShots = result.bible.renderedAssets?.shotAssets ?? [];
+    expect(finalShots).toHaveLength(20);
+    for (let i = 0; i < 20; i += 1) {
+      if (i === 3) {
+        expect(finalShots[i].filePath).toBe('/tmp/repaired-video-3.mp4');
+      } else if (i === 12) {
+        expect(finalShots[i].filePath).toBe(path.join(tmpDir, 'repaired-still-0.png'));
+      } else {
+        expect(finalShots[i].filePath).toBe(shotAssets[i].filePath);
+        expect(finalShots[i].contentHash).toBe(shotAssets[i].contentHash);
+        expect(finalShots[i].cached).toBe(true);
+        expect(finalShots[i].costUsd).toBe(0);
+      }
+    }
+
+    // Repair history logged with delta cost & before/after verdicts
+    expect(result.history).toHaveLength(1);
+    expect(result.history[0].beforeVerdict).toBe('surgical_fix');
+    expect(result.history[0].afterVerdict).toBe('pass');
+    expect(result.history[0].costUsd).toBeCloseTo(0.17, 4); // $0.12 video + $0.02 still + $0.03 critic
+  });
+
+  it('escalates immediately without spending when > 30% of beats fail', async () => {
+    const { bible } = make20BeatBible();
+    const generateStillsFn = vi.fn();
+    const generateVideoClipFn = vi.fn();
+    const renderAndCritiqueFn = vi.fn();
+
+    // 7/20 = 35% > 30% cap
+    const defects = [0, 1, 2, 4, 5, 6, 7].map((i) => ({
+      beatId: `0:${i}`,
+      chapterIndex: 0,
+      timestampSec: i * 4,
+      category: 'visual_mismatch',
+      severity: 'blocking' as const,
+      repairTarget: 'still' as const,
+      detail: `Defect on beat ${i}`,
+    }));
+
+    const result = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRunCostUsd: 2.0,
+      priorSpentUsd: 0.5,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-r0.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Too many shots failed.',
+          defects,
+          evaluatedAt: '2026-12-15T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn },
+    });
+
+    expect(result.status).toBe('escalated_too_many_defects');
+    expect(result.totalDeltaCostUsd).toBe(0);
+    expect(generateStillsFn).not.toHaveBeenCalled();
+    expect(generateVideoClipFn).not.toHaveBeenCalled();
+    expect(renderAndCritiqueFn).not.toHaveBeenCalled();
+    expect(result.history[0].escalated).toBe(true);
+  });
+
+  it('respects MAX_VIDEO_REPAIR_LOOPS = 2 hard cap and keeps highest-scoring cut', async () => {
+    const { bible } = make20BeatBible();
+    const generateStillsFn = vi.fn(async (params: GenerateStillsParams): Promise<GeneratedStillsResult> => ({
+      imagePaths: params.scenePrompts.map((_, i) => path.join(tmpDir, `still-${i}.png`)),
+      provider: 'openai',
+      model: 'gpt-image-1',
+      costUsd: '0.010000',
+      promptIndexes: [0],
+    }));
+
+    const failRound = (score: number, label: string): RenderAndCritiqueResult => ({
+      mp4Path: `/tmp/out-${label}.mp4`,
+      verdict: {
+        verdict: 'surgical_fix',
+        overallPass: false,
+        rationale: label,
+        dimensionScores: { overallCoherence: score },
+        defects: [
+          {
+            beatId: '0:12',
+            chapterIndex: 1,
+            timestampSec: 50,
+            category: 'visual_mismatch',
+            severity: 'blocking',
+            repairTarget: 'still',
+            detail: 'Still mismatched',
+          },
+        ],
+        costUsd: 0.02,
+        evaluatedAt: `2026-12-15T00:00:0${label === 'r1' ? 1 : 2}.000Z`,
+      },
+      criticCostUsd: 0.02,
+    });
+
+    const renderAndCritiqueFn = vi
+      .fn()
+      .mockResolvedValueOnce(failRound(7, 'r1')) // improves from 5 -> 7 (new best)
+      .mockResolvedValueOnce(failRound(7, 'r2')); // ties 7, still fails -> stops at round 2!
+
+    const res = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRepairLoops: 5, // must be hard-capped to MAX_VIDEO_REPAIR_LOOPS (2)
+      maxRunCostUsd: 2.0,
+      initialRenderResult: failRound(5, 'r0'),
+      assetRouterOptions: { generateStillsFn },
+    });
+
+    expect(res.roundsCompleted).toBe(MAX_VIDEO_REPAIR_LOOPS);
+    expect(res.status).toBe('needs_human_review');
+    expect(res.bestCut.mp4Path).toBe('/tmp/out-r1.mp4');
+    expect(res.bestRound).toBe(1);
+    expect(renderAndCritiqueFn).toHaveBeenCalledTimes(2);
+    expect(res.history).toHaveLength(2);
+  });
+
+  it('aborts and retains best cut when repair worsens quality', async () => {
+    const { bible } = make20BeatBible();
+    const generateStillsFn = vi.fn(async (): Promise<GeneratedStillsResult> => ({
+      imagePaths: [path.join(tmpDir, 'worse.png')],
+      provider: 'openai',
+      model: 'gpt-image-1',
+      costUsd: '0.010000',
+      promptIndexes: [0],
+    }));
+
+    const renderAndCritiqueFn = vi.fn(async (): Promise<RenderAndCritiqueResult> => ({
+      mp4Path: '/tmp/out-worse.mp4',
+      verdict: {
+        verdict: 'surgical_fix',
+        overallPass: false,
+        rationale: 'Worse after repair',
+        dimensionScores: { overallCoherence: 3 },
+        defects: [
+          {
+            beatId: '0:12',
+            chapterIndex: 1,
+            timestampSec: 50,
+            category: 'artifact',
+            severity: 'blocking',
+            repairTarget: 'still',
+            detail: 'Bad artifacts',
+          },
+        ],
+        costUsd: 0.02,
+        evaluatedAt: '2026-12-15T00:00:02.000Z',
+      },
+      criticCostUsd: 0.02,
+    }));
+
+    const initialCut: RenderAndCritiqueResult = {
+      mp4Path: '/tmp/out-r0-good.mp4',
+      verdict: {
+        verdict: 'surgical_fix',
+        overallPass: false,
+        rationale: 'Initial cut',
+        dimensionScores: { overallCoherence: 7 },
+        defects: [
+          {
+            beatId: '0:12',
+            chapterIndex: 1,
+            timestampSec: 50,
+            category: 'visual_mismatch',
+            severity: 'blocking',
+            repairTarget: 'still',
+            detail: 'Minor mismatch',
+          },
+        ],
+        costUsd: 0.02,
+        evaluatedAt: '2026-12-15T00:00:00.000Z',
+      },
+    };
+
+    const res = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRunCostUsd: 2.0,
+      initialRenderResult: initialCut,
+      assetRouterOptions: { generateStillsFn },
+    });
+
+    expect(res.status).toBe('needs_human_review');
+    expect(res.bestCut.mp4Path).toBe('/tmp/out-r0-good.mp4');
+    expect(res.bestRound).toBe(0);
+    expect(res.bestScore).toBe(scoreCriticVerdict(initialCut.verdict));
+    expect(res.roundsCompleted).toBe(1);
+  });
+
+  it('repairs card, audio_line, and pacing targets with zero unnecessary media regeneration', async () => {
+    const { bible } = make20BeatBible();
+    const generateStillsFn = vi.fn();
+    const generateVideoClipFn = vi.fn();
+    const repairAudioFn = vi.fn(async () => ({
+      costUsd: 0.04,
+      words: [{ text: 'Updated', startMs: 0, endMs: 400 }],
+      narrationAudioPath: '/tmp/repaired-narration.mp3',
+    }));
+    const renderAndCritiqueFn = vi.fn(async (ctx: { bible: ProductionBible; regeneratedAudioChapters: number[] }): Promise<RenderAndCritiqueResult> => {
+      const card = ctx.bible.visualPlan?.beats.find((b) => b.beatId === '0:15')?.cardSpec as { title?: string } | undefined;
+      expect(card?.title ?? '').not.toMatch(/vs\.$/i);
+      const pacedBeat = ctx.bible.visualPlan?.beats.find((b) => b.beatId === '0:6');
+      expect(pacedBeat?.cameraIntent).toBe('push-in');
+      expect(ctx.regeneratedAudioChapters).toEqual([1]);
+      return {
+        mp4Path: '/tmp/out-r1.mp4',
+        verdict: makePassVerdict(9),
+        criticCostUsd: 0.02,
+      };
+    });
+
+    const res = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRunCostUsd: 2.0,
+      repairAudioFn,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-r0.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Card, pacing, and audio defects.',
+          defects: [
+            {
+              beatId: '0:15',
+              chapterIndex: 1,
+              timestampSec: 60,
+              category: 'card_truncated',
+              severity: 'blocking',
+              repairTarget: 'card',
+              detail: 'Card title ends in dangling vs.',
+            },
+            {
+              beatId: '0:6',
+              chapterIndex: 0,
+              timestampSec: 25,
+              category: 'pacing_hold_exceeded',
+              severity: 'blocking',
+              repairTarget: 'pacing',
+              detail: 'Static hold too long',
+            },
+            {
+              chapterIndex: 1,
+              timestampSec: 48,
+              category: 'audio_qa_dropped_word',
+              severity: 'blocking',
+              repairTarget: 'audio_line',
+              detail: 'Slurred phrase in chapter 2',
+            },
+          ],
+          evaluatedAt: '2026-12-15T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn },
+    });
+
+    expect(res.status).toBe('repaired_and_passed');
+    expect(generateStillsFn).not.toHaveBeenCalled();
+    expect(generateVideoClipFn).not.toHaveBeenCalled();
+    expect(repairAudioFn).toHaveBeenCalledTimes(1);
+    expect(res.bible.renderedAssets?.wordTimestamps).toEqual([{ text: 'Updated', startMs: 0, endMs: 400 }]);
+    expect(res.totalDeltaCostUsd).toBeCloseTo(0.06, 4);
+  });
+
+  it('aborts cleanly before dispatch when remaining budget is below estimated repair cost', async () => {
+    const { bible } = make20BeatBible();
+    const generateStillsFn = vi.fn();
+    const generateVideoClipFn = vi.fn();
+    const renderAndCritiqueFn = vi.fn();
+
+    const res = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRunCostUsd: 1.0,
+      priorSpentUsd: 0.99,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-r0.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Needs clip regen',
+          defects: [
+            {
+              beatId: '0:3',
+              chapterIndex: 0,
+              timestampSec: 12,
+              category: 'reversed_motion',
+              severity: 'blocking',
+              repairTarget: 'video_clip',
+              detail: 'Motion reversed',
+            },
+          ],
+          evaluatedAt: '2026-12-15T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn },
+    });
+
+    expect(res.status).toBe('needs_human_review');
+    expect(res.budgetExhausted).toBe(true);
+    expect(generateVideoClipFn).not.toHaveBeenCalled();
+    expect(generateStillsFn).not.toHaveBeenCalled();
+    expect(renderAndCritiqueFn).not.toHaveBeenCalled();
+  });
+});
