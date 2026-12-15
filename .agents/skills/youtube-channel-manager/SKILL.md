@@ -165,6 +165,8 @@ If no niche is locked yet:
 #### MODE B — Phone-Ready Channel Bible Output (When Given a Niche)
 Whenever asked to create configs for a niche, output a ready-to-save **Channel Bible** (`docs/channel_bibles/<CHANNEL>_CHANNEL_CONFIG.md`) matching `docs/channel_bibles/CHANNEL_CONFIG_TEMPLATE.md`:
 
+- **Reference-Backed Art Style Selection (For Newly Unlocked Niches / Channels):** Inspect `5–10` top-performing YouTube references in the target niche for both audience/CTR expectations AND `ai-still` + `veo-lite` + Remotion rendering stability (no text-heavy diagrams inside generated pixels, strong character/scene consistency). Propose `2–3` ranked `{ visual.stylePrompt, visual.negativePrompt, visual.cardPalette }` options, then lock **one** consistent brand style into the Channel Bible—never vary art style video-to-video (per `docs/decisions/ADR_002_SELECTIVE_VIDEO_GEN_AND_PRODUCTION_BIBLE.md` §5).
+
 1. **Channel Snapshot (Top 6 lines):** Name, Handle, Current Phase (`Calibration 0/3`), Identity Tuple (`voice + preset + style + cadence`), `generateThumbnails: false`, Weekly Spend & `maxCostUsd`.
 2. **Phone Setup Card:**
    - **Tap Settings (Pickers & Toggles in 7AI App):** Exact selections including `AI thumbnails & title concepts = No` (`generateThumbnails: false`), `Privacy = Private`, `Gate 1 = ON`, `Gate 2 = ON`.
