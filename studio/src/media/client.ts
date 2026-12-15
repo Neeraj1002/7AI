@@ -246,6 +246,7 @@ export async function generateSfxViaProvider(
         durationSeconds: params.durationSeconds,
         promptInfluence: params.promptInfluence,
         model: params.model ?? ELEVENLABS_SFX_MODEL,
+        cacheOnly: params.cacheOnly,
       },
       {
         apiKey: options.apiKey,
@@ -254,6 +255,9 @@ export async function generateSfxViaProvider(
       },
     );
   } catch (error) {
+    if (params.cacheOnly) {
+      return generateProceduralFallbackSfx(params, cacheDir);
+    }
     const msg = error instanceof Error ? error.message : String(error);
     console.warn(`[media] ElevenLabs SFX failed (${msg}); falling back to deterministic CC0 SFX cue.`);
     return generateProceduralFallbackSfx(params, cacheDir);

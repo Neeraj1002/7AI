@@ -28,4 +28,5 @@ export const PROMPT_INDEX: Record<Purpose, string[]> = {
   'story-architect': [SYSTEM_PROMPTS, 'story-tests/story-architect.ts', 'channel-direction/presets.ts'],
   'research-grounding': [SYSTEM_PROMPTS, 'research/client.ts'],
   'visual-director': [SYSTEM_PROMPTS, 'agents/visual-director/index.ts', 'editorial-cards/schema-prompt.ts', 'channel-direction/presets.ts'],
+  'multimodal-video-critic': [SYSTEM_PROMPTS, 'agents/video-intelligence/multimodal-critic.ts', 'channel-direction/presets.ts'],
 };

@@ -736,6 +736,7 @@ export async function narrateChapters(params: {
           transcribe(audioPath, {
             ...(params.transcriptionProvider ? { provider: params.transcriptionProvider } : {}),
             ...(params.transcriptionModel ? { model: params.transcriptionModel } : {}),
+            ...(params.allowOpenAiFallback ? { allowFallbackToOpenAi: true } : {}),
           }),
         );
         const validatedWords = validateAndNormalizeWordTimestamps(asr.segments, asr.audioDurationSeconds);

@@ -115,6 +115,13 @@ export type ChapterBedTrackInput = {
   track: AudioBedTrack;
 };
 
+export type ExplainerSfxCue = {
+  url: string;
+  startFrame: number;
+  gainDb: number;
+  durationSeconds?: number;
+};
+
 export type ExplainerCompositionProps = {
   width: number;
   height: number;
@@ -127,11 +134,7 @@ export type ExplainerCompositionProps = {
   bedUrl?: string;
   bedGainDb?: number;
   bedSegments?: ExplainerBedSegment[];
-  sfxCues?: Array<{
-    url: string;
-    startFrame: number;
-    gainDb: number;
-  }>;
+  sfxCues?: ExplainerSfxCue[];
   silenceWindows?: AudioSilenceWindow[];
   speechWindows?: ExplainerDuckingWindow[];
   /** When true, audio is already pre-mixed externally and compositions stay silent. */
@@ -159,7 +162,7 @@ export type RenderExplainerWithRemotionParams = {
   bedTracks?: AudioBedTrack[];
   chapterBedTracks?: ChapterBedTrackInput[];
   silenceWindows?: AudioSilenceWindow[];
-  sfxCues?: Array<{ filePath: string; delayMs: number; gainDb: number }>;
+  sfxCues?: Array<{ filePath: string; delayMs: number; gainDb: number; durationSeconds?: number }>;
   speechWords?: ExplainerWordTiming[];
   palette?: Partial<EditorialCardPalette> | null;
   captions?: {
@@ -180,4 +183,5 @@ export type RenderExplainerWithRemotionResult = {
   fps: number;
   renderDurationMs: number;
   usedBedTracks: AudioBedTrack[];
+  probedClipDurationSecBySceneId?: Record<string, number>;
 };

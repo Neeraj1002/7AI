@@ -26,6 +26,8 @@ export type MappedScene = {
   anchor?: string;
   plannedPrompt?: string;
   visualKind?: string;
+  videoClipPath?: string;
+  clipDurationSec?: number;
   editorialCard?: { kind: string; summary: string };
 };
 

@@ -10,7 +10,7 @@ import {
 } from 'remotion';
 import type { EditorialCardPalette } from '../../editorial-cards/types';
 import { resolveCardCompositeMode } from '../../editorial-cards/types';
-import { computeFocalFramingTransform } from '../math';
+import { computeFocalFramingTransform, resolveVideoClipTiming } from '../math';
 import type { ExplainerSceneInput } from '../types';
 import { EditorialCardOverlay } from './EditorialCards';
 
@@ -20,9 +20,11 @@ export const SceneLayer: React.FC<{
   width: number;
   height: number;
   crossfadeFrames: number;
-}> = ({ scene, palette, width, height, crossfadeFrames }) => {
+  sequenceDurationInFrames?: number;
+}> = ({ scene, palette, width, height, crossfadeFrames, sequenceDurationInFrames }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
+  const seqFrames = Math.max(1, sequenceDurationInFrames ?? scene.frameCount);
 
   const card = scene.editorialCard ?? undefined;
   const compositeMode = card ? resolveCardCompositeMode(card, scene.cardCompositeMode) : undefined;
@@ -68,15 +70,18 @@ export const SceneLayer: React.FC<{
 
     if (isVideoClip) {
       const clipSrc = scene.videoClipUrl ?? scene.assetUrl!;
-      const clipFrames = scene.clipDurationSec
-        ? Math.max(1, Math.round(scene.clipDurationSec * fps))
-        : scene.frameCount;
-      const needsLoop = clipFrames < scene.frameCount;
+      const timing = resolveVideoClipTiming({
+        visualKind: scene.visualKind,
+        seqFrames,
+        fps,
+        clipDurationSec: scene.clipDurationSec,
+      });
 
       const videoEl = (
         <OffthreadVideo
           src={clipSrc}
           muted
+          {...(timing.playbackRate !== 1 ? { playbackRate: timing.playbackRate } : {})}
           style={{
             width: '100%',
             height: '100%',
@@ -90,8 +95,8 @@ export const SceneLayer: React.FC<{
         />
       );
 
-      return needsLoop ? (
-        <Loop durationInFrames={clipFrames}>{videoEl}</Loop>
+      return timing.needsLoop ? (
+        <Loop durationInFrames={timing.clipFrames}>{videoEl}</Loop>
       ) : (
         videoEl
       );

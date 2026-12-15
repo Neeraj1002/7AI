@@ -7,7 +7,7 @@ import { PROVIDER_PROBE_SYSTEM_PROMPT } from '../prompts/system-prompts';
 // broader design.
 
 import { getStageErrorContext, NonTransientStageError, TransientStageError } from '../run-pipeline/retry-with-backoff';
-import { callProviderModel } from './client';
+import { callProviderModel, MAX_GEMINI_FILE_BYTES } from './client';
 import {
   CallLedger,
   classifyCallError,
@@ -42,6 +42,7 @@ export type {
   ReasoningEffort,
 } from './types';
 export { LLM_PROVIDERS } from './types';
+export { MAX_GEMINI_FILE_BYTES };
 export { extractJsonText, extractJsonObjectText, describeJsonError } from './extract-json';
 export { resolvePurpose, resolvePricing } from './registry';
 export {

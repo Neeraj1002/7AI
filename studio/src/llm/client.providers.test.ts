@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { z } from 'zod';
 
 const envMock = vi.hoisted(() => ({
@@ -51,7 +54,8 @@ vi.mock('openai', () => {
 
 import OpenAI from 'openai';
 import { getStageErrorContext, NonTransientStageError, TransientStageError } from '../run-pipeline/retry-with-backoff';
-import { callProviderModel } from './client';
+import { callProviderModel, MAX_GEMINI_FILE_BYTES } from './client';
+import { uploadGeminiFile } from './google-adapter';
 
 const schema = z.object({ ok: z.boolean(), answer: z.string() });
 const originalFetch = globalThis.fetch;
@@ -222,6 +226,213 @@ describe('Google Gemini adapter', () => {
     const e400 = await callProviderModel({ provider: 'google', model: 'gemini-2.5-flash', system: 's', messages: [{ role: 'user', content: 'hi' }], maxOutputTokens: 4000, reasoning: 'off', outputSchema: schema }).catch((e) => e);
     expect(e400).toBeInstanceOf(NonTransientStageError);
     expect(getStageErrorContext(e400)).toMatchObject({ statusCode: 400, provider: 'google' });
+  });
+
+  it('uploads video/mp4 via Google Files API, polls until ACTIVE, calls generateContent, and deletes in finally', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gem-files-test-'));
+    const mp4Path = path.join(tmpDir, 'sample.mp4');
+    await fs.writeFile(mp4Path, Buffer.from('fake-mp4-bytes'));
+
+    try {
+      const fetchMock = vi
+        .fn()
+        // 1. Start resumable upload
+        .mockResolvedValueOnce(
+          new Response('', {
+            status: 200,
+            headers: { 'x-goog-upload-url': 'https://generativelanguage.googleapis.com/upload/session-1' },
+          }),
+        )
+        // 2. Finalize upload (initially ACTIVE so uploadGeminiFile needs zero sleep in callProviderModel)
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              file: {
+                name: 'files/vid123',
+                uri: 'https://generativelanguage.googleapis.com/v1beta/files/vid123',
+                mimeType: 'video/mp4',
+                state: 'ACTIVE',
+              },
+            }),
+            { status: 200 },
+          ),
+        )
+        // 3. generateContent
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              candidates: [{ content: { parts: [{ text: '{"ok":true,"answer":"watched"}' }] }, finishReason: 'STOP' }],
+              usageMetadata: { promptTokenCount: 500, candidatesTokenCount: 50 },
+            }),
+            { status: 200 },
+          ),
+        )
+        // 4. DELETE cleanup
+        .mockResolvedValueOnce(new Response('', { status: 200 }));
+
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      const res = await callProviderModel({
+        provider: 'google',
+        model: 'gemini-2.5-pro',
+        system: 'sys',
+        messages: [
+          {
+            role: 'user',
+            content: 'review video',
+            attachments: [{ mediaType: 'video/mp4', filePath: mp4Path }],
+          },
+        ],
+        maxOutputTokens: 4000,
+        reasoning: 'adaptive',
+        outputSchema: schema,
+      });
+
+      expect(res.text).toBe('{"ok":true,"answer":"watched"}');
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+      expect(fetchMock.mock.calls[0][0]).toContain('/upload/v1beta/files');
+      expect(fetchMock.mock.calls[1][0]).toBe('https://generativelanguage.googleapis.com/upload/session-1');
+      const genBody = JSON.parse((fetchMock.mock.calls[2][1] as RequestInit).body as string);
+      expect(genBody.contents[0].parts[1]).toEqual({
+        fileData: { mimeType: 'video/mp4', fileUri: 'https://generativelanguage.googleapis.com/v1beta/files/vid123' },
+      });
+      expect(fetchMock.mock.calls[3][0]).toContain('/v1beta/files/vid123');
+      expect((fetchMock.mock.calls[3][1] as RequestInit).method).toBe('DELETE');
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('cleans up uploaded Gemini file in finally even when generateContent throws', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gem-files-err-'));
+    const mp4Path = path.join(tmpDir, 'sample.mp4');
+    await fs.writeFile(mp4Path, Buffer.from('fake-mp4-bytes'));
+
+    try {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response('', {
+            status: 200,
+            headers: { 'x-goog-upload-url': 'https://generativelanguage.googleapis.com/upload/session-2' },
+          }),
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              file: {
+                name: 'files/vid999',
+                uri: 'https://generativelanguage.googleapis.com/v1beta/files/vid999',
+                mimeType: 'video/mp4',
+                state: 'ACTIVE',
+              },
+            }),
+            { status: 200 },
+          ),
+        )
+        .mockResolvedValueOnce(new Response('{"error":{"message":"Quota exceeded"}}', { status: 429 }))
+        .mockResolvedValueOnce(new Response('', { status: 200 }));
+
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      const err = await callProviderModel({
+        provider: 'google',
+        model: 'gemini-2.5-pro',
+        system: 'sys',
+        messages: [{ role: 'user', content: 'review', attachments: [{ mediaType: 'video/mp4', filePath: mp4Path }] }],
+        maxOutputTokens: 4000,
+        reasoning: 'adaptive',
+      }).catch((e) => e);
+
+      expect(err).toBeInstanceOf(TransientStageError);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+      expect((fetchMock.mock.calls[3][1] as RequestInit).method).toBe('DELETE');
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('polls PROCESSING -> ACTIVE, enforces 2 GB size guard, and normalizes 413/429 Paid-tier errors', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gem-files-poll-'));
+    const mp4Path = path.join(tmpDir, 'sample.mp4');
+    await fs.writeFile(mp4Path, Buffer.from('fake-mp4-bytes'));
+
+    try {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response('', {
+            status: 200,
+            headers: { 'x-goog-upload-url': 'https://generativelanguage.googleapis.com/upload/session-3' },
+          }),
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              file: {
+                name: 'files/vidpoll',
+                uri: 'https://generativelanguage.googleapis.com/v1beta/files/vidpoll',
+                state: 'PROCESSING',
+              },
+            }),
+            { status: 200 },
+          ),
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              name: 'files/vidpoll',
+              uri: 'https://generativelanguage.googleapis.com/v1beta/files/vidpoll',
+              mimeType: 'video/mp4',
+              state: 'ACTIVE',
+            }),
+            { status: 200 },
+          ),
+        );
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      const uploaded = await uploadGeminiFile({
+        apiKey: 'test-gemini',
+        filePath: mp4Path,
+        mediaType: 'video/mp4',
+        model: 'gemini-2.5-pro',
+        pollIntervalMs: 1,
+        maxPollAttempts: 3,
+        sleep: async () => undefined,
+      });
+      expect(uploaded.uri).toBe('https://generativelanguage.googleapis.com/v1beta/files/vidpoll');
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+
+      // 2 GB size guard before network
+      const statSpy = vi.spyOn(fs, 'stat').mockResolvedValueOnce({
+        isFile: () => true,
+        size: MAX_GEMINI_FILE_BYTES + 1,
+      } as never);
+      const sizeErr = await uploadGeminiFile({
+        apiKey: 'test-gemini',
+        filePath: mp4Path,
+        mediaType: 'video/mp4',
+        model: 'gemini-2.5-pro',
+      }).catch((e) => e);
+      statSpy.mockRestore();
+      expect(sizeErr).toBeInstanceOf(NonTransientStageError);
+      expect(getStageErrorContext(sizeErr)).toMatchObject({ statusCode: 413, recoveryKind: 'payload_too_large' });
+
+      // 429 Free-tier / billing error -> NonTransientStageError (provider_capacity)
+      globalThis.fetch = vi
+        .fn()
+        .mockResolvedValueOnce(new Response('{"error":{"message":"Free_tier quota exceeded; enable billing"}}', { status: 429 })) as unknown as typeof fetch;
+      const tierErr = await uploadGeminiFile({
+        apiKey: 'test-gemini',
+        filePath: mp4Path,
+        mediaType: 'video/mp4',
+        model: 'gemini-2.5-pro',
+      }).catch((e) => e);
+      expect(tierErr).toBeInstanceOf(NonTransientStageError);
+      expect(getStageErrorContext(tierErr)).toMatchObject({ statusCode: 429, recoveryKind: 'provider_capacity' });
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -12,8 +12,8 @@ function toOpenAiJsonSchema(schema: NonNullable<LLMRequest['outputSchema']>): Re
 }
 
 function toOpenAiAttachmentPart(attachment: LLMAttachment): OpenAI.Chat.Completions.ChatCompletionContentPart {
-  if ('fileUri' in attachment && attachment.fileUri) {
-    throw new NonTransientStageError('OpenAI Chat Completions adapter does not support fileUri attachments.');
+  if (('fileUri' in attachment && attachment.fileUri) || ('filePath' in attachment && attachment.filePath)) {
+    throw new NonTransientStageError('OpenAI Chat Completions adapter does not support fileUri or filePath attachments.');
   }
   if (!attachment.mediaType.startsWith('image/')) {
     throw new NonTransientStageError(`OpenAI Chat Completions adapter only supports image/* attachments (got '${attachment.mediaType}').`);

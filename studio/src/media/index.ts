@@ -109,13 +109,76 @@ export async function transcribe(
     return stubTranscribe(audioPath, options);
   }
   const entry = resolveMediaPurpose('transcription', options.provider, options.provider);
+  const provider = options.provider ?? entry.provider;
   const model = options.model ?? entry.model;
-  return transcribeViaProvider({
-    audioPath,
-    model,
-    provider: options.provider ?? entry.provider,
-    languageCode: options.languageCode,
-  });
+
+  const isVerboseJsonUnsupported = (err: unknown): boolean =>
+    err instanceof NonTransientStageError &&
+    /response_format 'verbose_json' is not compatible/i.test(err.message);
+
+  const transcribeOpenAiWithCompatFallback = async (preferredModel: string): Promise<TranscribeResult> => {
+    try {
+      return await transcribeViaProvider({
+        audioPath,
+        model: preferredModel,
+        provider: 'openai',
+        languageCode: options.languageCode,
+      });
+    } catch (openAiErr) {
+      if (preferredModel !== 'whisper-1' && isVerboseJsonUnsupported(openAiErr)) {
+        console.warn(
+          `[media] OpenAI '${preferredModel}' rejected verbose_json word timestamps; falling back explicitly to whisper-1.`,
+        );
+        return transcribeViaProvider({
+          audioPath,
+          model: 'whisper-1',
+          provider: 'openai',
+          languageCode: options.languageCode,
+        });
+      }
+      throw openAiErr;
+    }
+  };
+
+  try {
+    return await transcribeViaProvider({
+      audioPath,
+      model,
+      provider,
+      languageCode: options.languageCode,
+    });
+  } catch (error) {
+    const canFallback =
+      Boolean(options.allowFallbackToOpenAi) && Boolean(env.OPENAI_API_KEY);
+    if (!canFallback) {
+      throw error;
+    }
+    const isElevenLabsFallbackable =
+      provider === 'elevenlabs' &&
+      error instanceof NonTransientStageError &&
+      (error.context?.recoveryKind === 'auth_failed' ||
+        error.context?.recoveryKind === 'provider_capacity' ||
+        error.context?.providerErrorCode === 'insufficient_quota');
+    if (isElevenLabsFallbackable) {
+      const fallback = resolveMediaPurpose('transcription', 'openai', 'openai');
+      console.warn(
+        `[media] ElevenLabs STT unavailable (${error.message}); falling back explicitly to openai ${fallback.model}.`,
+      );
+      return transcribeOpenAiWithCompatFallback(fallback.model);
+    }
+    if (provider === 'openai' && model !== 'whisper-1' && isVerboseJsonUnsupported(error)) {
+      console.warn(
+        `[media] OpenAI '${model}' rejected verbose_json word timestamps; falling back explicitly to whisper-1.`,
+      );
+      return transcribeViaProvider({
+        audioPath,
+        model: 'whisper-1',
+        provider: 'openai',
+        languageCode: options.languageCode,
+      });
+    }
+    throw error;
+  }
 }
 
 export async function generateSfx(params: SfxGenerateParams): Promise<SfxGenerateResult> {

@@ -185,7 +185,7 @@ describe('AudioDirector (P2-T3)', () => {
         {
           beatId: 'b-speech-duck',
           chapterIndex: 1,
-          startSec: 10.1, // during continuous speech -> ducked -6 dB
+          startSec: 10.1, // during continuous speech -> ducked -3 dB
           endSec: 12.5,
           visualStrategy: 'editorial-card',
         },
@@ -207,11 +207,15 @@ describe('AudioDirector (P2-T3)', () => {
     expect(snapped).toBeDefined();
     expect(snapped!.placement).toBe('speech-gap');
     expect(snapped!.timestampSec).toBeGreaterThanOrEqual(0.8);
+    expect(snapped!.gainDb).toBeGreaterThanOrEqual(-12);
+    expect(snapped!.gainDb).toBeLessThanOrEqual(-10);
 
     const ducked = cues.find((c) => c.reason.includes('b-speech-duck'));
     expect(ducked).toBeDefined();
     expect(ducked!.placement).toBe('speech-ducked');
-    expect(ducked!.gainDb).toBeLessThan(-16);
+    expect(ducked!.gainDb).toBeGreaterThanOrEqual(-15);
+    expect(ducked!.gainDb).toBeLessThanOrEqual(-13);
+    expect(ducked!.gainDb).toBeLessThan(snapped!.gainDb);
 
     // b-too-soon was suppressed by 6s cooldown
     expect(cues.find((c) => c.reason.includes('b-too-soon'))).toBeUndefined();

@@ -485,7 +485,7 @@ async function run(): Promise<void> {
     { qualityProfileFor },
     { AUDIO_LAYERS, ProductionPlanSchema },
     { parseBriefVisualDirectives, resolveCardCompositeMode },
-    { reviewVideo, runDeterministicChecks, runTechnicalEvidenceChecks },
+    { evaluateExplainerVideo, reviewVideo, runDeterministicChecks, runTechnicalEvidenceChecks },
     { buildSrtFromScript },
     { buildSceneFramingHint, selectFramingMove },
     { pickAudioBedTracks },
@@ -1451,6 +1451,399 @@ async function run(): Promise<void> {
       stageStartMs = Date.now();
       assertWithinCap(0.1);
 
+      type PathBBeat = {
+        beatId: string;
+        chapterIndex: number;
+        clauseText: string;
+        spokenAnchor: string;
+        visualStrategy: 'generative-video' | 'editorial-card' | 'ai-still' | 'stock-clip';
+        cameraIntent?: string;
+        transitionOut?: string;
+        focalBox?: { x0: number; y0: number; x1: number; y1: number };
+        cardSpec?: Record<string, unknown>;
+        videoPrompt?: string;
+        stillPrompt?: string;
+        pacingIntent?: string;
+        purpose?: string;
+      };
+      type PathBShotAsset = {
+        beatId: string;
+        strategy: 'generative-video' | 'editorial-card' | 'ai-still' | 'stock-clip';
+        filePath?: string;
+        stillFallbackPath?: string;
+        contentHash?: string;
+        durationSec?: number;
+        costUsd?: number;
+        cached?: boolean;
+      };
+
+      const renderPathBFromAssets = async (input: {
+        renderOnlyMode: boolean;
+        narrationAudioPath: string;
+        narrationDurationSeconds: number;
+        chapterTimings: Array<{ chapterIndex?: number; title: string; startSec: number; endSec: number }>;
+        chunkPaths: string[];
+        validatedWords: Array<{ text: string; startMs: number; endMs: number }>;
+        shotAssets: PathBShotAsset[];
+        chapterBedTracks: Array<{
+          chapterIndex: number;
+          startSec: number;
+          endSec: number;
+          track: { id?: string; moodTag: 'upbeat' | 'calm' | 'mysterious' | 'inspirational' | 'tense'; label: string; filePath: string; license?: string };
+        }>;
+        renderedSegmentsMeta: Array<Record<string, unknown>>;
+        qaReports: unknown;
+        stageCostUsd: number;
+        generativeVideoSecondsUsed: number;
+        downgradesCount: number;
+        measuredWordsPerMinute?: number;
+      }): Promise<void> => {
+        const visualPlan = bible.visualPlan as {
+          audioDirection?: { audioLayer?: string };
+          beats: PathBBeat[];
+        };
+        const transcriptJsonPath = path.join(runDir, '1.transcript.json');
+        await fs.writeFile(
+          transcriptJsonPath,
+          JSON.stringify(
+            { audioDurationSeconds: input.narrationDurationSeconds, segments: input.validatedWords },
+            null,
+            2,
+          ),
+          'utf8',
+        );
+        const { srt, cues: srtCues } = buildSrtFromScript(scriptOutput.scriptText, input.validatedWords);
+        await fs.writeFile(subtitlesPath, srt, 'utf8');
+        summary.subtitlesPath = subtitlesPath;
+
+        const totalDurationSec = input.narrationDurationSeconds + END_TAIL_SECONDS;
+        const aligned = alignSceneStarts({
+          scenes: visualPlan.beats.map((b) => ({
+            chapterIndex: b.chapterIndex,
+            words: b.spokenAnchor,
+          })),
+          chapterTimings: input.chapterTimings,
+          words: input.validatedWords,
+          chapters: scriptOutput.chapters,
+        });
+        const timedBeats = aligned.map((a, idx) => ({
+          ...a,
+          endSec: idx + 1 < aligned.length ? aligned[idx + 1].startSec : totalDurationSec,
+        }));
+        for (let i = 0; i < timedBeats.length - 1; i += 1) {
+          if (visualPlan.beats[i]?.visualStrategy !== 'ai-still') continue;
+          const dur = timedBeats[i].endSec - timedBeats[i].startSec;
+          if (dur <= 7.2) continue;
+          const targetCut = Number((timedBeats[i].startSec + 7.2).toFixed(3));
+          const beatWords = input.validatedWords.filter(
+            (w) =>
+              w.startMs / 1000 >= timedBeats[i].startSec - 0.05 &&
+              w.startMs / 1000 < timedBeats[i + 1].startSec - 0.02,
+          );
+          const lastWordEndSec =
+            beatWords.length > 0 ? beatWords[beatWords.length - 1].endMs / 1000 : timedBeats[i].startSec;
+          const nextDur = timedBeats[i + 1].endSec - targetCut;
+          if (targetCut >= lastWordEndSec + 0.15 && nextDur >= 2.0) {
+            timedBeats[i].endSec = targetCut;
+            timedBeats[i + 1].startSec = targetCut;
+          }
+        }
+
+        const profileSpec = qualityProfileFor('long', config.visualSecondsPerStill);
+        const fps = profileSpec.fps;
+        const frames = allocateSceneFrames(
+          timedBeats.map((t) => t.endSec),
+          fps,
+        );
+
+        const silenceWindows: Array<{ startSec: number; endSec: number; fadeSec: number }> = [];
+        for (let ci = 1; ci < input.chapterTimings.length; ci += 1) {
+          const prevEnd = input.chapterTimings[ci - 1].endSec;
+          const nextStart = input.chapterTimings[ci].startSec;
+          if (nextStart - prevEnd >= 0.8) {
+            silenceWindows.push({
+              startSec: Math.max(0, nextStart - 1.4),
+              endSec: nextStart,
+              fadeSec: 0.35,
+            });
+          }
+        }
+
+        const audioLayerRaw = String(visualPlan.audioDirection?.audioLayer ?? audioLayerOverride ?? 'calm');
+        const audioLayer = (AUDIO_LAYERS as readonly string[]).includes(audioLayerRaw)
+          ? (audioLayerRaw as (typeof AUDIO_LAYERS)[number])
+          : 'calm';
+        const bedTracks =
+          input.chapterBedTracks.length === 0 && audioLayer !== 'none'
+            ? pickAudioBedTracks(audioLayer, { seed: runTag })
+            : undefined;
+
+        let runningFrame = 0;
+        const remotionScenes = timedBeats.map((tb, idx) => {
+          const beat = visualPlan.beats[idx];
+          const asset = input.shotAssets[idx];
+          const isFirstInChapter =
+            idx === 0 || beat.chapterIndex !== visualPlan.beats[idx - 1].chapterIndex;
+          const isLastInChapter =
+            idx === timedBeats.length - 1 ||
+            beat.chapterIndex !== visualPlan.beats[idx + 1].chapterIndex;
+          const card =
+            asset.strategy === 'editorial-card' && beat.cardSpec
+              ? (beat.cardSpec as EditorialCardSpec)
+              : null;
+          const compositeMode = card ? resolveCardCompositeMode(card) : undefined;
+          const visualKind =
+            asset.strategy === 'generative-video'
+              ? ('video-clip' as const)
+              : asset.strategy === 'stock-clip'
+                ? ('stock-clip' as const)
+                : asset.strategy === 'editorial-card'
+                  ? ('editorial-card' as const)
+                  : ('ai-still' as const);
+          const frameCount = frames[idx];
+          const frameStart = runningFrame;
+          runningFrame += frameCount;
+
+          const prevBeat = idx > 0 ? visualPlan.beats[idx - 1] : undefined;
+          const transitionIn =
+            isFirstInChapter && beat.chapterIndex > 0
+              ? prevBeat?.transitionOut === 'dip-to-black'
+                ? ('dip-to-black' as const)
+                : ('cross-dissolve' as const)
+              : ('hard-cut' as const);
+          const transitionOut =
+            isLastInChapter && beat.chapterIndex < scriptOutput.chapters.length - 1
+              ? beat.transitionOut === 'dip-to-black'
+                ? ('dip-to-black' as const)
+                : ('cross-dissolve' as const)
+              : ('hard-cut' as const);
+
+          return {
+            sceneIndex: idx,
+            sceneId: beat.beatId,
+            chapterIndex: beat.chapterIndex,
+            chapterTitle: scriptOutput.chapters[beat.chapterIndex]?.title,
+            startSec: tb.startSec,
+            endSec: tb.endSec,
+            frameStart,
+            frameCount,
+            visualKind,
+            assetPath:
+              visualKind === 'editorial-card' && compositeMode === 'standalone'
+                ? ''
+                : (asset.stillFallbackPath ?? asset.filePath ?? ''),
+            ...((visualKind === 'video-clip' || visualKind === 'stock-clip') && asset.filePath
+              ? {
+                  videoClipPath: asset.filePath,
+                  ...(asset.durationSec && { clipDurationSec: asset.durationSec }),
+                }
+              : {}),
+            ...(beat.focalBox && { focalBox: beat.focalBox }),
+            move: cameraIntentToFramingMove(beat.cameraIntent, beat.focalBox),
+            ...(card && { editorialCard: card, cardCompositeMode: compositeMode }),
+            isChapterStart: isFirstInChapter,
+            ...(isFirstInChapter && { chapterTransitionIn: transitionIn }),
+            ...(isLastInChapter && { chapterTransitionOut: transitionOut }),
+          };
+        });
+
+        const chapterTransitions = scriptOutput.chapters.map((_, ci) => {
+          const firstScene = remotionScenes.find((s) => s.chapterIndex === ci);
+          return {
+            chapterIndex: ci,
+            startSec: firstScene?.startSec ?? input.chapterTimings[ci]?.startSec ?? 0,
+            transitionIn: firstScene?.chapterTransitionIn,
+            hasChapterSlateCard: Boolean(firstScene?.editorialCard?.kind === 'chapter-slate'),
+          };
+        });
+        const scheduledSfxCues = scheduleSpeechAwareSfxCues({
+          words: input.validatedWords,
+          beats: remotionScenes.map((rs, idx) => ({
+            beatId: rs.sceneId,
+            chapterIndex: rs.chapterIndex,
+            startSec: rs.startSec,
+            endSec: rs.endSec,
+            visualStrategy: visualPlan.beats[idx]?.visualStrategy,
+            pacingIntent: visualPlan.beats[idx]?.pacingIntent,
+            purpose: visualPlan.beats[idx]?.purpose,
+            spokenAnchor: visualPlan.beats[idx]?.spokenAnchor,
+          })),
+          chapterTransitions,
+          silenceWindows,
+          totalDurationSec: input.narrationDurationSeconds,
+        });
+        const resolvedSfxCues: Array<{ filePath: string; delayMs: number; gainDb: number; durationSeconds: number }> = [];
+        const persistedSfxCues: Array<Record<string, unknown>> = [];
+        for (const cue of scheduledSfxCues) {
+          const sfxRes = await generateSfx({
+            prompt: cue.prompt,
+            kind: cue.kind,
+            durationSeconds: cue.durationSeconds,
+            ...(input.renderOnlyMode ? { cacheOnly: true } : {}),
+          }).catch(() => undefined);
+          if (sfxRes?.audioPath) {
+            if (!opts.stub && !input.renderOnlyMode && Number(sfxRes.costUsd) > 0) {
+              costBreakdown.sfxUsd = roundUsd(costBreakdown.sfxUsd + Number(sfxRes.costUsd));
+            }
+            const resolvedDurationSec =
+              sfxRes.durationSeconds > 0 ? sfxRes.durationSeconds : cue.durationSeconds;
+            resolvedSfxCues.push({
+              filePath: sfxRes.audioPath,
+              delayMs: Math.round(cue.timestampSec * 1000),
+              gainDb: cue.gainDb,
+              durationSeconds: resolvedDurationSec,
+            });
+            persistedSfxCues.push({
+              assetId: cue.assetId,
+              kind: cue.kind,
+              timestampSec: cue.timestampSec,
+              gainDb: cue.gainDb,
+              durationSeconds: resolvedDurationSec,
+              placement: cue.placement,
+              provider: sfxRes.provider,
+              cached: sfxRes.cached,
+              filePath: sfxRes.audioPath,
+              reason: cue.reason,
+            });
+          }
+        }
+
+        const existingRendered = (bible.renderedAssets ?? {}) as Record<string, unknown>;
+        bible.renderedAssets = {
+          ...existingRendered,
+          narrationSegments: input.renderedSegmentsMeta,
+          wordTimestamps: input.validatedWords as unknown as Array<Record<string, unknown>>,
+          shotAssets: input.shotAssets as unknown as Array<Record<string, unknown>>,
+          musicTracks: input.chapterBedTracks.map((cb) => ({
+            chapterIndex: cb.chapterIndex,
+            startSec: cb.startSec,
+            endSec: cb.endSec,
+            id: cb.track.id,
+            moodTag: cb.track.moodTag,
+            label: cb.track.label,
+            filePath: cb.track.filePath,
+            license: cb.track.license,
+          })) as unknown as Array<Record<string, unknown>>,
+          sfxCues: persistedSfxCues,
+        };
+        if (input.qaReports !== undefined) {
+          bible.qaReports = input.qaReports;
+        }
+
+        const remotionRes = await renderExplainerWithRemotion({
+          outputPath: outputMp4Path,
+          workDir: path.join(runDir, 'remotion-work'),
+          width: profileSpec.width,
+          height: profileSpec.height,
+          fps,
+          scenes: remotionScenes,
+          narrationAudioPath: input.narrationAudioPath,
+          narrationDurationSeconds: input.narrationDurationSeconds,
+          tailSeconds: END_TAIL_SECONDS,
+          ...(input.chapterBedTracks.length > 0 ? { chapterBedTracks: input.chapterBedTracks } : { bedTracks }),
+          ...(silenceWindows.length > 0 && { silenceWindows }),
+          ...(resolvedSfxCues.length > 0 && { sfxCues: resolvedSfxCues }),
+          speechWords: input.validatedWords,
+          palette: config.visualCardPalette ?? undefined,
+          captions: {
+            enabled: opts.burnCaptions,
+            cues: srtCues,
+          },
+        });
+
+        const sceneMappingPath = path.join(runDir, '1.scene-mapping.json');
+        const sceneMappingPayload = {
+          version: 1 as const,
+          fps,
+          audioDurationSeconds: remotionRes.durationSeconds,
+          silenceWindows: silenceWindows.map((w) => ({ startSec: w.startSec, endSec: w.endSec })),
+          cutIdentity: {
+            attemptNumber: 1,
+            videoPath: outputMp4Path,
+            frameCount: remotionRes.frameCount,
+            durationSec: remotionRes.durationSeconds,
+            visualSource: String(activePlan.visualSource ?? 'hybrid'),
+            videoKind: 'long',
+          },
+          scenes: remotionScenes.map((rs, idx) => {
+            const beat = visualPlan.beats[idx];
+            const asset = input.shotAssets[idx];
+            return {
+              sceneId: rs.sceneId,
+              chapterIndex: rs.chapterIndex,
+              purpose: 'illustration',
+              anchor: beat.spokenAnchor,
+              plannedPrompt: beat.stillPrompt ?? beat.videoPrompt ?? beat.clauseText,
+              visualKind: rs.visualKind,
+              ...(rs.editorialCard && { editorialCard: summarizeEditorialCard(rs.editorialCard) }),
+              startSec: rs.startSec,
+              endSec: rs.endSec,
+              matchKind: timedBeats[idx].matchKind,
+              imagePath: rs.assetPath,
+              ...(rs.videoClipPath && { videoClipPath: rs.videoClipPath }),
+              ...(remotionRes.probedClipDurationSecBySceneId?.[rs.sceneId] !== undefined
+                ? { clipDurationSec: remotionRes.probedClipDurationSecBySceneId[rs.sceneId] }
+                : rs.clipDurationSec !== undefined
+                  ? { clipDurationSec: rs.clipDurationSec }
+                  : {}),
+              ...(asset.contentHash && { imageSha256: asset.contentHash }),
+              frameStart: rs.frameStart,
+              frameEndExclusive: rs.frameStart + rs.frameCount,
+            };
+          }),
+        };
+        await fs.writeFile(sceneMappingPath, JSON.stringify(sceneMappingPayload, null, 2), 'utf8');
+
+        const stageUsd = input.renderOnlyMode
+          ? 0
+          : opts.stub
+            ? 0
+            : roundUsd(input.stageCostUsd + costBreakdown.sfxUsd);
+        summary.outputMp4Path = outputMp4Path;
+        checkpoint.video = {
+          videoPath: outputMp4Path,
+          subtitlesPath,
+          durationSeconds: remotionRes.durationSeconds,
+          narrationSeconds: input.narrationDurationSeconds,
+          ...(input.measuredWordsPerMinute !== undefined && {
+            measuredWordsPerMinute: input.measuredWordsPerMinute,
+          }),
+          chapterTimings: input.chapterTimings,
+          ...(input.chunkPaths.length > 0 && { chunkPaths: input.chunkPaths }),
+          sceneMappingPath,
+          transcriptJsonPath,
+          plan: activePlan,
+        };
+        bible.finalArtifact = {
+          mp4Path: outputMp4Path,
+          srtPath: subtitlesPath,
+          totalCostUsd: opts.stub || input.renderOnlyMode ? 0 : sumCostBreakdown(costBreakdown),
+        };
+        stages.video = {
+          status: 'ok',
+          durationMs: Date.now() - stageStartMs,
+          costUsd: stageUsd,
+          details: {
+            renderer: 'remotion',
+            ...(input.renderOnlyMode && { renderOnly: true }),
+            visualDirector: true,
+            renderDurationMs: remotionRes.renderDurationMs,
+            durationSeconds: remotionRes.durationSeconds,
+            narrationSeconds: input.narrationDurationSeconds,
+            frameCount: remotionRes.frameCount,
+            sceneCount: remotionScenes.length,
+            generativeVideoSecondsUsed: input.generativeVideoSecondsUsed,
+            downgradesCount: input.downgradesCount,
+          },
+        };
+        console.log(
+          input.renderOnlyMode
+            ? `[benchmark] video (--render-only, remotion + visualPlan) ok duration=${remotionRes.durationSeconds.toFixed(1)}s beats=${remotionScenes.length} sfxCues=${resolvedSfxCues.length} renderWallMs=${remotionRes.renderDurationMs}ms ($0.0000)`
+            : `[benchmark] video (remotion + VisualDirector/AssetRouter) ok duration=${remotionRes.durationSeconds.toFixed(1)}s beats=${remotionScenes.length} genVideoSec=${input.generativeVideoSecondsUsed}s (${stages.video.durationMs}ms, $${stageUsd.toFixed(4)})`,
+        );
+        await persistState();
+      };
+
       if (opts.renderOnly) {
         if (activeRenderer !== 'remotion') {
           throw new Error('--render-only currently requires --renderer remotion');
@@ -1459,6 +1852,7 @@ async function run(): Promise<void> {
           narrationSeconds?: number;
           measuredWordsPerMinute?: number;
           chapterTimings?: Array<{ chapterIndex?: number; title: string; startSec: number; endSec: number }>;
+          chunkPaths?: string[];
           sceneMappingPath?: string;
           transcriptJsonPath?: string;
           plan?: Record<string, unknown>;
@@ -1543,6 +1937,87 @@ async function run(): Promise<void> {
               : replayPlanRaw.editorialCards,
         };
 
+        const renderedAssetsRaw = bible.renderedAssets as
+          | {
+              narrationSegments?: Array<Record<string, unknown>>;
+              wordTimestamps?: Array<{ text: string; startMs: number; endMs: number }>;
+              shotAssets?: PathBShotAsset[];
+              musicTracks?: Array<{
+                chapterIndex: number;
+                startSec: number;
+                endSec: number;
+                id: string;
+                moodTag: 'upbeat' | 'calm' | 'mysterious' | 'inspirational' | 'tense';
+                label: string;
+                filePath: string;
+                license: string;
+              }>;
+            }
+          | undefined;
+        const visualPlanBeats = (bible.visualPlan as { beats?: PathBBeat[] } | undefined)?.beats;
+        if (
+          bible.visualPlan &&
+          visualPlanBeats &&
+          renderedAssetsRaw?.shotAssets &&
+          renderedAssetsRaw.shotAssets.length === visualPlanBeats.length
+        ) {
+          const resolvedShots: PathBShotAsset[] = await Promise.all(
+            renderedAssetsRaw.shotAssets.map(async (s) => ({
+              ...s,
+              ...(s.filePath ? { filePath: await resolveAsset(s.filePath) } : {}),
+              ...(s.stillFallbackPath ? { stillFallbackPath: await resolveAsset(s.stillFallbackPath) } : {}),
+            })),
+          );
+          const resolvedBeds = await Promise.all(
+            (renderedAssetsRaw.musicTracks ?? []).map(async (m) => ({
+              chapterIndex: m.chapterIndex,
+              startSec: m.startSec,
+              endSec: m.endSec,
+              track: {
+                id: m.id,
+                moodTag: m.moodTag,
+                label: m.label,
+                filePath: await resolveAsset(m.filePath),
+                license: m.license,
+              },
+            })),
+          );
+          const resolvedChunks = (
+            await Promise.all(
+              (savedVideo.chunkPaths ?? []).map(async (p) => resolveAsset(p).catch(() => null)),
+            )
+          ).filter((p): p is string => Boolean(p));
+          const normalizedChapters = (savedVideo.chapterTimings ?? []).map((ct, ci) => ({
+            chapterIndex: ct.chapterIndex ?? ci,
+            title: ct.title ?? scriptOutput.chapters[ci]?.title ?? `Chapter ${ci + 1}`,
+            startSec: ct.startSec,
+            endSec: ct.endSec,
+          }));
+          const replayWords =
+            renderedAssetsRaw.wordTimestamps && renderedAssetsRaw.wordTimestamps.length > 0
+              ? renderedAssetsRaw.wordTimestamps
+              : words;
+          const genSecUsed = resolvedShots.reduce(
+            (sum, s) => sum + (s.strategy === 'generative-video' ? (s.durationSec ?? 4) : 0),
+            0,
+          );
+          await renderPathBFromAssets({
+            renderOnlyMode: true,
+            narrationAudioPath,
+            narrationDurationSeconds,
+            chapterTimings: normalizedChapters,
+            chunkPaths: resolvedChunks,
+            validatedWords: validateAndNormalizeWordTimestamps(replayWords, narrationDurationSeconds),
+            shotAssets: resolvedShots,
+            chapterBedTracks: resolvedBeds,
+            renderedSegmentsMeta: renderedAssetsRaw.narrationSegments ?? [],
+            qaReports: undefined,
+            stageCostUsd: 0,
+            generativeVideoSecondsUsed: genSecUsed,
+            downgradesCount: 0,
+            measuredWordsPerMinute: savedVideo.measuredWordsPerMinute,
+          });
+        } else {
         const profileSpec = qualityProfileFor('long', config.visualSecondsPerStill);
         const fps = savedMapping.fps ?? profileSpec.fps;
         const endSecs = savedMapping.scenes.map((s, idx) =>
@@ -1746,6 +2221,7 @@ async function run(): Promise<void> {
           `[benchmark] video (--render-only, remotion) ok duration=${remotionRes.durationSeconds.toFixed(1)}s renderWallMs=${remotionRes.renderDurationMs}ms ($0.0000)`,
         );
         await persistState();
+        }
       } else if (activeRenderer === 'remotion' && bible.visualPlan) {
         const workDir = path.join(runDir, 'work');
         await fs.mkdir(workDir, { recursive: true });
@@ -1818,55 +2294,6 @@ async function run(): Promise<void> {
           narration.words,
           narration.durationSeconds,
         );
-
-        const transcriptJsonPath = path.join(runDir, '1.transcript.json');
-        await fs.writeFile(
-          transcriptJsonPath,
-          JSON.stringify(
-            { audioDurationSeconds: narration.durationSeconds, segments: validatedWords },
-            null,
-            2,
-          ),
-          'utf8',
-        );
-        const { srt, cues: srtCues } = buildSrtFromScript(scriptOutput.scriptText, validatedWords);
-        await fs.writeFile(subtitlesPath, srt, 'utf8');
-        summary.subtitlesPath = subtitlesPath;
-
-        const visualPlan = bible.visualPlan as {
-          audioDirection?: { audioLayer?: string };
-          beats: Array<{
-            beatId: string;
-            chapterIndex: number;
-            clauseText: string;
-            spokenAnchor: string;
-            visualStrategy: 'generative-video' | 'editorial-card' | 'ai-still' | 'stock-clip';
-            cameraIntent?: string;
-            transitionOut?: string;
-            focalBox?: { x0: number; y0: number; x1: number; y1: number };
-            cardSpec?: Record<string, unknown>;
-            videoPrompt?: string;
-            stillPrompt?: string;
-            pacingIntent?: string;
-            purpose?: string;
-          }>;
-        };
-
-        const totalDurationSec = narration.durationSeconds + END_TAIL_SECONDS;
-        const aligned = alignSceneStarts({
-          scenes: visualPlan.beats.map((b) => ({
-            chapterIndex: b.chapterIndex,
-            words: b.spokenAnchor,
-          })),
-          chapterTimings: narration.chapterTimings,
-          words: validatedWords,
-          chapters: scriptOutput.chapters,
-        });
-        const timedBeats = aligned.map((a, idx) => ({
-          ...a,
-          endSec: idx + 1 < aligned.length ? aligned[idx + 1].startSec : totalDurationSec,
-        }));
-
         const assetRes = await resolveAssetsForVisualPlan(bible as never, {
           stub: opts.stub,
           maxRunCostUsd: opts.maxUsd,
@@ -1886,29 +2313,8 @@ async function run(): Promise<void> {
             );
           },
         });
-
         const updatedBible = applyAssetRouterResultToBible(bible as never, assetRes);
-
-        const profileSpec = qualityProfileFor('long', config.visualSecondsPerStill);
-        const fps = profileSpec.fps;
-        const frames = allocateSceneFrames(
-          timedBeats.map((t) => t.endSec),
-          fps,
-        );
-
-        const silenceWindows: Array<{ startSec: number; endSec: number; fadeSec: number }> = [];
-        for (let ci = 1; ci < narration.chapterTimings.length; ci += 1) {
-          const prevEnd = narration.chapterTimings[ci - 1].endSec;
-          const nextStart = narration.chapterTimings[ci].startSec;
-          if (nextStart - prevEnd >= 0.8) {
-            silenceWindows.push({
-              startSec: Math.max(0, nextStart - 1.4),
-              endSec: nextStart,
-              fadeSec: 0.35,
-            });
-          }
-        }
-
+        const totalDurationSec = narration.durationSeconds + END_TAIL_SECONDS;
         const chapterBedTracks = narration.chapterTimings
           .map((ct, ci) => {
             const track = audioPlan.chapters[ci]?.bedTrack;
@@ -1922,272 +2328,29 @@ async function run(): Promise<void> {
           })
           .filter((x): x is NonNullable<typeof x> => Boolean(x));
 
-        const audioLayerRaw = String(visualPlan.audioDirection?.audioLayer ?? audioLayerOverride ?? 'calm');
-        const audioLayer = (AUDIO_LAYERS as readonly string[]).includes(audioLayerRaw)
-          ? (audioLayerRaw as (typeof AUDIO_LAYERS)[number])
-          : 'calm';
-        const bedTracks =
-          chapterBedTracks.length === 0 && audioLayer !== 'none'
-            ? pickAudioBedTracks(audioLayer, { seed: runTag })
-            : undefined;
-
-        let runningFrame = 0;
-        const remotionScenes = timedBeats.map((tb, idx) => {
-          const beat = visualPlan.beats[idx];
-          const asset = assetRes.shotAssets[idx];
-          const isFirstInChapter =
-            idx === 0 || beat.chapterIndex !== visualPlan.beats[idx - 1].chapterIndex;
-          const isLastInChapter =
-            idx === timedBeats.length - 1 ||
-            beat.chapterIndex !== visualPlan.beats[idx + 1].chapterIndex;
-          const card =
-            asset.strategy === 'editorial-card' && beat.cardSpec
-              ? (beat.cardSpec as EditorialCardSpec)
-              : null;
-          const compositeMode = card ? resolveCardCompositeMode(card) : undefined;
-          const visualKind =
-            asset.strategy === 'generative-video'
-              ? ('video-clip' as const)
-              : asset.strategy === 'stock-clip'
-                ? ('stock-clip' as const)
-                : asset.strategy === 'editorial-card'
-                  ? ('editorial-card' as const)
-                  : ('ai-still' as const);
-          const frameCount = frames[idx];
-          const frameStart = runningFrame;
-          runningFrame += frameCount;
-
-          const prevBeat = idx > 0 ? visualPlan.beats[idx - 1] : undefined;
-          const transitionIn =
-            isFirstInChapter && beat.chapterIndex > 0
-              ? prevBeat?.transitionOut === 'dip-to-black'
-                ? ('dip-to-black' as const)
-                : ('cross-dissolve' as const)
-              : ('hard-cut' as const);
-          const transitionOut =
-            isLastInChapter && beat.chapterIndex < scriptOutput.chapters.length - 1
-              ? beat.transitionOut === 'dip-to-black'
-                ? ('dip-to-black' as const)
-                : ('cross-dissolve' as const)
-              : ('hard-cut' as const);
-
-          return {
-            sceneIndex: idx,
-            sceneId: beat.beatId,
-            chapterIndex: beat.chapterIndex,
-            chapterTitle: scriptOutput.chapters[beat.chapterIndex]?.title,
-            startSec: tb.startSec,
-            endSec: tb.endSec,
-            frameStart,
-            frameCount,
-            visualKind,
-            assetPath:
-              visualKind === 'editorial-card' && compositeMode === 'standalone'
-                ? ''
-                : (asset.stillFallbackPath ?? asset.filePath ?? ''),
-            ...((visualKind === 'video-clip' || visualKind === 'stock-clip') && asset.filePath
-              ? {
-                  videoClipPath: asset.filePath,
-                  ...(asset.durationSec && { clipDurationSec: asset.durationSec }),
-                }
-              : {}),
-            ...(beat.focalBox && { focalBox: beat.focalBox }),
-            move: cameraIntentToFramingMove(beat.cameraIntent, beat.focalBox),
-            ...(card && { editorialCard: card, cardCompositeMode: compositeMode }),
-            isChapterStart: isFirstInChapter,
-            ...(isFirstInChapter && { chapterTransitionIn: transitionIn }),
-            ...(isLastInChapter && { chapterTransitionOut: transitionOut }),
-          };
-        });
-
-        const chapterTransitions = scriptOutput.chapters.map((_, ci) => {
-          const firstScene = remotionScenes.find((s) => s.chapterIndex === ci);
-          return {
-            chapterIndex: ci,
-            startSec: firstScene?.startSec ?? narration.chapterTimings[ci]?.startSec ?? 0,
-            transitionIn: firstScene?.chapterTransitionIn,
-            hasChapterSlateCard: Boolean(firstScene?.editorialCard?.kind === 'chapter-slate'),
-          };
-        });
-        const scheduledSfxCues = scheduleSpeechAwareSfxCues({
-          words: validatedWords,
-          beats: remotionScenes.map((rs, idx) => ({
-            beatId: rs.sceneId,
-            chapterIndex: rs.chapterIndex,
-            startSec: rs.startSec,
-            endSec: rs.endSec,
-            visualStrategy: visualPlan.beats[idx]?.visualStrategy,
-            pacingIntent: visualPlan.beats[idx]?.pacingIntent,
-            purpose: visualPlan.beats[idx]?.purpose,
-            spokenAnchor: visualPlan.beats[idx]?.spokenAnchor,
-          })),
-          chapterTransitions,
-          silenceWindows,
-          totalDurationSec: narration.durationSeconds,
-        });
-        const resolvedSfxCues: Array<{ filePath: string; delayMs: number; gainDb: number }> = [];
-        const persistedSfxCues: Array<Record<string, unknown>> = [];
-        for (const cue of scheduledSfxCues) {
-          const sfxRes = await generateSfx({
-            prompt: cue.prompt,
-            kind: cue.kind,
-            durationSeconds: cue.durationSeconds,
-          }).catch(() => undefined);
-          if (sfxRes?.audioPath) {
-            if (!opts.stub && Number(sfxRes.costUsd) > 0) {
-              costBreakdown.sfxUsd = roundUsd(costBreakdown.sfxUsd + Number(sfxRes.costUsd));
-            }
-            resolvedSfxCues.push({
-              filePath: sfxRes.audioPath,
-              delayMs: Math.round(cue.timestampSec * 1000),
-              gainDb: cue.gainDb,
-            });
-            persistedSfxCues.push({
-              assetId: cue.assetId,
-              kind: cue.kind,
-              timestampSec: cue.timestampSec,
-              gainDb: cue.gainDb,
-              placement: cue.placement,
-              provider: sfxRes.provider,
-              cached: sfxRes.cached,
-              filePath: sfxRes.audioPath,
-              reason: cue.reason,
-            });
-          }
-        }
-
-        bible.renderedAssets = {
-          ...(updatedBible.renderedAssets ?? {
-            narrationSegments: [],
-            wordTimestamps: [],
-            shotAssets: [],
-            musicTracks: [],
-            sfxCues: [],
-          }),
-          narrationSegments: narration.chapterTimings.map((ct, ci) => ({
+        await renderPathBFromAssets({
+          renderOnlyMode: false,
+          narrationAudioPath: narration.audioPath,
+          narrationDurationSeconds: narration.durationSeconds,
+          chapterTimings: narration.chapterTimings,
+          chunkPaths: narration.chunks.map((c) => c.audioPath),
+          validatedWords,
+          shotAssets: assetRes.shotAssets as PathBShotAsset[],
+          chapterBedTracks,
+          renderedSegmentsMeta: narration.chapterTimings.map((ct, ci) => ({
             ...ct,
             chapterIndex: ci,
             arcStage: audioPlan.chapters[ci]?.arcStage,
             moodTag: audioPlan.chapters[ci]?.moodTag,
             deliveryCue: audioPlan.chapters[ci]?.deliveryCue,
           })) as unknown as Array<Record<string, unknown>>,
-          wordTimestamps: validatedWords as unknown as Array<Record<string, unknown>>,
-          musicTracks: chapterBedTracks.map((cb) => ({
-            chapterIndex: cb.chapterIndex,
-            startSec: cb.startSec,
-            endSec: cb.endSec,
-            id: cb.track.id,
-            moodTag: cb.track.moodTag,
-            label: cb.track.label,
-            filePath: cb.track.filePath,
-            license: cb.track.license,
-          })) as unknown as Array<Record<string, unknown>>,
-          sfxCues: persistedSfxCues,
-        };
-        bible.qaReports = updatedBible.qaReports;
-
-        const remotionRes = await renderExplainerWithRemotion({
-          outputPath: outputMp4Path,
-          workDir: path.join(runDir, 'remotion-work'),
-          width: profileSpec.width,
-          height: profileSpec.height,
-          fps,
-          scenes: remotionScenes,
-          narrationAudioPath: narration.audioPath,
-          narrationDurationSeconds: narration.durationSeconds,
-          tailSeconds: END_TAIL_SECONDS,
-          ...(chapterBedTracks.length > 0 ? { chapterBedTracks } : { bedTracks }),
-          ...(silenceWindows.length > 0 && { silenceWindows }),
-          ...(resolvedSfxCues.length > 0 && { sfxCues: resolvedSfxCues }),
-          speechWords: validatedWords,
-          palette: config.visualCardPalette ?? undefined,
-          captions: {
-            enabled: opts.burnCaptions,
-            cues: srtCues,
-          },
+          qaReports: updatedBible.qaReports,
+          stageCostUsd: roundUsd(
+            narration.ttsCostUsd + narration.transcriptionCostUsd + assetRes.totalCostUsd,
+          ),
+          generativeVideoSecondsUsed: assetRes.generativeVideoSecondsUsed,
+          downgradesCount: assetRes.downgrades.length,
         });
-
-        const sceneMappingPath = path.join(runDir, '1.scene-mapping.json');
-        const sceneMappingPayload = {
-          version: 1 as const,
-          fps,
-          audioDurationSeconds: remotionRes.durationSeconds,
-          silenceWindows: silenceWindows.map((w) => ({ startSec: w.startSec, endSec: w.endSec })),
-          cutIdentity: {
-            attemptNumber: 1,
-            videoPath: outputMp4Path,
-            frameCount: remotionRes.frameCount,
-            durationSec: remotionRes.durationSeconds,
-            visualSource: String(activePlan.visualSource ?? 'hybrid'),
-            videoKind: 'long',
-          },
-          scenes: remotionScenes.map((rs, idx) => {
-            const beat = visualPlan.beats[idx];
-            const asset = assetRes.shotAssets[idx];
-            return {
-              sceneId: rs.sceneId,
-              chapterIndex: rs.chapterIndex,
-              purpose: 'illustration',
-              anchor: beat.spokenAnchor,
-              plannedPrompt: beat.stillPrompt ?? beat.videoPrompt ?? beat.clauseText,
-              visualKind: rs.visualKind,
-              ...(rs.editorialCard && { editorialCard: summarizeEditorialCard(rs.editorialCard) }),
-              startSec: rs.startSec,
-              endSec: rs.endSec,
-              matchKind: timedBeats[idx].matchKind,
-              imagePath: rs.assetPath,
-              ...(rs.videoClipPath && { videoClipPath: rs.videoClipPath }),
-              ...(asset.contentHash && { imageSha256: asset.contentHash }),
-              frameStart: rs.frameStart,
-              frameEndExclusive: rs.frameStart + rs.frameCount,
-            };
-          }),
-        };
-        await fs.writeFile(sceneMappingPath, JSON.stringify(sceneMappingPayload, null, 2), 'utf8');
-
-        const stageUsd = opts.stub
-          ? 0
-          : roundUsd(
-              narration.ttsCostUsd +
-                narration.transcriptionCostUsd +
-                costBreakdown.sfxUsd +
-                assetRes.totalCostUsd,
-            );
-        summary.outputMp4Path = outputMp4Path;
-        checkpoint.video = {
-          videoPath: outputMp4Path,
-          subtitlesPath,
-          durationSeconds: remotionRes.durationSeconds,
-          narrationSeconds: narration.durationSeconds,
-          chapterTimings: narration.chapterTimings,
-          sceneMappingPath,
-          transcriptJsonPath,
-          plan: activePlan,
-        };
-        bible.finalArtifact = {
-          mp4Path: outputMp4Path,
-          srtPath: subtitlesPath,
-          totalCostUsd: opts.stub ? 0 : sumCostBreakdown(costBreakdown),
-        };
-        stages.video = {
-          status: 'ok',
-          durationMs: Date.now() - stageStartMs,
-          costUsd: stageUsd,
-          details: {
-            renderer: 'remotion',
-            visualDirector: true,
-            durationSeconds: remotionRes.durationSeconds,
-            narrationSeconds: narration.durationSeconds,
-            frameCount: remotionRes.frameCount,
-            sceneCount: remotionScenes.length,
-            generativeVideoSecondsUsed: assetRes.generativeVideoSecondsUsed,
-            downgradesCount: assetRes.downgrades.length,
-          },
-        };
-        console.log(
-          `[benchmark] video (remotion + VisualDirector/AssetRouter) ok duration=${remotionRes.durationSeconds.toFixed(1)}s beats=${remotionScenes.length} genVideoSec=${assetRes.generativeVideoSecondsUsed}s (${stages.video.durationMs}ms, $${stageUsd.toFixed(4)})`,
-        );
-        await persistState();
       } else {
         const pipelineRunId = `bench-${briefResolved.briefId}-${runTag}`;
         const spend = emptyVideoSpend({
@@ -2296,6 +2459,7 @@ async function run(): Promise<void> {
       durationSeconds: number;
       narrationSeconds?: number;
       chapterTimings?: Array<{ chapterIndex: number; title: string; startSec: number; endSec: number }>;
+      chunkPaths?: string[];
       sceneMappingPath?: string;
       transcriptJsonPath?: string;
       plan?: Record<string, unknown>;
@@ -2331,7 +2495,37 @@ async function run(): Promise<void> {
       let metrics: unknown;
       let stageUsd = 0;
 
-      if (opts.stub || opts.renderOnly) {
+      if (bible.visualPlan) {
+        if (!opts.stub && !opts.renderOnly) {
+          assertWithinCap(0.30);
+        }
+        const criticRes = await evaluateExplainerVideo(bible as never, videoOut.videoPath, {
+          stub: opts.stub || opts.renderOnly,
+          direction: config.direction,
+          retryGuard: makeRetryGuard(),
+          scriptText: scriptOutput.scriptText,
+          transcriptWords: transcriptCaptionCues,
+          chunkPaths: videoOut.chunkPaths,
+          sceneMapping: fullSceneMapping,
+          narrationSeconds:
+            videoOut.chapterTimings?.[videoOut.chapterTimings.length - 1]?.endSec ??
+            videoOut.narrationSeconds,
+          enforceLongShotPacing: visualSource === 'ai-stills' || visualSource === 'hybrid',
+        });
+        stageUsd = opts.stub || opts.renderOnly ? 0 : roundUsd(criticRes.totalCostUsd);
+        costBreakdown.videoReviewUsd = roundUsd(costBreakdown.videoReviewUsd + stageUsd);
+        verdict =
+          opts.renderOnly && criticRes.verdict.verdict === 'stub_pass'
+            ? 'remotion_replay_pass'
+            : criticRes.verdict.verdict;
+        rationale = criticRes.verdict.rationale;
+        metrics = {
+          deterministic: criticRes.deterministic,
+          dimensionScores: criticRes.verdict.dimensionScores,
+          defectCount: criticRes.verdict.defects.length,
+        };
+        checkpoint.videoReview = criticRes.verdict;
+      } else if (opts.stub || opts.renderOnly) {
         const deterministic = await runDeterministicChecks(videoOut.videoPath, {
           captionsEnabled: false,
           visualSource,

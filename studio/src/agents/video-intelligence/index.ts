@@ -45,6 +45,8 @@ import {
 } from './evidence';
 export { SAFETY_CHECK_INSTRUCTION, buildFrameReviewSystemPrompt as buildSystemPrompt } from '../../prompts/system-prompts';
 export * from './evidence';
+export * from './calibration';
+export * from './multimodal-critic';
 
 // Video Intelligence agent, own-draft mode — AGENT_FLEET_DESIGN.md Section
 // 4.2. Deterministic checks (ffprobe/FFmpeg, zero LLM cost) run first and

@@ -1,9 +1,18 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { z } from 'zod';
 import { NonTransientStageError, TransientStageError } from '../run-pipeline/retry-with-backoff';
 import { isTimeoutLike } from './failure-policy';
 import type { LLMAttachment, LLMMessage, LLMRequest, LLMUsage, ProviderCallResult, Reasoning } from './types';
 
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
+const GEMINI_FILES_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
+const GEMINI_FILES_UPLOAD_URL = 'https://generativelanguage.googleapis.com/upload/v1beta/files';
+export const MAX_GEMINI_FILE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB Gemini Files API limit
+const SINGLE_SHOT_UPLOAD_LIMIT_BYTES = 128 * 1024 * 1024;
+const CHUNKED_UPLOAD_SLICE_BYTES = 64 * 1024 * 1024;
+const DEFAULT_FILE_POLL_INTERVAL_MS = 2_000;
+const DEFAULT_FILE_POLL_MAX_ATTEMPTS = 90;
 
 type GeminiPart =
   | { text: string; thought?: boolean }
@@ -101,6 +110,303 @@ function extractHeaders(headers: Headers): Record<string, string> {
   return out;
 }
 
+type GeminiFileResource = {
+  name?: string;
+  uri?: string;
+  mimeType?: string;
+  state?: 'PROCESSING' | 'ACTIVE' | 'FAILED' | string;
+  error?: { code?: number; message?: string };
+};
+
+export type UploadedGeminiFile = {
+  name: string;
+  uri: string;
+  mimeType: string;
+};
+
+function throwNormalizedGoogleHttpError(params: {
+  status: number;
+  rawText: string;
+  headers: Headers;
+  model: string;
+}): never {
+  const responseHeaders = extractHeaders(params.headers);
+  let errorMessage = `HTTP ${params.status}`;
+  try {
+    const parsedError = JSON.parse(params.rawText) as GeminiResponseBody;
+    if (parsedError.error?.message) errorMessage = parsedError.error.message;
+  } catch {
+    // Keep HTTP status message when error body is not JSON.
+  }
+  const context: Record<string, unknown> = {
+    provider: 'google',
+    model: params.model,
+    statusCode: params.status,
+    providerErrorMessage: errorMessage,
+    providerResponseBody: params.rawText,
+    ...(Object.keys(responseHeaders).length > 0 ? { responseHeaders } : {}),
+  };
+
+  if (params.status === 401 || params.status === 403) {
+    context.recoveryKind = 'provider_auth';
+    throw new NonTransientStageError(`LLM provider rejected our credentials: ${errorMessage}`, undefined, context);
+  }
+  if (params.status === 413) {
+    context.recoveryKind = 'payload_too_large';
+    throw new NonTransientStageError(`Gemini Files API rejected payload as too large (413): ${errorMessage}`, undefined, context);
+  }
+  if (params.status === 429) {
+    const detail = `${errorMessage} ${params.rawText}`.toLowerCase();
+    if (
+      detail.includes('billing') ||
+      detail.includes('quota exceeded for metric') ||
+      detail.includes('free_tier') ||
+      detail.includes('free tier')
+    ) {
+      context.recoveryKind = 'provider_capacity';
+      throw new NonTransientStageError(`LLM provider capacity exhausted (Paid-tier Gemini API required): ${errorMessage}`, undefined, context);
+    }
+    context.recoveryKind = 'rate_limit_exhausted';
+    throw new TransientStageError(`LLM provider call failed (retryable): ${errorMessage}`, undefined, context);
+  }
+  if (params.status >= 500 || params.status === 408) {
+    throw new TransientStageError(`LLM provider call failed (retryable): ${errorMessage}`, undefined, context);
+  }
+  throw new NonTransientStageError(`LLM provider call failed: ${errorMessage}`, undefined, context);
+}
+
+async function readUploadChunk(handle: fs.FileHandle, offset: number, length: number): Promise<Uint8Array> {
+  const buffer = Buffer.allocUnsafe(length);
+  let totalRead = 0;
+  while (totalRead < length) {
+    const { bytesRead } = await handle.read(buffer, totalRead, length - totalRead, offset + totalRead);
+    if (bytesRead === 0) break;
+    totalRead += bytesRead;
+  }
+  return totalRead === length ? buffer : buffer.subarray(0, totalRead);
+}
+
+export async function uploadGeminiFile(params: {
+  apiKey: string;
+  filePath: string;
+  mediaType: string;
+  model: string;
+  displayName?: string;
+  pollIntervalMs?: number;
+  maxPollAttempts?: number;
+  sleep?: (ms: number) => Promise<void>;
+}): Promise<UploadedGeminiFile> {
+  let fileSize: number;
+  try {
+    const stat = await fs.stat(params.filePath);
+    if (!stat.isFile()) {
+      throw new NonTransientStageError(`Attachment path is not a regular file: ${params.filePath}`, undefined, {
+        provider: 'google',
+        model: params.model,
+      });
+    }
+    fileSize = stat.size;
+  } catch (error) {
+    if (error instanceof NonTransientStageError) throw error;
+    throw new NonTransientStageError(
+      `Attachment file is missing or unreadable (${params.filePath}): ${error instanceof Error ? error.message : String(error)}`,
+      error,
+      { provider: 'google', model: params.model },
+    );
+  }
+
+  if (fileSize <= 0) {
+    throw new NonTransientStageError(`Attachment file is empty: ${params.filePath}`, undefined, {
+      provider: 'google',
+      model: params.model,
+    });
+  }
+  if (fileSize > MAX_GEMINI_FILE_BYTES) {
+    throw new NonTransientStageError(
+      `Attachment ${path.basename(params.filePath)} is ${(fileSize / (1024 * 1024 * 1024)).toFixed(2)} GB, exceeding the 2 GB Gemini Files API limit.`,
+      undefined,
+      { provider: 'google', model: params.model, statusCode: 413, recoveryKind: 'payload_too_large' },
+    );
+  }
+
+  const displayName = params.displayName ?? path.basename(params.filePath);
+  let startRes: Response;
+  try {
+    startRes = await fetch(GEMINI_FILES_UPLOAD_URL, {
+      method: 'POST',
+      headers: {
+        'x-goog-api-key': params.apiKey,
+        'X-Goog-Upload-Protocol': 'resumable',
+        'X-Goog-Upload-Command': 'start',
+        'X-Goog-Upload-Header-Content-Length': String(fileSize),
+        'X-Goog-Upload-Header-Content-Type': params.mediaType,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ file: { display_name: displayName } }),
+    });
+  } catch (error) {
+    throw new TransientStageError(
+      `Gemini Files API start upload failed (network error): ${error instanceof Error ? error.message : String(error)}`,
+      error,
+      { provider: 'google', model: params.model },
+    );
+  }
+
+  if (!startRes.ok) {
+    const rawText = await startRes.text();
+    throwNormalizedGoogleHttpError({ status: startRes.status, rawText, headers: startRes.headers, model: params.model });
+  }
+
+  const uploadUrl = startRes.headers.get('x-goog-upload-url');
+  if (!uploadUrl) {
+    throw new NonTransientStageError('Gemini Files API did not return x-goog-upload-url header.', undefined, {
+      provider: 'google',
+      model: params.model,
+    });
+  }
+
+  let finalUploadRes: Response;
+  if (fileSize <= SINGLE_SHOT_UPLOAD_LIMIT_BYTES) {
+    const bytes = await fs.readFile(params.filePath);
+    try {
+      finalUploadRes = await fetch(uploadUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Length': String(fileSize),
+          'X-Goog-Upload-Offset': '0',
+          'X-Goog-Upload-Command': 'upload, finalize',
+        },
+        body: new Uint8Array(bytes).buffer,
+      });
+    } catch (error) {
+      throw new TransientStageError(
+        `Gemini Files API upload failed (network error): ${error instanceof Error ? error.message : String(error)}`,
+        error,
+        { provider: 'google', model: params.model },
+      );
+    }
+  } else {
+    const handle = await fs.open(params.filePath, 'r');
+    try {
+      let offset = 0;
+      let lastRes: Response | undefined;
+      while (offset < fileSize) {
+        const chunkLen = Math.min(CHUNKED_UPLOAD_SLICE_BYTES, fileSize - offset);
+        const chunk = await readUploadChunk(handle, offset, chunkLen);
+        const isLast = offset + chunk.byteLength >= fileSize;
+        try {
+          lastRes = await fetch(uploadUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Length': String(chunk.byteLength),
+              'X-Goog-Upload-Offset': String(offset),
+              'X-Goog-Upload-Command': isLast ? 'upload, finalize' : 'upload',
+            },
+            body: new Uint8Array(chunk).buffer,
+          });
+        } catch (error) {
+          throw new TransientStageError(
+            `Gemini Files API chunk upload failed (network error): ${error instanceof Error ? error.message : String(error)}`,
+            error,
+            { provider: 'google', model: params.model },
+          );
+        }
+        if (!lastRes.ok) {
+          const rawText = await lastRes.text();
+          throwNormalizedGoogleHttpError({ status: lastRes.status, rawText, headers: lastRes.headers, model: params.model });
+        }
+        offset += chunk.byteLength;
+      }
+      finalUploadRes = lastRes!;
+    } finally {
+      await handle.close().catch(() => undefined);
+    }
+  }
+
+  const uploadRaw = await finalUploadRes.text();
+  if (!finalUploadRes.ok) {
+    throwNormalizedGoogleHttpError({
+      status: finalUploadRes.status,
+      rawText: uploadRaw,
+      headers: finalUploadRes.headers,
+      model: params.model,
+    });
+  }
+
+  const uploadParsed = JSON.parse(uploadRaw) as { file?: GeminiFileResource } & GeminiFileResource;
+  let resource: GeminiFileResource = uploadParsed.file ?? uploadParsed;
+  const fileName = resource.name;
+  if (!fileName || !resource.uri) {
+    throw new NonTransientStageError('Gemini Files API upload response is missing file name or URI.', undefined, {
+      provider: 'google',
+      model: params.model,
+    });
+  }
+
+  const pollIntervalMs = params.pollIntervalMs ?? DEFAULT_FILE_POLL_INTERVAL_MS;
+  const maxPollAttempts = params.maxPollAttempts ?? DEFAULT_FILE_POLL_MAX_ATTEMPTS;
+  const sleep = params.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+  try {
+    let attempts = 0;
+    while (resource.state === 'PROCESSING') {
+      if (attempts >= maxPollAttempts) {
+        throw new TransientStageError(
+          `Gemini Files API processing timed out for ${fileName} after ${attempts} poll attempts.`,
+          undefined,
+          { provider: 'google', model: params.model },
+        );
+      }
+      attempts += 1;
+      await sleep(pollIntervalMs);
+
+      const normalizedName = fileName.startsWith('files/') ? fileName : `files/${fileName}`;
+      const pollRes = await fetch(`${GEMINI_FILES_BASE_URL}/${normalizedName}`, {
+        method: 'GET',
+        headers: { 'x-goog-api-key': params.apiKey },
+      });
+      const pollRaw = await pollRes.text();
+      if (!pollRes.ok) {
+        throwNormalizedGoogleHttpError({ status: pollRes.status, rawText: pollRaw, headers: pollRes.headers, model: params.model });
+      }
+      const pollParsed = JSON.parse(pollRaw) as { file?: GeminiFileResource } & GeminiFileResource;
+      resource = pollParsed.file ?? pollParsed;
+    }
+
+    if (resource.state === 'FAILED') {
+      throw new NonTransientStageError(
+        `Gemini Files API failed to process ${fileName}: ${resource.error?.message ?? 'unknown processing error'}`,
+        undefined,
+        { provider: 'google', model: params.model },
+      );
+    }
+
+    return {
+      name: fileName,
+      uri: resource.uri ?? '',
+      mimeType: resource.mimeType ?? params.mediaType,
+    };
+  } catch (error) {
+    await deleteGeminiFile({ apiKey: params.apiKey, fileName });
+    throw error;
+  }
+}
+
+export async function deleteGeminiFile(params: { apiKey: string; fileName: string }): Promise<void> {
+  const normalizedName = params.fileName.startsWith('files/') ? params.fileName : `files/${params.fileName}`;
+  try {
+    const res = await fetch(`${GEMINI_FILES_BASE_URL}/${normalizedName}`, {
+      method: 'DELETE',
+      headers: { 'x-goog-api-key': params.apiKey },
+    });
+    if (!res.ok && res.status !== 404) {
+      console.warn(`[llm/google] Failed to delete ephemeral file ${normalizedName}: HTTP ${res.status}`);
+    }
+  } catch (error) {
+    console.warn(`[llm/google] Failed to delete ephemeral file ${normalizedName}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 export async function callGoogleGemini(params: {
   apiKey: string;
   model: string;
@@ -165,39 +471,12 @@ export async function callGoogleGemini(params: {
     const responseHeaders = extractHeaders(response.headers);
 
     if (!response.ok) {
-      let errorMessage = `HTTP ${response.status}`;
-      try {
-        const parsedError = JSON.parse(rawText) as GeminiResponseBody;
-        if (parsedError.error?.message) errorMessage = parsedError.error.message;
-      } catch {
-        // Keep HTTP status message when error body is not JSON.
-      }
-      const context: Record<string, unknown> = {
-        provider: 'google',
+      throwNormalizedGoogleHttpError({
+        status: response.status,
+        rawText,
+        headers: response.headers,
         model: params.model,
-        statusCode: response.status,
-        providerErrorMessage: errorMessage,
-        providerResponseBody: rawText,
-        ...(Object.keys(responseHeaders).length > 0 ? { responseHeaders } : {}),
-      };
-
-      if (response.status === 401 || response.status === 403) {
-        context.recoveryKind = 'provider_auth';
-        throw new NonTransientStageError(`LLM provider rejected our credentials: ${errorMessage}`, undefined, context);
-      }
-      if (response.status === 429) {
-        const detail = `${errorMessage} ${rawText}`.toLowerCase();
-        if (detail.includes('billing') || detail.includes('quota exceeded for metric')) {
-          context.recoveryKind = 'provider_capacity';
-          throw new NonTransientStageError(`LLM provider capacity exhausted: ${errorMessage}`, undefined, context);
-        }
-        context.recoveryKind = 'rate_limit_exhausted';
-        throw new TransientStageError(`LLM provider call failed (retryable): ${errorMessage}`, undefined, context);
-      }
-      if (response.status >= 500 || response.status === 408) {
-        throw new TransientStageError(`LLM provider call failed (retryable): ${errorMessage}`, undefined, context);
-      }
-      throw new NonTransientStageError(`LLM provider call failed: ${errorMessage}`, undefined, context);
+      });
     }
 
     const data = JSON.parse(rawText) as GeminiResponseBody;

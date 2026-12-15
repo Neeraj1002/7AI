@@ -7,7 +7,7 @@ import { normalizeToken } from '../video-generation/captions-ass';
 const execFileAsync = promisify(execFile);
 
 export type AudioDefect = {
-  kind: 'dropped_word' | 'proper_noun_mismatch' | 'chunk_join_clip';
+  kind: 'dropped_word' | 'proper_noun_mismatch' | 'chunk_join_clip' | 'audio_clipping' | 'silent_chunk';
   severity: 'warn' | 'fail';
   detail: string;
   timestampSec?: number;
@@ -90,7 +90,7 @@ export function checkAsrScriptIntelligibility(params: {
   if (droppedFraction > maxDrop) {
     defects.push({
       kind: 'dropped_word',
-      severity: droppedFraction > 0.45 ? 'fail' : 'warn',
+      severity: droppedFraction > 0.40 ? 'fail' : 'warn',
       detail: `${Math.round(droppedFraction * 100)}% of scripted words were missing from ASR transcript (threshold ${Math.round(maxDrop * 100)}%)`,
     });
   }
@@ -98,7 +98,9 @@ export function checkAsrScriptIntelligibility(params: {
   return defects;
 }
 
-export async function probeMeanVolumeDb(audioPath: string): Promise<number | null> {
+export async function probeVolumeStats(
+  audioPath: string,
+): Promise<{ meanVolumeDb: number | null; maxVolumeDb: number | null }> {
   try {
     const { stderr } = await execFileAsync(env.FFMPEG_PATH, [
       '-i',
@@ -109,32 +111,64 @@ export async function probeMeanVolumeDb(audioPath: string): Promise<number | nul
       'null',
       '-',
     ]);
-    const match = stderr.match(/mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/);
-    return match ? Number(match[1]) : null;
+    const meanMatch = stderr.match(/mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/);
+    const maxMatch = stderr.match(/max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/);
+    return {
+      meanVolumeDb: meanMatch ? Number(meanMatch[1]) : null,
+      maxVolumeDb: maxMatch ? Number(maxMatch[1]) : null,
+    };
   } catch {
-    return null;
+    return { meanVolumeDb: null, maxVolumeDb: null };
   }
+}
+
+export async function probeMeanVolumeDb(audioPath: string): Promise<number | null> {
+  const stats = await probeVolumeStats(audioPath);
+  return stats.meanVolumeDb;
 }
 
 export async function checkChunkJoinContinuity(params: {
   chunkPaths: string[];
   maxRmsJumpDb?: number;
+  hardRmsJumpDb?: number;
+  maxPeakDb?: number;
 }): Promise<AudioDefect[]> {
   const defects: AudioDefect[] = [];
-  if (params.chunkPaths.length < 2) return defects;
+  if (params.chunkPaths.length === 0) return defects;
   const maxJump = params.maxRmsJumpDb ?? 8.0;
-  const volumes = await Promise.all(params.chunkPaths.map((p) => probeMeanVolumeDb(p)));
-  for (let i = 1; i < volumes.length; i += 1) {
-    const prev = volumes[i - 1];
-    const curr = volumes[i];
-    if (prev === null || curr === null) continue;
-    const diff = Math.abs(curr - prev);
+  const hardJump = params.hardRmsJumpDb ?? 12.0;
+  const maxPeakDb = params.maxPeakDb ?? -0.05;
+  const statsList = await Promise.all(params.chunkPaths.map((p) => probeVolumeStats(p)));
+
+  for (let i = 0; i < statsList.length; i += 1) {
+    const curr = statsList[i];
+    if (curr.meanVolumeDb !== null && curr.meanVolumeDb < -50) {
+      defects.push({
+        kind: 'silent_chunk',
+        severity: 'fail',
+        chunkIndex: i,
+        detail: `Narration chunk ${i + 1} is effectively silent (mean volume ${curr.meanVolumeDb.toFixed(1)} dB)`,
+      });
+    }
+    if (curr.maxVolumeDb !== null && curr.maxVolumeDb >= maxPeakDb) {
+      defects.push({
+        kind: 'audio_clipping',
+        severity: 'fail',
+        chunkIndex: i,
+        detail: `Narration chunk ${i + 1} clips at ${curr.maxVolumeDb.toFixed(2)} dBFS (limit < ${maxPeakDb} dBFS)`,
+      });
+    }
+    if (i === 0) continue;
+    const prevMean = statsList[i - 1].meanVolumeDb;
+    const currMean = curr.meanVolumeDb;
+    if (prevMean === null || currMean === null) continue;
+    const diff = Math.abs(currMean - prevMean);
     if (diff > maxJump) {
       defects.push({
         kind: 'chunk_join_clip',
-        severity: 'warn',
+        severity: diff > hardJump ? 'fail' : 'warn',
         chunkIndex: i,
-        detail: `Loudness jump of ${diff.toFixed(1)} dB between narration chunks ${i} and ${i + 1} (limit ${maxJump.toFixed(1)} dB)`,
+        detail: `Loudness jump of ${diff.toFixed(1)} dB between narration chunks ${i} and ${i + 1} (warn > ${maxJump.toFixed(1)} dB, fail > ${hardJump.toFixed(1)} dB)`,
       });
     }
   }
@@ -145,6 +179,7 @@ export async function runAudioQa(params: {
   scriptText: string;
   transcriptWords: TranscriptSegment[];
   chunkPaths?: string[];
+  audioPath?: string;
 }): Promise<{ passed: boolean; defects: AudioDefect[] }> {
   const scriptDefects = checkAsrScriptIntelligibility({
     scriptText: params.scriptText,
@@ -153,7 +188,25 @@ export async function runAudioQa(params: {
   const joinDefects = params.chunkPaths?.length
     ? await checkChunkJoinContinuity({ chunkPaths: params.chunkPaths })
     : [];
-  const defects = [...scriptDefects, ...joinDefects];
+  const trackDefects: AudioDefect[] = [];
+  if (params.audioPath) {
+    const stats = await probeVolumeStats(params.audioPath);
+    if (stats.meanVolumeDb !== null && stats.meanVolumeDb < -45) {
+      trackDefects.push({
+        kind: 'silent_chunk',
+        severity: 'fail',
+        detail: `Audio track is effectively silent (mean volume ${stats.meanVolumeDb.toFixed(1)} dB)`,
+      });
+    }
+    if (stats.maxVolumeDb !== null && stats.maxVolumeDb >= -0.05) {
+      trackDefects.push({
+        kind: 'audio_clipping',
+        severity: 'fail',
+        detail: `Audio track clips digitally (max volume ${stats.maxVolumeDb.toFixed(2)} dBFS)`,
+      });
+    }
+  }
+  const defects = [...scriptDefects, ...joinDefects, ...trackDefects];
   return {
     passed: !defects.some((d) => d.severity === 'fail'),
     defects,
