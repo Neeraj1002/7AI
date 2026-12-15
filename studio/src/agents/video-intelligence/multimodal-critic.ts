@@ -12,6 +12,7 @@ import type { TranscriptSegment } from '../../media';
 import { buildMultimodalVideoCriticPrompt, buildReferenceTelemetryPrompt } from '../../prompts/system-prompts';
 import { summarizeEditorialCard } from '../video-generation/scene-mapping';
 import { audioTimelineProblem, probeAudioTimeline } from '../video-generation/audio-guards';
+import { measureIntegratedLufs } from '../video-generation/audio-mix';
 import { qualityProfileFor } from '../video-generation/quality-spec';
 import {
   CRITIC_DEFECT_SEVERITIES,
@@ -41,6 +42,10 @@ const execFileAsync = promisify(execFile);
 export const MULTIMODAL_LUFS_TARGET = -14;
 export const MULTIMODAL_LUFS_TOLERANCE = 1.5;
 export const MULTIMODAL_MAX_TRUE_PEAK_DB = -1.0;
+export const MIN_SFX_GAIN_DB = -18;
+export const MIN_SFX_SOURCE_LUFS = -26;
+export const MIN_SFX_EFFECTIVE_LUFS = -38;
+export const MIN_VIDEO_CLIP_PLAYBACK_RATE = 0.7;
 export const SINGLE_PASS_MAX_DURATION_SEC = 300;
 export const CHAPTER_CHUNK_MAX_DURATION_SEC = 240;
 export const DEFAULT_REVIEW_PROXY_THRESHOLD_BYTES = 500 * 1024 * 1024; // Encode 720p review proxy above 500 MB (or > 2 GB)
@@ -99,6 +104,8 @@ export type EvaluateExplainerVideoOptions = {
   narrationSeconds?: number;
   videoKind?: 'long' | 'short';
   enforceLongShotPacing?: boolean;
+  /** Enforce playbackRate >= 0.70 stretch bounds on video-clip beats (default true unless skipRenderSpecChecks). */
+  enforceVideoClipPacing?: boolean;
   /** Skip strict 7AI render spec gates (1080p/30fps/-14 LUFS/narration match) — used ONLY when calibrating external human reference YouTube downloads. */
   skipRenderSpecChecks?: boolean;
   /** Optional public YouTube URL to evaluate directly via Gemini fileUri without local .mp4 download. */
@@ -445,6 +452,120 @@ export async function runMultimodalDeterministicGate(
     }
   }
 
+  // SFX audibility check ($0): ensures SFX cues are normalized and mixed above the buried threshold
+  const rawSfxCues = Array.isArray(bible.renderedAssets?.sfxCues) ? bible.renderedAssets.sfxCues : [];
+  if (!options.skipRenderSpecChecks && rawSfxCues.length > 0) {
+    const loudnessCache = new Map<string, number | null>();
+    const sfxIssues: string[] = [];
+    for (const rawCue of rawSfxCues) {
+      const cue = rawCue as {
+        filePath?: unknown;
+        gainDb?: unknown;
+        timestampSec?: unknown;
+        kind?: unknown;
+        assetId?: unknown;
+      };
+      const filePath = typeof cue.filePath === 'string' && cue.filePath.trim() ? cue.filePath : undefined;
+      const gainDb = typeof cue.gainDb === 'number' && Number.isFinite(cue.gainDb) ? cue.gainDb : undefined;
+      const ts = typeof cue.timestampSec === 'number' && Number.isFinite(cue.timestampSec) ? cue.timestampSec : 0;
+      const label = String(cue.kind ?? cue.assetId ?? 'sfx');
+
+      let sourceRef: number | null = null;
+      if (filePath) {
+        if (loudnessCache.has(filePath)) {
+          sourceRef = loudnessCache.get(filePath)!;
+        } else {
+          const lufs = await measureIntegratedLufs(filePath).catch(() => null);
+          if (lufs !== null && Number.isFinite(lufs)) {
+            sourceRef = lufs;
+          } else {
+            const vol = await probeVolumeStats(filePath).catch(() => ({ meanVolumeDb: null, maxVolumeDb: null }));
+            sourceRef = vol.meanVolumeDb !== null && Number.isFinite(vol.meanVolumeDb) ? vol.meanVolumeDb : null;
+          }
+          loudnessCache.set(filePath, sourceRef);
+        }
+      }
+
+      const effectiveLufs =
+        sourceRef !== null && gainDb !== undefined ? Number((sourceRef + gainDb).toFixed(1)) : null;
+      const reasons: string[] = [];
+      if (gainDb !== undefined && gainDb < MIN_SFX_GAIN_DB) {
+        reasons.push(`gainDb=${gainDb} dB (< ${MIN_SFX_GAIN_DB} dB)`);
+      }
+      if (sourceRef !== null && sourceRef < MIN_SFX_SOURCE_LUFS) {
+        reasons.push(`source=${sourceRef.toFixed(1)} LUFS (< ${MIN_SFX_SOURCE_LUFS})`);
+      }
+      if (effectiveLufs !== null && effectiveLufs < MIN_SFX_EFFECTIVE_LUFS) {
+        reasons.push(`effective=${effectiveLufs.toFixed(1)} LUFS (< ${MIN_SFX_EFFECTIVE_LUFS})`);
+      }
+      if (reasons.length > 0) {
+        const msg = `SFX cue '${label}' at ${ts.toFixed(2)}s is too quiet/inaudible (${reasons.join(', ')})`;
+        sfxIssues.push(msg);
+        blockingDefects.push({
+          category: 'sfx_inaudible',
+          severity: 'blocking',
+          repairTarget: 'audio_line',
+          timestampSec: Number(ts.toFixed(2)),
+          detail: msg,
+        });
+      }
+    }
+    const sfxPassed = sfxIssues.length === 0;
+    checks.push({
+      name: 'sfx_audibility',
+      passed: sfxPassed,
+      detail: sfxPassed
+        ? `${rawSfxCues.length} SFX cue(s) within audible loudness & mix range`
+        : sfxIssues[0],
+    });
+  }
+
+  // Video-clip stretch pacing check ($0): ensures generative video-clip beats fit >= 0.70x playbackRate stretch
+  const shouldCheckVideoClipPacing = options.enforceVideoClipPacing ?? !options.skipRenderSpecChecks;
+  if (shouldCheckVideoClipPacing && options.sceneMapping?.scenes.length) {
+    const shotDurByBeatId = new Map<string, number>();
+    for (const rawAsset of bible.renderedAssets?.shotAssets ?? []) {
+      const a = rawAsset as { beatId?: unknown; durationSec?: unknown };
+      if (typeof a.beatId === 'string' && typeof a.durationSec === 'number' && a.durationSec > 0) {
+        shotDurByBeatId.set(a.beatId, a.durationSec);
+      }
+    }
+    const clipViolations: string[] = [];
+    let checkedClips = 0;
+    for (const scene of options.sceneMapping.scenes) {
+      if (scene.visualKind !== 'video-clip') continue;
+      const clipDur = scene.clipDurationSec ?? shotDurByBeatId.get(scene.sceneId);
+      if (clipDur === undefined || !Number.isFinite(clipDur) || clipDur <= 0) continue;
+      checkedClips += 1;
+      const beatDur = scene.endSec - scene.startSec;
+      const maxStretchSec = clipDur / MIN_VIDEO_CLIP_PLAYBACK_RATE;
+      if (beatDur > maxStretchSec + 0.05) {
+        const msg = `Video-clip beat '${scene.sceneId}' (${beatDur.toFixed(2)}s) exceeds 0.70x smooth stretch limit (${maxStretchSec.toFixed(2)}s for ${clipDur.toFixed(2)}s clip)`;
+        clipViolations.push(msg);
+        blockingDefects.push({
+          beatId: scene.sceneId,
+          chapterIndex: scene.chapterIndex,
+          timestampSec: Number(scene.startSec.toFixed(2)),
+          endSec: Number(scene.endSec.toFixed(2)),
+          category: 'video_clip_pacing',
+          severity: 'blocking',
+          repairTarget: 'video_clip',
+          detail: msg,
+        });
+      }
+    }
+    if (checkedClips > 0) {
+      const clipPacingPassed = clipViolations.length === 0;
+      checks.push({
+        name: 'video_clip_pacing',
+        passed: clipPacingPassed,
+        detail: clipPacingPassed
+          ? `${checkedClips} video-clip scene(s) within 0.70x playback stretch range`
+          : clipViolations[0],
+      });
+    }
+  }
+
   return {
     report: { passed: blockingDefects.length === 0, checks },
     blockingDefects,
@@ -611,6 +732,33 @@ function buildCriticUserPrompt(params: {
         2,
       ),
       '</reference-benchmark-priors>',
+    );
+  }
+
+  const windowSfxCues = (Array.isArray(params.bible.renderedAssets?.sfxCues)
+    ? params.bible.renderedAssets.sfxCues
+    : []
+  )
+    .map((raw) => raw as { timestampSec?: unknown; kind?: unknown; assetId?: unknown; gainDb?: unknown; placement?: unknown })
+    .filter(
+      (c) =>
+        typeof c.timestampSec === 'number' &&
+        Number.isFinite(c.timestampSec) &&
+        c.timestampSec >= params.timeOffsetSec - 0.1 &&
+        c.timestampSec <= params.timeOffsetSec + params.durationSec + 0.1,
+    )
+    .map((c) => ({
+      timestampSec: Number(Math.max(0, (c.timestampSec as number) - params.timeOffsetSec).toFixed(2)),
+      kind: String(c.kind ?? c.assetId ?? 'sfx'),
+      ...(typeof c.gainDb === 'number' ? { gainDb: c.gainDb } : {}),
+      ...(typeof c.placement === 'string' ? { placement: c.placement } : {}),
+    }));
+
+  if (windowSfxCues.length > 0) {
+    lines.push(
+      '<sfx-cues-context>',
+      JSON.stringify({ count: windowSfxCues.length, cues: windowSfxCues }, null, 2),
+      '</sfx-cues-context>',
     );
   }
 
@@ -834,11 +982,14 @@ export async function evaluateExplainerVideo(
       }
     }
 
+    const hasSfxPlan =
+      Array.isArray(bible.renderedAssets?.sfxCues) && bible.renderedAssets.sfxCues.length > 0;
     const system = buildMultimodalVideoCriticPrompt({
       direction: options.direction,
       visualStyle: bible.channelProfile.visual?.stylePrompt ?? null,
       visualNegativePrompt: bible.channelProfile.visual?.negativePrompt ?? null,
       hasBeatPlan: beatTimings.length > 0,
+      hasSfxPlan,
     });
 
     const singlePassMaxSec = options.singlePassMaxDurationSec ?? SINGLE_PASS_MAX_DURATION_SEC;

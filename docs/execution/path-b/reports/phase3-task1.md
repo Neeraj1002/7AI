@@ -148,3 +148,37 @@
       Tests  435 passed (435)
 ```
 - Zero channel-literal scan across `studio/src/` (excluding `*.test.ts`): `0` hits outside pre-existing `src/llm/canary.ts`.
+
+---
+
+## Addendum 2 (2026-12-15): Closing Multimodal Critic Blind Spots & Full Passing `B1` Replay
+
+### Fix 3 Applied (Critic Blind Spots)
+1. **$0 Deterministic Gates (`studio/src/agents/video-intelligence/multimodal-critic.ts`):**
+   - Added `sfx_audibility`: probes cached/rendered `sfxCues` loudness (`measureIntegratedLufs` with `probeVolumeStats` fallback) and blocks cues below audibility floors (`gainDb < -18`, `source < -26 LUFS`, or `effective < -38 LUFS`).
+   - Added `video_clip_pacing`: checks `video-clip` beats against `scene.clipDurationSec ?? shotAssets[beatId].durationSec` (`EvidenceSceneMapping.scenes` extended with `videoClipPath` / `clipDurationSec` in `evidence.ts`; `render.ts` exports `probedClipDurationSecBySceneId` -> written into `1.scene-mapping.json` by `benchmark-explainer.ts`) and blocks beats exceeding `clipDurationSec / 0.70` smooth `playbackRate` bounds. (`calibrate-critic.ts` keeps `enforceVideoClipPacing` opt-in for pre-Fix-1 historical `N8` clips.)
+2. **Critic Prompt Context & Rubric (`multimodal-critic.ts`, `studio/src/prompts/system-prompts.ts`, `multimodal-critic.test.ts`):**
+   - Added `<sfx-cues-context>` summary (count, clip-local timestamps, kind, gain, placement) to `buildCriticUserPrompt` and updated Rules 1 & 4 in `buildMultimodalVideoCriticPrompt` (zero channel literals) to flag motion-clip tail freezes / rewind loop snaps and missing/inaudible scheduled SFX.
+   - Added unit tests in `studio/src/agents/video-intelligence/multimodal-critic.test.ts` covering `sfx_audibility`, `video_clip_pacing`, `<sfx-cues-context>`, and prompt rules.
+
+### Final `$0.00` Replay & Passing Live `video_review` (`2026-12-15_05-08-29` -> `2026-12-15_05-16-41`)
+- **`$0.00` `--render-only` Replay (`2026-12-15_05-08-29`):**
+  - Rendered `180.4s` (`5409` frames, `1080p@30fps`), `47` beats, `9` ElevenLabs SFX cues (`$0.0000`), recording probed `clipDurationSec: 4` in `1.scene-mapping.json`.
+  - All **8/8** deterministic pre-gate checks passed (`ffprobe_stream` with `longestShotSeconds <= 7.5`, `ebur128_loudness` **`-14.0 LUFS`**, `ebur128_true_peak` **`-1.50 dBTP`**, `audio_timeline`, `audio_qa`, `technical_evidence`, `sfx_audibility`, and `video_clip_pacing`; `verdict: remotion_replay_pass`).
+  - Tail frames across `0:16` (`58.0s -> 58.8s`) and `1:14` (`122.5s -> 123.5s`) confirmed continuous forward motion with zero freeze or loop snap-back.
+- **Live Gemini `video_review` (`2026-12-15_05-16-41`, `evaluateExplainerVideo`, `$0.051535`):**
+  - `deterministicPassed: true` | **`verdict: pass` (`overallPass: true`)**
+  - Dimension scores: `hookPull: 9.5`, `visualNarrationSync: 9.5`, `visualConsistency: 9.8`, `motionQuality: 9.1`, `cardLegibility: 9.7`, `narrationProsody: 9.4`, `musicSfxBalance: 9.3`, `pacingVariety: 9.2`, `factualConsistency: 9.8`, `overallCoherence: 9.6`.
+  - Surfaced `0` blocking defects (`1` minor `acceptable` continuity note on outer culvert portals at `beat 1:14`).
+
+### Post-Final-Edit Verification
+```text
+> npm run typecheck                                        -> 0 errors
+> npm run lint                                             -> 0 errors, 0 warnings
+> npm run build                                            -> 0 errors
+> npx tsc --noEmit ... scripts/benchmark-explainer.ts scripts/calibrate-critic.ts -> 0 errors
+> npx vitest run src/remotion/ src/media/ src/agents/audio-director/ src/agents/video-generation/audio-craft.test.ts src/agents/video-intelligence/ src/llm/ src/types/production-bible.test.ts src/agents/prompt-goldens.test.ts src/channel-direction/presets.test.ts src/audio-bed/
+ Test Files  39 passed (39)
+      Tests  437 passed (437)
+```
+- Zero channel-literal scan across `studio/src/` (excluding `*.test.ts`): `0` hits outside pre-existing `src/llm/canary.ts`.

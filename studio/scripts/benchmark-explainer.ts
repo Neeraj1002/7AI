@@ -1781,6 +1781,11 @@ async function run(): Promise<void> {
               matchKind: timedBeats[idx].matchKind,
               imagePath: rs.assetPath,
               ...(rs.videoClipPath && { videoClipPath: rs.videoClipPath }),
+              ...(remotionRes.probedClipDurationSecBySceneId?.[rs.sceneId] !== undefined
+                ? { clipDurationSec: remotionRes.probedClipDurationSecBySceneId[rs.sceneId] }
+                : rs.clipDurationSec !== undefined
+                  ? { clipDurationSec: rs.clipDurationSec }
+                  : {}),
               ...(asset.contentHash && { imageSha256: asset.contentHash }),
               frameStart: rs.frameStart,
               frameEndExclusive: rs.frameStart + rs.frameCount,

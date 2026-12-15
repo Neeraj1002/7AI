@@ -514,6 +514,13 @@ export async function renderExplainerWithRemotion(
       throw new NonTransientStageError(`Remotion render audio check failed: ${audioProblem}`);
     }
 
+    const probedClipDurationSecBySceneId: Record<string, number> = {};
+    for (const rs of resolvedScenes) {
+      if (rs.clipDurationSec !== undefined) {
+        probedClipDurationSecBySceneId[rs.sceneId] = rs.clipDurationSec;
+      }
+    }
+
     const probedDuration = (await probeMediaDuration(params.outputPath)) ?? totalFrames / fps;
     return {
       videoPath: params.outputPath,
@@ -524,6 +531,7 @@ export async function renderExplainerWithRemotion(
       fps,
       renderDurationMs: Date.now() - startedAt,
       usedBedTracks,
+      ...(Object.keys(probedClipDurationSecBySceneId).length > 0 && { probedClipDurationSecBySceneId }),
     };
   } finally {
     await fsp.unlink(rawMp4Path).catch(() => undefined);

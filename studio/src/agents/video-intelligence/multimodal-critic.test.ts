@@ -688,3 +688,144 @@ describe('YouTube URL fileUri support & ReferenceBenchmarkProfile', () => {
     expect(sample.costUsd).toBe(0.032);
   });
 });
+
+describe('Deterministic sfx_audibility, video_clip_pacing, and <sfx-cues-context> (Fix 3)', () => {
+  it('blocks buried/inaudible SFX cues ($0) and passes calibrated audible SFX cues', async () => {
+    const mp4 = await makeTempMp4();
+    const quietBible = makeBible();
+    quietBible.renderedAssets!.sfxCues = [
+      {
+        kind: 'mechanism',
+        timestampSec: 12.5,
+        gainDb: -23,
+        filePath: '/tmp/quiet-sfx.mp3',
+      },
+    ];
+    mocks.probeVolumeStats.mockImplementation(async (targetPath: string) =>
+      targetPath === '/tmp/quiet-sfx.mp3'
+        ? { meanVolumeDb: -25, maxVolumeDb: -3 }
+        : { meanVolumeDb: -16, maxVolumeDb: -1.5 },
+    );
+
+    const blocked = await evaluateExplainerVideo(quietBible, mp4);
+    expect(mocks.callLLMJson).not.toHaveBeenCalled();
+    expect(blocked.verdict.overallPass).toBe(false);
+    expect(blocked.deterministic.checks.find((c) => c.name === 'sfx_audibility')?.passed).toBe(false);
+    expect(blocked.verdict.defects[0]).toMatchObject({
+      category: 'sfx_inaudible',
+      repairTarget: 'audio_line',
+      timestampSec: 12.5,
+    });
+
+    // Now test normalized/calibrated SFX (-14 LUFS/dB source, -14 dB gain -> -28 effective >= -38 floor)
+    const audibleBible = makeBible();
+    audibleBible.renderedAssets!.sfxCues = [
+      {
+        kind: 'reveal-swell',
+        timestampSec: 18.4,
+        gainDb: -14,
+        placement: 'speech-ducked',
+        filePath: '/tmp/norm-sfx.mp3',
+      },
+    ];
+    mocks.probeVolumeStats.mockResolvedValue({ meanVolumeDb: -16, maxVolumeDb: -1.5 });
+    mocks.callLLMJson.mockResolvedValueOnce({
+      ok: true,
+      failures: [],
+      calls: [{ model: 'gemini-3.8-flash', costUsd: '0.030000' }],
+      value: {
+        verdict: 'pass',
+        overallPass: true,
+        rationale: 'Audible SFX and crisp visuals.',
+        dimensionScores: {
+          hookPull: 9,
+          visualNarrationSync: 9,
+          visualConsistency: 9,
+          motionQuality: 9,
+          cardLegibility: 9,
+          narrationProsody: 9,
+          musicSfxBalance: 9,
+          pacingVariety: 9,
+          factualConsistency: 9,
+          overallCoherence: 9,
+        },
+        defects: [],
+      },
+    });
+
+    const passed = await evaluateExplainerVideo(audibleBible, mp4, { referenceProfile: null });
+    expect(passed.deterministic.checks.find((c) => c.name === 'sfx_audibility')?.passed).toBe(true);
+    expect(passed.verdict.overallPass).toBe(true);
+    const llmCall = mocks.callLLMJson.mock.calls[0][0];
+    expect(llmCall.system).toContain('<sfx-cues-context>');
+    expect(llmCall.system).toContain('final-frame tail freezes');
+    expect(llmCall.messages[0].content).toContain('<sfx-cues-context>');
+    expect(llmCall.messages[0].content).toContain('reveal-swell');
+  });
+
+  it('blocks video-clip beats exceeding 0.70x smooth playbackRate stretch limit with 0 LLM calls', async () => {
+    const mp4 = await makeTempMp4();
+    const bible = makeBible();
+    const overlongMapping = {
+      version: 1 as const,
+      fps: 30,
+      scenes: [
+        {
+          sceneId: 'b0-0',
+          chapterIndex: 0,
+          startSec: 0,
+          endSec: 6.4, // 6.4s on a 4.0s clip > 5.71s (4.0 / 0.70)
+          frameStart: 0,
+          frameEndExclusive: 192,
+          visualKind: 'video-clip',
+          clipDurationSec: 4.0,
+        },
+      ],
+    };
+
+    const res = await evaluateExplainerVideo(bible, mp4, { sceneMapping: overlongMapping });
+    expect(mocks.callLLMJson).not.toHaveBeenCalled();
+    expect(res.verdict.overallPass).toBe(false);
+    expect(res.deterministic.checks.find((c) => c.name === 'video_clip_pacing')?.passed).toBe(false);
+    expect(res.verdict.defects[0]).toMatchObject({
+      beatId: 'b0-0',
+      category: 'video_clip_pacing',
+      repairTarget: 'video_clip',
+    });
+
+    // Safe 5.35s beat on 4.0s clip (0.748x >= 0.70x) passes deterministic clip pacing
+    const safeMapping = {
+      ...overlongMapping,
+      scenes: [{ ...overlongMapping.scenes[0], endSec: 5.35, frameEndExclusive: 161 }],
+    };
+    mocks.callLLMJson.mockResolvedValueOnce({
+      ok: true,
+      failures: [],
+      calls: [{ model: 'gemini-3.8-flash', costUsd: '0.020000' }],
+      value: {
+        verdict: 'pass',
+        overallPass: true,
+        rationale: 'Clean.',
+        dimensionScores: {
+          hookPull: 9,
+          visualNarrationSync: 9,
+          visualConsistency: 9,
+          motionQuality: 9,
+          cardLegibility: 9,
+          narrationProsody: 9,
+          musicSfxBalance: 9,
+          pacingVariety: 9,
+          factualConsistency: 9,
+          overallCoherence: 9,
+        },
+        defects: [],
+      },
+    });
+    const safeRes = await evaluateExplainerVideo(bible, mp4, {
+      sceneMapping: safeMapping,
+      referenceProfile: null,
+    });
+    expect(safeRes.deterministic.checks.find((c) => c.name === 'video_clip_pacing')?.passed).toBe(true);
+    expect(safeRes.verdict.overallPass).toBe(true);
+  });
+});

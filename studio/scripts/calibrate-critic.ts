@@ -237,6 +237,7 @@ Notes:
       mutateBible: false,
       ...(entry.youtubeUrl ? { youtubeUrl: target } : {}),
       ...(sceneMapping ? { sceneMapping } : {}),
+      enforceVideoClipPacing: entry.expectedDefects.some((d) => d.category === 'video_clip_pacing'),
       skipRenderSpecChecks: entry.skipRenderSpecChecks ?? entry.kind === 'human_reference',
       retryGuard: makeRetryGuard(),
     });

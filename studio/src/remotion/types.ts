@@ -183,4 +183,5 @@ export type RenderExplainerWithRemotionResult = {
   fps: number;
   renderDurationMs: number;
   usedBedTracks: AudioBedTrack[];
+  probedClipDurationSecBySceneId?: Record<string, number>;
 };
