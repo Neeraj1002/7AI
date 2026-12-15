@@ -76,6 +76,7 @@ export type SfxGenerateParams = {
   kind?: SfxPromptKind;
   provider?: MediaProvider;
   model?: string;
+  cacheOnly?: boolean;
 };
 
 export type SfxGenerateResult = {

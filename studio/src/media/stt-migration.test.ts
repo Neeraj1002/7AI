@@ -236,5 +236,45 @@ describe('ElevenLabs TTS, Scribe STT, and SHA-256 SFX adapters', () => {
     expect(fallback.provider).toBe('procedural');
     expect(fallback.fallbackUsed).toBe(true);
     expect(fallback.costUsd).toBe('0.000000');
+
+    // Legacy un-normalized MP3 in cache (missing normVersion) gets normalized cleanly to -16 LUFS on hit
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const execFileAsync = promisify(execFile);
+    const { env } = await import('../config/env');
+    const measureMeanDb = async (p: string): Promise<number> => {
+      const { stderr } = await execFileAsync(env.FFMPEG_PATH, ['-hide_banner', '-i', p, '-af', 'volumedetect', '-f', 'null', '-']);
+      const m = /mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/i.exec(stderr);
+      return Number(m?.[1] ?? NaN);
+    };
+
+    const quietPrompt = 'quiet legacy cached sfx chime';
+    const quietHash = buildSfxCacheKey({
+      prompt: quietPrompt,
+      durationSeconds: 0.8,
+      model: 'eleven_text_to_sound_v2',
+    });
+    const quietMp3 = path.join(sfxCacheDir, `${quietHash}.mp3`);
+    const quietMeta = path.join(sfxCacheDir, `${quietHash}.json`);
+    await execFileAsync(env.FFMPEG_PATH, [
+      '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.8',
+      '-af', 'volume=-38dB', '-ar', '48000', '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '128k', quietMp3,
+    ]);
+    await fs.writeFile(quietMeta, JSON.stringify({ prompt: quietPrompt, durationSeconds: 0.8 }), 'utf8');
+
+    const beforeDb = await measureMeanDb(quietMp3);
+    expect(beforeDb).toBeLessThan(-35);
+
+    const upgraded = await generateElevenLabsSfx(
+      { prompt: quietPrompt, durationSeconds: 0.8 },
+      { apiKey: 'test-el-key', fetchFn: fetchFn as unknown as typeof fetch, sfxCacheDir },
+    );
+    expect(upgraded.cached).toBe(true);
+    expect(upgraded.costUsd).toBe('0.000000');
+    const afterDb = await measureMeanDb(upgraded.audioPath);
+    expect(afterDb).toBeGreaterThan(-20);
+    expect(afterDb).toBeLessThan(-12);
+    const savedMeta = JSON.parse(await fs.readFile(quietMeta, 'utf8')) as { normVersion?: number };
+    expect(savedMeta.normVersion).toBe(2);
   });
 });

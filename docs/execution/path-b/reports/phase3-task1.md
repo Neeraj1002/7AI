@@ -107,3 +107,44 @@
 
 - **P3-T1 Deliverables 1–4**: Complete and empirically verified live (`N7` `11/11` pass, `N8` `91.7%` defect recall / `100%` clip agreement, `ReferenceBenchmarkProfile` extracted, and combined `180s` `B1` Remotion + ElevenLabs/STT + AudioDirector + Multimodal Critic run verified under budget).
 - **Ready for Integration**: Ready for review (`gh pr ready 220`).
+
+
+---
+
+## Addendum (2026-12-15): Commodity Remotion Video-Clip Timing, SFX Mix Calibration & `$0.00` Path B `--render-only` Replay
+
+### Fixes Applied
+1. **Eliminated `video-clip` Tail Freeze / Snap-Back (`studio/src/remotion/`):**
+   - Updated `render.ts` (`resolveScenes`) to always probe actual MP4 duration via `probeMediaDuration(videoFile)` for `video-clip` and `stock-clip` scenes (never skipping probing when a requested duration like `4s` is pre-filled).
+   - Added `resolveSceneSequenceFrames`, `resolveVideoClipTiming`, and `resolveSfxCueFrames` in `studio/src/remotion/math.ts` (with unit tests in `studio/src/remotion/math.test.ts`):
+     - `ExplainerVideo.tsx` passes exact `sequenceDurationInFrames` (`seqFrames = frameCount + trailingOverlap`) to `SceneLayer.tsx`.
+     - `video-clip` (`generative-video`) stretches smoothly across `seqFrames` via `<OffthreadVideo playbackRate={Math.max(0.70, clipFrames / seqFrames)} />` instead of wrapping in `<Loop>` or freezing on the last frame (falling back to `<Loop>` only for `stock-clip` B-roll or holds exceeding `clipFrames / 0.70`).
+2. **Normalized & Recalibrated SFX Mix (`studio/src/media/`, `studio/src/agents/audio-director/`, `studio/src/remotion/`):**
+   - Updated `generateElevenLabsSfx` (`studio/src/media/elevenlabs-client.ts`) to FFmpeg `loudnorm=I=-16:TP=-1.5:LRA=7` normalize new and legacy cached (`normVersion !== 2`) SFX MP3s in-place (`$0.00` cache upgrade) and added `cacheOnly?: boolean` (`types.ts`, `client.ts`) for `$0.00` replay runs.
+   - Calibrated `sfxPromptForKind` `baseGainDb` to `-10` to `-12 dB` (`chapter-slate: -10`, `reveal-swell: -11`, `card-tick: -11`, `mechanism: -12`, `ambient-transition: -12`) and reduced `SPEECH_OVERLAP_DUCK_DB` from `-6` to `-3` in `studio/src/agents/audio-director/index.ts` (yielding `-10` to `-15 dB` effective cue gains), updated `audio-director.test.ts` and `stt-migration.test.ts`.
+   - Exported `ExplainerSfxCue` (`studio/src/remotion/types.ts`) and updated `render.ts` + `ExplainerVideo.tsx` (`resolveSfxCueFrames`) to honor actual cue `durationSeconds` instead of capping at `1.5s`.
+3. **Path B `visualPlan` + `renderedAssets` `--render-only` Replay (`studio/scripts/benchmark-explainer.ts`):**
+   - Extracted shared `renderPathBFromAssets` helper supporting `$0.00` `--render-only` replay of `bible.visualPlan`, `bible.renderedAssets`, `AudioDirector` SFX mix (`cacheOnly: true`), `chunkPaths`, and cached `narration-1.mp3`.
+   - Fixed `beatWords` boundary filtering (`w.startMs / 1000 < timedBeats[i + 1].startSec - 0.02`) in the trailing-silence rebalance pass so zero-duration words at the next beat's start boundary do not prevent rebalancing beats over `7.2s`.
+
+### Replay & Live Verification (`2026-12-15_04-45-49` -> `2026-12-15_04-53-51`)
+- **Clean `$0.00` `--render-only` Replay (`2026-12-15_04-45-49`):**
+  - Rendered `180.4s` (`5409` frames, `1080p@30fps`), `47` beats, `9` ElevenLabs SFX cues (`$0.0000`).
+  - All 6 deterministic pre-gate checks passed (`ffprobe_stream` `1920x1080@30fps 180.4s` with `longestShotSeconds <= 7.5`, `ebur128_loudness` **`-14.0 LUFS`**, `ebur128_true_peak` **`-1.50 dBTP`**, `audio_timeline`, `audio_qa`, `technical_evidence`; `verdict: remotion_replay_pass`).
+  - Verified all 4 cached ElevenLabs SFX MP3s upgraded in-place to `normVersion: 2` (`max_volume` `-1.6` to `-6.5 dBFS`, mixed at `-14` to `-15 dB`) and verified extracted frames across `0:16` (`55.0s -> 58.7s`, `0.896x` playback) and `1:14` (`119.0s -> 123.3s`, `0.727x` playback) advance smoothly without last-frame freeze or `<Loop>` snap-back.
+- **Live `video_review` (`2026-12-15_04-53-51`, `evaluateExplainerVideo`, `$0.031533`):**
+  - `deterministicPassed: true` | `verdict: surgical_fix` (`overallPass: false`)
+  - Dimension scores: `hookPull: 8.5`, `visualNarrationSync: 8.5`, `visualConsistency: 7.5`, `motionQuality: 5.5`, `cardLegibility: 9`, `narrationProsody: 8.5`, `musicSfxBalance: 8.5`, `pacingVariety: 8`, `factualConsistency: 8.5`, `overallCoherence: 7.8`.
+  - Surfaced 1 actionable blocking defect: the underlying generative fal.ai clip physics artifact in `beat 1:14` (`118.35s–123.70s`, `repairTarget: video_clip`, rubber-warped metro tunnel box & hallucinated margin culverts), while confirming `0:16`, static holds, cards, narration, and SFX/music mix (`8.5/10`) are clean.
+
+### Post-Addendum Checks
+```text
+> npm run typecheck                                        -> 0 errors
+> npm run lint                                             -> 0 errors, 0 warnings
+> npm run build                                            -> 0 errors
+> npx tsc --noEmit ... scripts/benchmark-explainer.ts scripts/calibrate-critic.ts -> 0 errors
+> npx vitest run src/remotion/ src/media/ src/agents/audio-director/ src/agents/video-generation/audio-craft.test.ts src/agents/video-intelligence/ src/llm/ src/types/production-bible.test.ts src/agents/prompt-goldens.test.ts src/channel-direction/presets.test.ts src/audio-bed/
+ Test Files  39 passed (39)
+      Tests  435 passed (435)
+```
+- Zero channel-literal scan across `studio/src/` (excluding `*.test.ts`): `0` hits outside pre-existing `src/llm/canary.ts`.

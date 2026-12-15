@@ -10,6 +10,7 @@ export {
   type ExplainerCompositionProps,
   type ExplainerDuckingWindow,
   type ExplainerSceneInput,
+  type ExplainerSfxCue,
   type ExplainerWordTiming,
   type RemotionVisualKind,
   type RenderExplainerWithRemotionParams,
@@ -28,9 +29,13 @@ export {
   haversineKm,
   layoutMapLabels,
   projectToMapViewport,
+  resolveSceneSequenceFrames,
+  resolveSfxCueFrames,
+  resolveVideoClipTiming,
   type FramingTransform,
   type MapLabelBox,
   type MapViewportBounds,
+  type VideoClipTiming,
 } from './math';
 
 export { renderExplainerWithRemotion } from './render';

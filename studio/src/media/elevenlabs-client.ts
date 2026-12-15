@@ -1,7 +1,8 @@
-import crypto from 'node:crypto';
+import crypto, { randomUUID } from 'node:crypto';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { env } from '../config/env';
 import { DATA_DIR } from '../config/paths';
 import { NonTransientStageError, TransientStageError } from '../run-pipeline/retry-with-backoff';
@@ -30,6 +31,47 @@ const ELEVENLABS_API_BASE = 'https://api.elevenlabs.io/v1';
 const DEFAULT_MEDIA_TMP_DIR = path.resolve(DATA_DIR, 'media-tmp');
 export const DEFAULT_SFX_CACHE_DIR = path.resolve(DATA_DIR, 'sfx-cache');
 const REQUEST_TIMEOUT_MS = 90_000;
+const SFX_NORM_VERSION = 2;
+const execFileAsync = promisify(execFile);
+
+/**
+ * Normalizes an ElevenLabs SFX MP3 to -16 LUFS (matching procedural SFX in
+ * `studio/src/audio-bed/sfx-manifest.ts`) via FFmpeg loudnorm so cues are not
+ * buried at -45 LUFS in the final -14 LUFS mix. Returns true if FFmpeg succeeded.
+ */
+async function normalizeSfxMp3InPlace(audioPath: string): Promise<boolean> {
+  const tmpNorm = `${audioPath}.${process.pid}.${Date.now()}.norm.mp3`;
+  try {
+    await execFileAsync(env.FFMPEG_PATH, [
+      '-y',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-i',
+      audioPath,
+      '-af',
+      'loudnorm=I=-16:TP=-1.5:LRA=7',
+      '-ar',
+      '48000',
+      '-ac',
+      '2',
+      '-c:a',
+      'libmp3lame',
+      '-b:a',
+      '128k',
+      tmpNorm,
+    ]);
+    const st = await fsPromises.stat(tmpNorm);
+    if (st.size > 0) {
+      await fsPromises.rename(tmpNorm, audioPath);
+      return true;
+    }
+    return false;
+  } catch {
+    await fsPromises.unlink(tmpNorm).catch(() => undefined);
+    return false;
+  }
+}
 
 export type ElevenLabsClientOptions = {
   apiKey?: string;
@@ -261,6 +303,7 @@ export async function generateElevenLabsSfx(
     durationSeconds?: number;
     promptInfluence?: number;
     model?: string;
+    cacheOnly?: boolean;
   },
   options: ElevenLabsClientOptions = {},
 ): Promise<SfxGenerateResult> {
@@ -279,7 +322,46 @@ export async function generateElevenLabsSfx(
   try {
     const stat = await fsPromises.stat(audioPath);
     if (stat.size > 0) {
-      const meta = JSON.parse(await fsPromises.readFile(metaPath, 'utf8')) as { durationSeconds?: number };
+      const meta = JSON.parse(await fsPromises.readFile(metaPath, 'utf8')) as {
+        prompt?: string;
+        model?: string;
+        durationSeconds?: number;
+        contentHash?: string;
+        normVersion?: number;
+      };
+      if (meta.normVersion !== SFX_NORM_VERSION) {
+        const normalized = await normalizeSfxMp3InPlace(audioPath);
+        let refreshedDur = meta.durationSeconds;
+        if (normalized) {
+          refreshedDur = await probeAudioSeconds(audioPath).catch(() => meta.durationSeconds);
+        }
+        await fsPromises
+          .writeFile(
+            metaPath,
+            JSON.stringify(
+              {
+                ...meta,
+                prompt: meta.prompt ?? params.prompt,
+                model: meta.model ?? model,
+                durationSeconds: refreshedDur ?? params.durationSeconds ?? 1.5,
+                contentHash,
+                normVersion: SFX_NORM_VERSION,
+              },
+              null,
+              2,
+            ),
+            'utf8',
+          )
+          .catch(() => undefined);
+        return {
+          audioPath,
+          durationSeconds: refreshedDur ?? params.durationSeconds ?? 1.5,
+          costUsd: '0.000000',
+          provider: 'elevenlabs',
+          cached: true,
+          contentHash,
+        };
+      }
       return {
         audioPath,
         durationSeconds: meta.durationSeconds ?? params.durationSeconds ?? 1.5,
@@ -291,6 +373,14 @@ export async function generateElevenLabsSfx(
     }
   } catch {
     // Cache miss; generate below.
+  }
+
+  if (params.cacheOnly) {
+    throw new NonTransientStageError('ElevenLabs SFX cache miss in cacheOnly replay mode', undefined, {
+      provider: 'elevenlabs',
+      model,
+      cacheMissOnly: true,
+    });
   }
 
   const apiKey = resolveApiKey(options.apiKey);
@@ -342,6 +432,7 @@ export async function generateElevenLabsSfx(
 
   const tmpAudio = `${audioPath}.${process.pid}.${Date.now()}.tmp`;
   await fsPromises.writeFile(tmpAudio, buffer);
+  await normalizeSfxMp3InPlace(tmpAudio);
   await fsPromises.rename(tmpAudio, audioPath);
 
   let measuredSec = durationSeconds ?? 1.5;
@@ -355,7 +446,11 @@ export async function generateElevenLabsSfx(
   const costUsd = (measuredSec * pricing.perSecondUsd).toFixed(6);
   await fsPromises.writeFile(
     metaPath,
-    JSON.stringify({ prompt: params.prompt, model, durationSeconds: measuredSec, contentHash }, null, 2),
+    JSON.stringify(
+      { prompt: params.prompt, model, durationSeconds: measuredSec, contentHash, normVersion: SFX_NORM_VERSION },
+      null,
+      2,
+    ),
     'utf8',
   );
 

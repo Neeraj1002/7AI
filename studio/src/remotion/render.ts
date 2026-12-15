@@ -310,8 +310,11 @@ export async function renderExplainerWithRemotion(
         const isVideo = s.visualKind === 'stock-clip' || s.visualKind === 'video-clip';
         const videoFile = s.videoClipPath ?? (isVideo ? s.assetPath : undefined);
         let clipDurationSec = s.clipDurationSec;
-        if (isVideo && videoFile && !clipDurationSec) {
-          clipDurationSec = await probeMediaDuration(videoFile);
+        if (isVideo && videoFile) {
+          const probedSec = await probeMediaDuration(videoFile);
+          if (probedSec !== undefined) {
+            clipDurationSec = probedSec;
+          }
         }
         const assetUrl = s.assetPath ? assetServer.register(s.assetPath) : undefined;
         const videoClipUrl = videoFile ? assetServer.register(videoFile) : undefined;
@@ -386,11 +389,17 @@ export async function renderExplainerWithRemotion(
       bedGainDb = voiceLufs !== null && bedLufs !== null ? computed : -15;
     }
 
-    const sfxCues = (params.sfxCues ?? []).map((cue) => ({
-      url: assetServer.register(cue.filePath),
-      startFrame: Math.max(0, Math.round((cue.delayMs / 1000) * fps)),
-      gainDb: cue.gainDb,
-    }));
+    const sfxCues = await Promise.all(
+      (params.sfxCues ?? []).map(async (cue) => {
+        const durationSeconds = cue.durationSeconds ?? (await probeMediaDuration(cue.filePath));
+        return {
+          url: assetServer.register(cue.filePath),
+          startFrame: Math.max(0, Math.round((cue.delayMs / 1000) * fps)),
+          gainDb: cue.gainDb,
+          ...(durationSeconds !== undefined && { durationSeconds }),
+        };
+      }),
+    );
 
     const primaryFontPath = path.resolve(DATA_DIR, 'fonts', 'Montserrat-ExtraBold.ttf');
     let primaryFontUrl: string | undefined;

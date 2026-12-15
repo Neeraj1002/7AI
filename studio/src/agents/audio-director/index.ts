@@ -90,7 +90,7 @@ const DEFAULT_MIN_COOLDOWN_SEC = 6;
 const DEFAULT_MAX_CUES_PER_MINUTE = 4;
 const MIN_SPEECH_GAP_SEC = 0.28;
 const GAP_SNAP_WINDOW_SEC = 0.48;
-const SPEECH_OVERLAP_DUCK_DB = -6;
+const SPEECH_OVERLAP_DUCK_DB = -3;
 
 const UNIT_EXPANSIONS: ReadonlyArray<{ pattern: RegExp; hint: string }> = [
   { pattern: /\bm³\/s\b|\bm3\/s\b/i, hint: 'cubic meters per second' },
@@ -410,28 +410,28 @@ function sfxPromptForKind(kind: SfxPromptKind, beat?: SfxCandidateBeat): {
       return {
         assetId: 'sfx-chapter-slate',
         prompt: 'Soft warm wooden mallet chime with gentle harmonic decay, documentary chapter transition',
-        baseGainDb: -15,
+        baseGainDb: -10,
         durationSeconds: 0.75,
       };
     case 'reveal-swell':
       return {
         assetId: 'sfx-reveal-swell',
         prompt: 'Subtle low warm analog documentary swell, understated tension lift without harshness',
-        baseGainDb: -16,
+        baseGainDb: -11,
         durationSeconds: 1.2,
       };
     case 'mechanism':
       return {
         assetId: 'sfx-mechanism',
         prompt: `Subtle restrained engineering mechanism sound cue: ${(beat?.spokenAnchor ?? 'precision valve movement').slice(0, 80)}`,
-        baseGainDb: -17,
+        baseGainDb: -12,
         durationSeconds: 0.9,
       };
     case 'ambient-transition':
       return {
         assetId: 'sfx-ambient-transition',
         prompt: 'Gentle air room-tone transition whoosh, very soft and clean',
-        baseGainDb: -18,
+        baseGainDb: -12,
         durationSeconds: 0.8,
       };
     case 'card-tick':
@@ -439,7 +439,7 @@ function sfxPromptForKind(kind: SfxPromptKind, beat?: SfxCandidateBeat): {
       return {
         assetId: 'sfx-card-tick',
         prompt: 'Crisp subtle paper-and-mechanical drafting tick, documentary diagram UI cue',
-        baseGainDb: -16,
+        baseGainDb: -11,
         durationSeconds: 0.5,
       };
   }
@@ -448,7 +448,7 @@ function sfxPromptForKind(kind: SfxPromptKind, beat?: SfxCandidateBeat): {
 /**
  * Schedules restrained SFX cues (<= 4 cues/min, >= 6s cooldown) synced to chapter transitions,
  * editorial cards, and mechanism/reveal beats. Automatically snaps cues into nearby speech gaps
- * when possible, or applies extra -6 dB ducking if overlapping active narration.
+ * when possible, or applies extra -3 dB ducking if overlapping active narration.
  */
 export function scheduleSpeechAwareSfxCues(params: {
   words: ReadonlyArray<TranscriptSegment>;

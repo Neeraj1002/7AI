@@ -2,7 +2,12 @@ import type { FocalBox, FramingMove } from '../agents/video-generation/framing';
 import type { AudioSilenceWindow } from '../agents/video-generation/audio-mix';
 import type { SrtCue } from '../agents/video-generation/subtitles-srt';
 import type { MapWaypoint } from '../editorial-cards/types';
-import type { ExplainerCaptionCue, ExplainerDuckingWindow, ExplainerWordTiming } from './types';
+import type {
+  ExplainerCaptionCue,
+  ExplainerDuckingWindow,
+  ExplainerWordTiming,
+  RemotionVisualKind,
+} from './types';
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -601,4 +606,63 @@ export function buildCaptionCuesForFrames(
       };
     })
     .filter((c) => c.lines.length > 0);
+}
+
+export function resolveSceneSequenceFrames(params: {
+  frameCount: number;
+  trailingOverlapFrames?: number;
+}): number {
+  return Math.max(1, Math.round(params.frameCount) + Math.max(0, Math.round(params.trailingOverlapFrames ?? 0)));
+}
+
+export type VideoClipTiming = {
+  clipFrames: number;
+  playbackRate: number;
+  needsLoop: boolean;
+};
+
+/**
+ * Resolves playback timing for video clips inside a Sequence window (`seqFrames`, including
+ * crossfade overlap frames). Forward physical-mechanism `video-clip` assets stretch smoothly
+ * down to `0.70x` instead of freezing on the last frame or looping back to T=0; continuous
+ * `stock-clip` B-roll or long holds beyond `clipFrames / 0.70` fall back to `<Loop>`.
+ */
+export function resolveVideoClipTiming(params: {
+  visualKind: RemotionVisualKind;
+  seqFrames: number;
+  fps: number;
+  clipDurationSec?: number;
+}): VideoClipTiming {
+  const seqFrames = Math.max(1, Math.round(params.seqFrames));
+  const safeFps = Math.max(1, params.fps);
+  const clipFrames =
+    params.clipDurationSec !== undefined && Number.isFinite(params.clipDurationSec) && params.clipDurationSec > 0
+      ? Math.max(1, Math.round(params.clipDurationSec * safeFps))
+      : seqFrames;
+
+  if (clipFrames >= seqFrames) {
+    return { clipFrames, playbackRate: 1, needsLoop: false };
+  }
+
+  if (params.visualKind === 'video-clip') {
+    const ratio = clipFrames / seqFrames;
+    if (ratio >= 0.7) {
+      return {
+        clipFrames,
+        playbackRate: Math.max(0.7, Number(ratio.toFixed(6))),
+        needsLoop: false,
+      };
+    }
+  }
+
+  return { clipFrames, playbackRate: 1, needsLoop: true };
+}
+
+export function resolveSfxCueFrames(durationSeconds: number | undefined, fps: number): number {
+  const safeFps = Math.max(1, fps);
+  const resolvedSec =
+    durationSeconds !== undefined && Number.isFinite(durationSeconds) && durationSeconds > 0
+      ? durationSeconds
+      : 1.5;
+  return Math.max(1, Math.round(safeFps * resolvedSec));
 }

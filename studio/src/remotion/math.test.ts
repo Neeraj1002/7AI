@@ -16,6 +16,9 @@ import {
   fitFontSize,
   layoutMapLabels,
   projectToMapViewport,
+  resolveSceneSequenceFrames,
+  resolveSfxCueFrames,
+  resolveVideoClipTiming,
 } from './math';
 
 describe('remotion math & layout', () => {
@@ -277,5 +280,46 @@ describe('remotion math & layout', () => {
     const overview = buildProjectedVectorMapLayers(overviewBounds);
     expect(overview.landPaths.length).toBeGreaterThan(0);
     expect(overview.hasCoastlineInView).toBe(true);
+  });
+
+  it('computes overlap sequence frames, video-clip playbackRate stretch, and SFX cue frame duration', () => {
+    const seqFrames = resolveSceneSequenceFrames({ frameCount: 160, trailingOverlapFrames: 5 });
+    expect(seqFrames).toBe(165);
+
+    // 4.0s (or 3.87s probed) generative clip inside 5.5s seqFrames slows smoothly without looping
+    const stretched = resolveVideoClipTiming({
+      visualKind: 'video-clip',
+      seqFrames,
+      fps: 30,
+      clipDurationSec: 3.87,
+    });
+    expect(stretched.clipFrames).toBe(116);
+    expect(stretched.needsLoop).toBe(false);
+    expect(stretched.playbackRate).toBeCloseTo(116 / 165, 4);
+    expect(stretched.playbackRate).toBeGreaterThanOrEqual(0.7);
+
+    // Falls back to loop only if scene exceeds clipFrames / 0.70 or if stock-clip B-roll
+    const tooLong = resolveVideoClipTiming({
+      visualKind: 'video-clip',
+      seqFrames: 185,
+      fps: 30,
+      clipDurationSec: 4.0,
+    });
+    expect(tooLong.needsLoop).toBe(true);
+    expect(tooLong.playbackRate).toBe(1);
+
+    const stockBroll = resolveVideoClipTiming({
+      visualKind: 'stock-clip',
+      seqFrames: 165,
+      fps: 30,
+      clipDurationSec: 4.0,
+    });
+    expect(stockBroll.needsLoop).toBe(true);
+    expect(stockBroll.playbackRate).toBe(1);
+
+    // Honors actual SFX cue durations instead of capping at 1.5s
+    expect(resolveSfxCueFrames(2.4, 30)).toBe(72);
+    expect(resolveSfxCueFrames(0.5, 30)).toBe(15);
+    expect(resolveSfxCueFrames(undefined, 30)).toBe(45);
   });
 });

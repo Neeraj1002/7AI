@@ -1,6 +1,11 @@
 import React from 'react';
 import { AbsoluteFill, Audio, Sequence, useVideoConfig } from 'remotion';
-import { computeBedVolumeAtFrame, dbToLinear } from './math';
+import {
+  computeBedVolumeAtFrame,
+  dbToLinear,
+  resolveSceneSequenceFrames,
+  resolveSfxCueFrames,
+} from './math';
 import type { ExplainerCompositionProps } from './types';
 import { CaptionsLayer } from './components/CaptionsLayer';
 import { SceneLayer } from './components/SceneLayer';
@@ -54,7 +59,10 @@ export const ExplainerVideo: React.FC<ExplainerCompositionProps> = ({
           !isLast && nextScene && !(nextScene.isChapterStart && nextScene.chapterTransitionIn === 'dip-to-black')
             ? defaultCrossfadeFrames
             : 0;
-        const seqFrames = Math.max(1, scene.frameCount + trailingOverlap);
+        const seqFrames = resolveSceneSequenceFrames({
+          frameCount: scene.frameCount,
+          trailingOverlapFrames: trailingOverlap,
+        });
 
         return (
           <Sequence
@@ -68,6 +76,7 @@ export const ExplainerVideo: React.FC<ExplainerCompositionProps> = ({
               width={width}
               height={height}
               crossfadeFrames={crossfade}
+              sequenceDurationInFrames={seqFrames}
             />
           </Sequence>
         );
@@ -139,7 +148,7 @@ export const ExplainerVideo: React.FC<ExplainerCompositionProps> = ({
           )}
 
           {(sfxCues ?? []).map((cue, idx) => {
-            const cueFrames = Math.max(1, Math.round(fps * 1.5));
+            const cueFrames = resolveSfxCueFrames(cue.durationSeconds, fps);
             if (cue.startFrame >= compFrames) return null;
             return (
               <Sequence
