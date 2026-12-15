@@ -1,0 +1,25 @@
+{
+  "id": "exp-chapter-chime-01",
+  "category": "explainer",
+  "kind": "chapter-slate",
+  "tags": [
+    "chapter-slate",
+    "chime",
+    "marimba"
+  ],
+  "specHash": "2067bc8bb50114f91ebd5560e6719fae861b43c114fb08deb38a82874f2088ae",
+  "prompt": "Clean warm wooden marimba chime single note with crisp airy harmonic decay, bright mid-range presence, dry studio recording, documentary chapter transition cue, no sub-bass rumble",
+  "promptInfluence": 0.65,
+  "durationSeconds": 0.6,
+  "model": "eleven_text_to_sound_v2",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "measuredLufs": -16.3,
+  "midBandMeanDb": -18.3,
+  "truePeakDb": -3.8,
+  "status": "ok",
+  "retriesUsed": 0,
+  "creditsEstimated": 32,
+  "createdAt": "2026-12-15T09:03:19.569Z"
+}

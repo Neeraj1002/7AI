@@ -1,6 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { listAvailableAudioBedTracks, pickDistinctChapterTracks, pickTrackByMood, pickTracksByMood } from './client';
-import { AUDIO_BED_MANIFEST } from './manifest';
+import {
+  assertMonetisableLicense,
+  listAvailableAudioBedTracks,
+  pickDistinctChapterTracks,
+  pickTrackByMood,
+  pickTrackByPresetAndMood,
+  pickTracksByMood,
+} from './client';
+import { AUDIO_BED_MANIFEST, PRESET_AUDIO_BED_SLOTS } from './manifest';
 import { MOOD_TAGS, type AudioBedTrack } from './types';
 
 // Sprint 2 Task 3 (F2) — the license gate is a manifest-integrity check
@@ -160,5 +167,59 @@ describe('pickTrackByMood', () => {
     expect(chapterPicks[1]?.moodTag).toBe('tense');
     expect(chapterPicks[2]).toBeNull();
     expect(chapterPicks[3]?.moodTag).toBe('calm');
+  });
+
+  it('prefers presetKey-matched tracks and falls back to untagged legacy tracks without leaking other presets', () => {
+    const legacyCalm = AUDIO_BED_MANIFEST.find((t) => t.id === 'calm-1')!;
+    const legacyUpbeat = AUDIO_BED_MANIFEST.find((t) => t.id === 'upbeat-1')!;
+    const explainerCalm = AUDIO_BED_MANIFEST.find((t) => t.id === 'exp-calm-02')!;
+    const kidsCalm: AudioBedTrack = {
+      ...legacyCalm,
+      id: 'kids-calm-01',
+      label: 'Kids Calm Track',
+      presetKeys: ['kids-explainer'],
+    };
+
+    const syntheticManifest: AudioBedTrack[] = [legacyCalm, legacyUpbeat, explainerCalm, kidsCalm];
+
+    const pickedExplainer = pickTrackByPresetAndMood(syntheticManifest, 'calm', {
+      presetKey: 'explainer',
+      seed: 'p-seed',
+    });
+    expect(pickedExplainer.id).toBe('exp-calm-02');
+
+    // No explainer-tagged upbeat track -> falls back to untagged legacy upbeat-1
+    const fallbackUpbeat = pickTrackByPresetAndMood(syntheticManifest, 'upbeat', {
+      presetKey: 'explainer',
+      seed: 'p-seed',
+    });
+    expect(fallbackUpbeat.id).toBe('upbeat-1');
+
+    // Different preset with no own tracks falls back to untagged legacyCalm, never kidsCalm or explainerCalm
+    const historyCalm = pickTrackByPresetAndMood(syntheticManifest, 'calm', {
+      presetKey: 'history',
+      seed: 'p-seed',
+    });
+    expect(historyCalm.id).toBe('calm-1');
+
+    const chapterPicks = pickDistinctChapterTracks({
+      chapterMoods: ['calm', 'upbeat', 'calm'],
+      presetKey: 'explainer',
+      seed: 'p-seed',
+      manifest: syntheticManifest,
+    });
+    expect(chapterPicks[0]?.id).toBe('exp-calm-02');
+    expect(chapterPicks[1]?.id).toBe('upbeat-1');
+    expect(chapterPicks[2]?.id).not.toBe('kids-calm-01');
+  });
+
+  it('has 3 distinct monetisable tracks per explainer mood (calm, mysterious, tense, inspirational)', () => {
+    for (const mood of ['calm', 'mysterious', 'tense', 'inspirational'] as const) {
+      const tracks = AUDIO_BED_MANIFEST.filter((t) => t.moodTag === mood);
+      expect(tracks).toHaveLength(3);
+    }
+    for (const track of [...AUDIO_BED_MANIFEST, ...PRESET_AUDIO_BED_SLOTS]) {
+      expect(() => assertMonetisableLicense(track)).not.toThrow();
+    }
   });
 });

@@ -1,0 +1,25 @@
+{
+  "id": "exp-card-tick-02",
+  "category": "explainer",
+  "kind": "card-tick",
+  "tags": [
+    "card-tick",
+    "editorial-card",
+    "toggle"
+  ],
+  "specHash": "c56ae521ba48dadf6f48e81115b35f0b0903855fd77bf0ecc705447db481693a",
+  "prompt": "Clean tactile analog toggle click on wood desk, crisp mid-high transient, minimalist infographic card pop sound, dry close-mic recording, bright crisp mid-high presence, zero sub-bass rumble",
+  "promptInfluence": 0.7,
+  "durationSeconds": 0.105,
+  "model": "eleven_text_to_sound_v2",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "measuredLufs": -70,
+  "midBandMeanDb": -18.4,
+  "truePeakDb": -2.3,
+  "status": "ok",
+  "retriesUsed": 1,
+  "creditsEstimated": 40,
+  "createdAt": "2026-12-15T09:03:37.585Z"
+}

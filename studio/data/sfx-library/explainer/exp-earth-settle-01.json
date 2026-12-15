@@ -1,0 +1,33 @@
+{
+  "id": "exp-earth-settle-01",
+  "category": "explainer",
+  "kind": "mechanism",
+  "tags": [
+    "mechanism",
+    "earth",
+    "stone",
+    "soil",
+    "ground",
+    "clay",
+    "rock",
+    "gravel",
+    "sand",
+    "sink",
+    "subsidence"
+  ],
+  "specHash": "9525abbc2934950d0e6b13fce15941dac6a4a7ddf116c5aa4bb14a8a81394f78",
+  "prompt": "Clear close-mic shifting dry gravel, sand grains, and muted stone settling shift with crisp mid-frequency grit texture, realistic documentary geology Foley, bright crisp mid-high presence, zero sub-bass rumble",
+  "promptInfluence": 0.6,
+  "durationSeconds": 0.87,
+  "model": "eleven_text_to_sound_v2",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "measuredLufs": -15.5,
+  "midBandMeanDb": -26.9,
+  "truePeakDb": -6,
+  "status": "needs_human_audition",
+  "retriesUsed": 1,
+  "creditsEstimated": 88,
+  "createdAt": "2026-12-15T09:03:51.836Z"
+}

@@ -10,6 +10,8 @@ export type AudioBedTrack = {
   filePath: string;
   label: string;
   durationSeconds?: number;
+  // Path B P3-T3: optional preset scoping (e.g. ['explainer'], ['kids-explainer']).
+  presetKeys?: readonly string[];
   // Optional N12 4+ minute track slots: scanned when present on disk, skipped cleanly when absent.
   optional?: boolean;
   // Required in practice for every real manifest entry — typed optional

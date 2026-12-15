@@ -1,0 +1,25 @@
+{
+  "id": "exp-reveal-riser-01",
+  "category": "explainer",
+  "kind": "reveal-swell",
+  "tags": [
+    "reveal-swell",
+    "riser",
+    "shimmer"
+  ],
+  "specHash": "fc159aa9829f4f087dcd4a058f532d203a16d1fb19da50163c37b9f73ec4768c",
+  "prompt": "Clean bowed-glass and airy brushed-cymbal riser swell building smoothly into crisp shimmer, 400Hz to 4kHz mid-high presence, dry documentary reveal cue, no sub-bass drone, bright crisp mid-high presence, zero sub-bass rumble",
+  "promptInfluence": 0.65,
+  "durationSeconds": 1.246,
+  "model": "eleven_text_to_sound_v2",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "measuredLufs": -14.8,
+  "midBandMeanDb": -26.8,
+  "truePeakDb": -6.7,
+  "status": "needs_human_audition",
+  "retriesUsed": 1,
+  "creditsEstimated": 104,
+  "createdAt": "2026-12-15T09:03:27.502Z"
+}

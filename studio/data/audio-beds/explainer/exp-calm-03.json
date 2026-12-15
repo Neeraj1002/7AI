@@ -1,0 +1,23 @@
+{
+  "id": "exp-calm-03",
+  "category": "explainer",
+  "moodTag": "calm",
+  "presetKeys": [
+    "explainer"
+  ],
+  "specHash": "71e61911f2e7d7f338038c4c534d77c56a350d3d0a19541507c396e6a8b64e8f",
+  "prompt": "Clean analytical engineering explainer background track, light marimba arpeggio with subtle brushed shaker rhythm and soft warm synth pad, 94 BPM, seamless loopable groove, sparse mid-range for clear voiceover, no vocals, no sudden drops",
+  "musicLengthMs": 90000,
+  "forceInstrumental": true,
+  "model": "music_v1",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "durationSeconds": 88.618,
+  "measuredLufs": -18.3,
+  "midBandMeanDb": -21.7,
+  "truePeakDb": -4.9,
+  "midTrackSilenceCount": 0,
+  "status": "ok",
+  "createdAt": "2026-12-15T09:04:42.166Z"
+}
