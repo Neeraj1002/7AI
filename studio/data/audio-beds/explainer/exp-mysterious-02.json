@@ -1,0 +1,23 @@
+{
+  "id": "exp-mysterious-02",
+  "category": "explainer",
+  "moodTag": "mysterious",
+  "presetKeys": [
+    "explainer"
+  ],
+  "specHash": "15d309f40bd817b7f2d79a21b8440edc457e8a91b98c9dc6f580909a54334436",
+  "prompt": "Curious investigative documentary underscore, soft pizzicato strings and restrained glass-harp harmonics over gentle warm bass pulse, 84 BPM, intriguing wonder without horror, uncluttered vocal pocket, seamless loop, no vocals",
+  "musicLengthMs": 90000,
+  "forceInstrumental": true,
+  "model": "music_v1",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "durationSeconds": 89.72,
+  "measuredLufs": -17.7,
+  "midBandMeanDb": -23.9,
+  "truePeakDb": -2.2,
+  "midTrackSilenceCount": 0,
+  "status": "ok",
+  "createdAt": "2026-12-15T09:04:57.952Z"
+}

@@ -1,0 +1,23 @@
+{
+  "id": "exp-tense-03",
+  "category": "explainer",
+  "moodTag": "tense",
+  "presetKeys": [
+    "explainer"
+  ],
+  "specHash": "566f12e492dee55b509fafd95865d2ab3165e5ec177df66adcb7bd56cc1ac2f0",
+  "prompt": "Measured structural-failure tension bed, soft rhythmic string tremolo pulses and steady subtle percussion tick, 96 BPM, suspenseful analytical mood, uncluttered mid-range leaving narration intelligible, seamless loop, no vocals",
+  "musicLengthMs": 90000,
+  "forceInstrumental": true,
+  "model": "music_v1",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "durationSeconds": 89.639,
+  "measuredLufs": -18.5,
+  "midBandMeanDb": -24.5,
+  "truePeakDb": -1.8,
+  "midTrackSilenceCount": 0,
+  "status": "ok",
+  "createdAt": "2026-12-15T09:06:01.638Z"
+}

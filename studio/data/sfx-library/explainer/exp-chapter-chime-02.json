@@ -1,0 +1,25 @@
+{
+  "id": "exp-chapter-chime-02",
+  "category": "explainer",
+  "kind": "chapter-slate",
+  "tags": [
+    "chapter-slate",
+    "chime",
+    "glass-bell"
+  ],
+  "specHash": "083bcf881a0220f3510d9f89b9b0397fcf65e20ec039fb485608f45e1ee1e733",
+  "prompt": "Crisp soft glass-bell harmonic ding with smooth short decay, warm mid-high clarity, dry close-mic studio recording, modern documentary section marker, no harsh metallic ring, bright crisp mid-high presence, zero sub-bass rumble",
+  "promptInfluence": 0.65,
+  "durationSeconds": 0.406,
+  "model": "eleven_text_to_sound_v2",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "measuredLufs": -16.2,
+  "midBandMeanDb": -18.8,
+  "truePeakDb": -7.8,
+  "status": "ok",
+  "retriesUsed": 1,
+  "creditsEstimated": 64,
+  "createdAt": "2026-12-15T09:03:23.980Z"
+}

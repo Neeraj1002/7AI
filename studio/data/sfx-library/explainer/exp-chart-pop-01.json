@@ -1,0 +1,28 @@
+{
+  "id": "exp-chart-pop-01",
+  "category": "explainer",
+  "kind": "card-tick",
+  "tags": [
+    "chart-pop",
+    "stat-chart",
+    "chart",
+    "stat",
+    "timeline",
+    "card-tick"
+  ],
+  "specHash": "8f1797e0133fbdcc74a0e22cc3a43048172e0db8d68083645e8cfda23cbed846",
+  "prompt": "Clean crisp hollow wood-block pop for animated data bar appearance, bright friendly mid-range transient, dry close-mic UI Foley",
+  "promptInfluence": 0.65,
+  "durationSeconds": 0.344,
+  "model": "eleven_text_to_sound_v2",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "measuredLufs": -70,
+  "midBandMeanDb": -19.5,
+  "truePeakDb": -2.3,
+  "status": "ok",
+  "retriesUsed": 0,
+  "creditsEstimated": 20,
+  "createdAt": "2026-12-15T09:03:42.906Z"
+}

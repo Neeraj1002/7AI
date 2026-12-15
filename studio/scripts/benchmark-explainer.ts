@@ -1990,24 +1990,51 @@ async function run(): Promise<void> {
         });
         const scheduledSfxCues = scheduleSpeechAwareSfxCues({
           words: input.validatedWords,
-          beats: remotionScenes.map((rs, idx) => ({
-            beatId: rs.sceneId,
-            chapterIndex: rs.chapterIndex,
-            startSec: rs.startSec,
-            endSec: rs.endSec,
-            visualStrategy: visualPlan.beats[idx]?.visualStrategy,
-            pacingIntent: visualPlan.beats[idx]?.pacingIntent,
-            purpose: visualPlan.beats[idx]?.purpose,
-            spokenAnchor: visualPlan.beats[idx]?.spokenAnchor,
-            sfxHint: visualPlan.beats[idx]?.sfxHint,
-          })),
+          beats: remotionScenes.map((rs, idx) => {
+            const cardSpec = visualPlan.beats[idx]?.cardSpec as { kind?: unknown } | undefined;
+            return {
+              beatId: rs.sceneId,
+              chapterIndex: rs.chapterIndex,
+              startSec: rs.startSec,
+              endSec: rs.endSec,
+              visualStrategy: visualPlan.beats[idx]?.visualStrategy,
+              pacingIntent: visualPlan.beats[idx]?.pacingIntent,
+              purpose: visualPlan.beats[idx]?.purpose,
+              spokenAnchor: visualPlan.beats[idx]?.spokenAnchor,
+              sfxHint: visualPlan.beats[idx]?.sfxHint,
+              ...(typeof cardSpec?.kind === 'string' && { cardKind: cardSpec.kind }),
+            };
+          }),
           chapterTransitions,
           silenceWindows,
           totalDurationSec: input.narrationDurationSeconds,
+          presetKey: config.direction.presetKey,
+          seed: runTag,
         });
         const resolvedSfxCues: Array<{ filePath: string; delayMs: number; gainDb: number; durationSeconds: number }> = [];
         const persistedSfxCues: Array<Record<string, unknown>> = [];
         for (const cue of scheduledSfxCues) {
+          if (cue.filePath) {
+            resolvedSfxCues.push({
+              filePath: cue.filePath,
+              delayMs: Math.round(cue.timestampSec * 1000),
+              gainDb: cue.gainDb,
+              durationSeconds: cue.durationSeconds,
+            });
+            persistedSfxCues.push({
+              assetId: cue.assetId,
+              kind: cue.kind,
+              timestampSec: cue.timestampSec,
+              gainDb: cue.gainDb,
+              durationSeconds: cue.durationSeconds,
+              placement: cue.placement,
+              provider: 'curated-library',
+              cached: true,
+              filePath: cue.filePath,
+              reason: cue.reason,
+            });
+            continue;
+          }
           const sfxRes = await generateSfx({
             prompt: cue.prompt,
             kind: cue.kind,

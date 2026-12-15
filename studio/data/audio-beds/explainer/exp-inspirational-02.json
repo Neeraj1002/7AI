@@ -1,0 +1,23 @@
+{
+  "id": "exp-inspirational-02",
+  "category": "explainer",
+  "moodTag": "inspirational",
+  "presetKeys": [
+    "explainer"
+  ],
+  "specHash": "a71cf31aeaef3dd2b76d8be1a0b7ef49e87e6dc2b9b7f1bd959b500443a7ded0",
+  "prompt": "Uplifting problem-solved documentary underscore, warm acoustic guitar harmonics, soft marimba chords, and gentle forward percussion pulse, 98 BPM, hopeful grounded engineering triumph, never cheesy or overly loud, voiceover-safe mid-range, seamless loop, no vocals",
+  "musicLengthMs": 90000,
+  "forceInstrumental": true,
+  "model": "music_v1",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "durationSeconds": 89.221,
+  "measuredLufs": -18.2,
+  "midBandMeanDb": -23.1,
+  "truePeakDb": -7.6,
+  "midTrackSilenceCount": 0,
+  "status": "ok",
+  "createdAt": "2026-12-15T09:06:19.922Z"
+}

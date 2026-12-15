@@ -1,0 +1,27 @@
+{
+  "id": "exp-map-ping-01",
+  "category": "explainer",
+  "kind": "card-tick",
+  "tags": [
+    "map-ping",
+    "map-route",
+    "map",
+    "route",
+    "card-tick"
+  ],
+  "specHash": "b3ff42b2e753d99a47ff99720a94893ef93bc60335fa8f513bdc6d8008894ff4",
+  "prompt": "Clean crystalline radar map pin ping, focused mid-high tonal blip with tidy short tail, dry documentary cartography cue, no harsh beep, bright crisp mid-high presence, zero sub-bass rumble",
+  "promptInfluence": 0.65,
+  "durationSeconds": 0.6,
+  "model": "eleven_text_to_sound_v2",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "measuredLufs": -15,
+  "midBandMeanDb": -33.3,
+  "truePeakDb": -2.1,
+  "status": "needs_human_audition",
+  "retriesUsed": 1,
+  "creditsEstimated": 48,
+  "createdAt": "2026-12-15T09:03:41.356Z"
+}

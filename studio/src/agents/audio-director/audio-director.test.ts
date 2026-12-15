@@ -281,4 +281,71 @@ describe('AudioDirector (P2-T3)', () => {
     expect(revealCues[0]?.placement).toBe('speech-gap');
     expect(revealCues[0]?.timestampSec).toBeCloseTo(0.94, 2);
   });
+
+  it('resolves curated explainer SFX library at $0.00, rotates variants, and falls back to live SFX only for unmatched bespoke hints', () => {
+    const words = [
+      { text: 'Intro', startMs: 100, endMs: 400 },
+      { text: 'Chart', startMs: 15000, endMs: 15500 },
+      { text: 'Next', startMs: 30000, endMs: 30500 },
+    ];
+    const cues = scheduleSpeechAwareSfxCues({
+      words,
+      presetKey: 'explainer',
+      seed: 'lib-test',
+      beats: [
+        {
+          beatId: 'b-map',
+          chapterIndex: 0,
+          startSec: 1.0,
+          endSec: 5.0,
+          visualStrategy: 'editorial-card',
+          cardKind: 'map-route',
+          spokenAnchor: 'basin route',
+        },
+        {
+          beatId: 'b-tick-1',
+          chapterIndex: 0,
+          startSec: 10.0,
+          endSec: 14.0,
+          visualStrategy: 'editorial-card',
+          spokenAnchor: 'data card one',
+        },
+        {
+          beatId: 'b-tick-2',
+          chapterIndex: 1,
+          startSec: 19.0,
+          endSec: 23.0,
+          visualStrategy: 'editorial-card',
+          spokenAnchor: 'data card two',
+        },
+        {
+          beatId: 'b-bespoke',
+          chapterIndex: 1,
+          startSec: 28.0,
+          endSec: 32.0,
+          visualStrategy: 'generative-video',
+          spokenAnchor: 'custom horn',
+          sfxHint: 'vintage brass foghorn blast over harbour',
+        },
+      ],
+      chapterTransitions: [{ chapterIndex: 0, startSec: 0 }],
+      totalDurationSec: 60,
+    });
+
+    const mapCue = cues.find((c) => c.reason.includes('b-map'));
+    expect(mapCue?.source).toBe('library');
+    expect(mapCue?.assetId).toBe('exp-map-ping-01');
+    expect(mapCue?.filePath).toBeTruthy();
+
+    const tick1 = cues.find((c) => c.reason.includes('b-tick-1'));
+    const tick2 = cues.find((c) => c.reason.includes('b-tick-2'));
+    expect(tick1?.source).toBe('library');
+    expect(tick2?.source).toBe('library');
+    expect(tick1?.assetId).not.toBe(tick2?.assetId);
+
+    const bespoke = cues.find((c) => c.reason.includes('b-bespoke'));
+    expect(bespoke?.source).toBe('live');
+    expect(bespoke?.filePath).toBeUndefined();
+    expect(bespoke?.prompt).toContain('foghorn');
+  });
 });

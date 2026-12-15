@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { NonTransientStageError } from '../run-pipeline/retry-with-backoff';
-import { AUDIO_BED_MANIFEST, AUDIO_BEDS_DIR, OPTIONAL_LONG_AUDIO_BED_SLOTS } from './manifest';
+import { AUDIO_BED_MANIFEST, AUDIO_BEDS_DIR, OPTIONAL_LONG_AUDIO_BED_SLOTS, PRESET_AUDIO_BED_SLOTS } from './manifest';
 import { MOOD_TAGS, type AudioBedTrack, type MoodTag } from './types';
 
 function deterministicIndex(seed: string, length: number): number {
@@ -12,9 +12,18 @@ function deterministicIndex(seed: string, length: number): number {
 
 export type PickTrackOptions = {
   seed?: string;
+  presetKey?: string | null;
   excludeLabels?: string[];
   excludeTrackIds?: string[];
 };
+
+function filterTracksByPreset(tracks: AudioBedTrack[], presetKey?: string | null): AudioBedTrack[] {
+  const normalized = presetKey?.trim();
+  if (!normalized) return tracks;
+  const matched = tracks.filter((t) => t.presetKeys?.includes(normalized));
+  if (matched.length > 0) return matched;
+  return tracks.filter((t) => !t.presetKeys || t.presetKeys.length === 0);
+}
 
 function validateTrack(track: AudioBedTrack, moodTag: MoodTag): AudioBedTrack {
   if (!track.license) {
@@ -45,6 +54,23 @@ export function pickTrackByMood(
   const pool = filtered.length > 0 ? filtered : candidates;
   const index = options?.seed ? deterministicIndex(`${moodTag}:${options.seed}`, pool.length) : 0;
   return validateTrack(pool[index], moodTag);
+}
+
+export function pickTrackByPresetAndMood(
+  manifest: AudioBedTrack[],
+  moodTag: MoodTag,
+  options?: PickTrackOptions,
+): AudioBedTrack {
+  const availableForMood = manifest.filter(
+    (t) => t.moodTag === moodTag && (!t.optional || fs.existsSync(t.filePath)),
+  );
+  const scoped = filterTracksByPreset(availableForMood, options?.presetKey);
+  if (scoped.length === 0) {
+    throw new NonTransientStageError(
+      `No audio-bed track found for mood '${moodTag}'${options?.presetKey ? ` (preset '${options.presetKey}')` : ''} in the manifest`,
+    );
+  }
+  return pickTrackByMood(scoped, moodTag, options);
 }
 
 export function assertMonetisableLicense(track: AudioBedTrack): void {
@@ -108,11 +134,13 @@ function loadExtraAudioBedManifest(bedsDir = AUDIO_BEDS_DIR): AudioBedTrack[] {
  */
 export function listAvailableAudioBedTracks(options?: {
   moodTag?: MoodTag;
+  presetKey?: string | null;
   manifest?: AudioBedTrack[];
   bedsDir?: string;
 }): AudioBedTrack[] {
   const base = options?.manifest ?? [
     ...AUDIO_BED_MANIFEST,
+    ...PRESET_AUDIO_BED_SLOTS,
     ...OPTIONAL_LONG_AUDIO_BED_SLOTS,
     ...loadExtraAudioBedManifest(options?.bedsDir),
   ];
@@ -138,8 +166,9 @@ export function listAvailableAudioBedTracks(options?: {
     }
   }
 
+  const scoped = options?.presetKey ? filterTracksByPreset(available, options.presetKey) : available;
   // Prefer longer 4+ minute tracks first when multiple tracks exist for a mood.
-  return available.sort((a, b) => (b.durationSeconds ?? 0) - (a.durationSeconds ?? 0));
+  return scoped.sort((a, b) => (b.durationSeconds ?? 0) - (a.durationSeconds ?? 0));
 }
 
 export function pickTracksByMood(
@@ -167,12 +196,14 @@ export function pickTracksByMood(
 export function pickDistinctChapterTracks(params: {
   chapterMoods: Array<MoodTag | 'none'>;
   seed?: string;
+  presetKey?: string | null;
   manifest?: AudioBedTrack[];
 }): Array<AudioBedTrack | null> {
   const poolSource = params.manifest
     ? params.manifest.filter((t) => (!t.optional || fs.existsSync(t.filePath)) && Boolean(t.license))
     : listAvailableAudioBedTracks();
 
+  const normalizedPreset = params.presetKey?.trim() || undefined;
   const resolved: Array<AudioBedTrack | null> = [];
   let prevTrackKey: string | undefined;
 
@@ -184,12 +215,33 @@ export function pickDistinctChapterTracks(params: {
     }
 
     const moodTracks = poolSource.filter((t) => t.moodTag === mood);
-    const fallbackTracks = moodTracks.length > 0 ? moodTracks : pickTracksByMood(AUDIO_BED_MANIFEST, mood, { seed: params.seed });
+    let scopedTracks: AudioBedTrack[];
+    if (normalizedPreset) {
+      const presetMatched = moodTracks.filter((t) => t.presetKeys?.includes(normalizedPreset));
+      const untagged = moodTracks.filter((t) => !t.presetKeys || t.presetKeys.length === 0);
+      if (presetMatched.length > 0) {
+        const nonRepeatingPreset = presetMatched.filter((t) => (t.id ?? t.label) !== prevTrackKey);
+        scopedTracks = nonRepeatingPreset.length > 0 ? presetMatched : untagged.length > 0 ? untagged : presetMatched;
+      } else {
+        scopedTracks = untagged;
+      }
+    } else {
+      scopedTracks = moodTracks;
+    }
+
+    const fallbackTracks =
+      scopedTracks.length > 0
+        ? scopedTracks
+        : pickTracksByMood(
+            filterTracksByPreset(AUDIO_BED_MANIFEST, normalizedPreset),
+            mood,
+            { seed: params.seed },
+          );
     const nonRepeating = fallbackTracks.filter((t) => (t.id ?? t.label) !== prevTrackKey);
     const pool = nonRepeating.length > 0 ? nonRepeating : fallbackTracks;
 
     const idx = params.seed
-      ? deterministicIndex(`${mood}:${ci}:${params.seed}`, pool.length)
+      ? deterministicIndex(`${normalizedPreset ?? 'default'}:${mood}:${ci}:${params.seed}`, pool.length)
       : ci % pool.length;
     const chosen = pool[idx];
     validateTrack(chosen, chosen.moodTag);
@@ -201,14 +253,17 @@ export function pickDistinctChapterTracks(params: {
   return resolved;
 }
 
-export function pickAudioBedTracks(moodTag: MoodTag, options?: { seed?: string }): AudioBedTrack[] {
-  const discovered = listAvailableAudioBedTracks({ moodTag });
-  const pool = discovered.length > 0 ? discovered : AUDIO_BED_MANIFEST;
+export function pickAudioBedTracks(
+  moodTag: MoodTag,
+  options?: { seed?: string; presetKey?: string | null },
+): AudioBedTrack[] {
+  const discovered = listAvailableAudioBedTracks({ moodTag, presetKey: options?.presetKey });
+  const pool = discovered.length > 0 ? discovered : filterTracksByPreset(AUDIO_BED_MANIFEST, options?.presetKey);
   return pickTracksByMood(pool, moodTag, options);
 }
 
 export function pickAudioBedTrack(moodTag: MoodTag, options?: PickTrackOptions): AudioBedTrack {
-  const discovered = listAvailableAudioBedTracks({ moodTag });
-  const pool = discovered.length > 0 ? discovered : AUDIO_BED_MANIFEST;
-  return pickTrackByMood(pool, moodTag, options);
+  const discovered = listAvailableAudioBedTracks({ moodTag, presetKey: options?.presetKey });
+  const pool = discovered.length > 0 ? discovered : filterTracksByPreset(AUDIO_BED_MANIFEST, options?.presetKey);
+  return pickTrackByPresetAndMood(pool, moodTag, options);
 }

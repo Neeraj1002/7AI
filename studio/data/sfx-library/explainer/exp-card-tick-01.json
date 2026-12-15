@@ -1,0 +1,25 @@
+{
+  "id": "exp-card-tick-01",
+  "category": "explainer",
+  "kind": "card-tick",
+  "tags": [
+    "card-tick",
+    "editorial-card",
+    "click"
+  ],
+  "specHash": "efad7896d305557f804cf839fd24b844aa10dfc20a2e7baa161b56e43292b67f",
+  "prompt": "Crisp dry mechanical drafting pencil tap and soft fine paper flick, clean high-frequency editorial UI click, close-mic studio recording, no reverb, bright crisp mid-high presence, zero sub-bass rumble",
+  "promptInfluence": 0.7,
+  "durationSeconds": 0.071,
+  "model": "eleven_text_to_sound_v2",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "measuredLufs": -70,
+  "midBandMeanDb": -31.2,
+  "truePeakDb": -2.2,
+  "status": "needs_human_audition",
+  "retriesUsed": 1,
+  "creditsEstimated": 40,
+  "createdAt": "2026-12-15T09:03:32.910Z"
+}

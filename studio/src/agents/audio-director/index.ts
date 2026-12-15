@@ -1,7 +1,9 @@
 import type { DirectionPresetKey } from '../../channel-direction/presets';
 import {
   pickDistinctChapterTracks,
+  pickSfxFromLibrary,
   type AudioBedTrack,
+  type CuratedSfxEntry,
   type MoodTag,
 } from '../../audio-bed';
 import {
@@ -66,6 +68,8 @@ export type SfxCandidateBeat = {
   pacingIntent?: string;
   purpose?: string;
   spokenAnchor?: string;
+  /** Optional card variant for curated library matching. */
+  cardKind?: string;
   /** Physical Foley cue from VisualDirector (never spoken narration prose). */
   sfxHint?: string;
 };
@@ -86,6 +90,8 @@ export type ScheduledSfxCue = {
   reason: string;
   prompt: string;
   durationSeconds: number;
+  filePath?: string;
+  source?: 'library' | 'live';
 };
 
 const DEFAULT_MIN_COOLDOWN_SEC = 6;
@@ -301,6 +307,7 @@ export function planAudioDirection(params: {
   const pickedTracks = pickDistinctChapterTracks({
     chapterMoods: moodSequence,
     seed: params.seed,
+    presetKey: params.presetKey ?? undefined,
   });
 
   const chapters: ChapterAudioDirection[] = preliminary.map((c, ci) => ({
@@ -403,35 +410,56 @@ function isSuppressedBySilenceWindow(
   return windows.some((w) => tSec >= w.startSec - 0.05 && tSec <= w.endSec + 0.05);
 }
 
+function targetBaseGainForKind(kind: SfxPromptKind): number {
+  switch (kind) {
+    case 'chapter-slate':
+      return -8;
+    case 'reveal-swell':
+      return -8;
+    case 'mechanism':
+    case 'ambient-transition':
+      return -9;
+    case 'card-tick':
+    default:
+      return -11;
+  }
+}
+
 export function sfxPromptForKind(kind: SfxPromptKind, beat?: SfxCandidateBeat): {
   assetId: string;
   prompt: string;
   baseGainDb: number;
   durationSeconds: number;
 } {
+  const baseGainDb = targetBaseGainForKind(kind);
+  if (beat?.sfxHint?.trim()) {
+    return {
+      assetId: `sfx-${kind}-custom`,
+      prompt: beat.sfxHint.trim(),
+      baseGainDb,
+      durationSeconds: kind === 'card-tick' ? 0.6 : kind === 'chapter-slate' ? 0.8 : 1.0,
+    };
+  }
   switch (kind) {
     case 'chapter-slate':
       return {
         assetId: 'sfx-chapter-slate',
         prompt: 'Clean warm wooden mallet chime with crisp harmonic decay, documentary chapter transition, dry close-mic',
-        baseGainDb: -8,
+        baseGainDb,
         durationSeconds: 0.75,
       };
     case 'reveal-swell':
       return {
         assetId: 'sfx-reveal-swell',
         prompt: 'clean soft bowed-glass and warm brushed-cymbal riser swell with airy mid-high shimmer, crisp documentary reveal cue, dry close-mic',
-        baseGainDb: -8,
+        baseGainDb,
         durationSeconds: 1.2,
       };
     case 'mechanism': {
-      const foleyHint = beat?.sfxHint?.trim();
       return {
         assetId: 'sfx-mechanism',
-        prompt: foleyHint
-          ? `Physical foley sound cue, dry close-mic, clear mid-frequency presence: ${foleyHint.slice(0, 120)}`
-          : 'Crisp physical mechanical latch and soft flowing-water foley cue, dry close-mic, clear mid-frequency presence',
-        baseGainDb: -9,
+        prompt: 'Crisp physical mechanical latch and soft flowing-water foley cue, dry close-mic, clear mid-frequency presence',
+        baseGainDb,
         durationSeconds: 0.9,
       };
     }
@@ -439,7 +467,7 @@ export function sfxPromptForKind(kind: SfxPromptKind, beat?: SfxCandidateBeat): 
       return {
         assetId: 'sfx-ambient-transition',
         prompt: 'Clean airy transition whoosh with crisp mid-frequency sweep, dry close-mic',
-        baseGainDb: -9,
+        baseGainDb,
         durationSeconds: 0.8,
       };
     case 'card-tick':
@@ -447,16 +475,18 @@ export function sfxPromptForKind(kind: SfxPromptKind, beat?: SfxCandidateBeat): 
       return {
         assetId: 'sfx-card-tick',
         prompt: 'Crisp paper-and-mechanical drafting tick, clear documentary diagram UI cue, dry close-mic',
-        baseGainDb: -11,
+        baseGainDb,
         durationSeconds: 0.5,
       };
   }
 }
 
 /**
- * Schedules documentary SFX cues (<= 4 cues/min, >= 6s cooldown) synced to chapter transitions,
- * editorial cards, and mechanism/reveal beats. Automatically snaps cues into nearby speech/transition
- * gaps (expanded window for `reveal-swell`), or applies -2 dB ducking if overlapping active narration.
+ * Schedules curated documentary SFX cues (<= 4 cues/min, >= 6s cooldown) synced to chapter
+ * transitions, editorial cards, and mechanism/reveal beats. Resolves preset-scoped library clips
+ * first ($0.00), falling back to live SFX generation only when no library entry matches (e.g.
+ * bespoke sfxHint), while snapping cues into nearby speech/transition gaps or applying -2 dB
+ * overlap ducking.
  */
 export function scheduleSpeechAwareSfxCues(params: {
   words: ReadonlyArray<TranscriptSegment>;
@@ -466,6 +496,10 @@ export function scheduleSpeechAwareSfxCues(params: {
   totalDurationSec: number;
   minCooldownSec?: number;
   maxCuesPerMinute?: number;
+  presetKey?: DirectionPresetKey | string | null;
+  seed?: string;
+  sfxLibraryDir?: string;
+  sfxLibraryEntries?: CuratedSfxEntry[];
 }): ScheduledSfxCue[] {
   const minCooldown = params.minCooldownSec ?? DEFAULT_MIN_COOLDOWN_SEC;
   const maxCues = Math.max(
@@ -526,6 +560,7 @@ export function scheduleSpeechAwareSfxCues(params: {
   candidates.sort((a, b) => a.timestampSec - b.timestampSec || b.priority - a.priority);
 
   const accepted: ScheduledSfxCue[] = [];
+  const lastIdByKind = new Map<SfxPromptKind, string>();
   let lastAcceptedSec = -Infinity;
 
   for (const c of candidates) {
@@ -574,19 +609,59 @@ export function scheduleSpeechAwareSfxCues(params: {
     if (isSuppressedBySilenceWindow(finalSec, c.kind, params.silenceWindows)) continue;
     if (finalSec - lastAcceptedSec < minCooldown) continue;
 
-    const spec = sfxPromptForKind(c.kind, c.beat);
-    const gainDb = placement === 'speech-ducked' ? spec.baseGainDb + SPEECH_OVERLAP_DUCK_DB : spec.baseGainDb;
-
-    accepted.push({
-      assetId: spec.assetId,
+    const beatTags = [
+      c.beat?.cardKind,
+      c.beat?.spokenAnchor,
+      c.beat?.purpose,
+      c.beat?.pacingIntent,
+    ].filter((v): v is string => Boolean(v && v.trim()));
+    const prevId = lastIdByKind.get(c.kind);
+    const libraryHit = pickSfxFromLibrary({
+      presetKey: params.presetKey ?? 'explainer',
       kind: c.kind,
-      timestampSec: Number(finalSec.toFixed(3)),
-      gainDb,
-      placement,
-      reason: c.reason,
-      prompt: spec.prompt,
-      durationSeconds: spec.durationSeconds,
+      tags: beatTags,
+      sfxHint: c.beat?.sfxHint,
+      seed: `${params.seed ?? 'audio-director'}:${c.beat?.beatId ?? c.kind}:${accepted.length}`,
+      excludeIds: prevId ? [prevId] : undefined,
+      libraryDir: params.sfxLibraryDir,
+      entries: params.sfxLibraryEntries,
     });
+
+    if (libraryHit) {
+      // Honor P3-T2 documentary Voice -> SFX -> Music mix targets even when curated library clips specify lower gains.
+      const effectiveBaseGain = Math.max(libraryHit.defaultGainDb, targetBaseGainForKind(c.kind));
+      const gainDb =
+        placement === 'speech-ducked'
+          ? effectiveBaseGain + SPEECH_OVERLAP_DUCK_DB
+          : effectiveBaseGain;
+      accepted.push({
+        assetId: libraryHit.id,
+        kind: c.kind,
+        timestampSec: Number(finalSec.toFixed(3)),
+        gainDb,
+        placement,
+        reason: c.reason,
+        prompt: libraryHit.prompt,
+        durationSeconds: libraryHit.durationSeconds,
+        filePath: libraryHit.filePath,
+        source: 'library',
+      });
+      lastIdByKind.set(c.kind, libraryHit.id);
+    } else {
+      const spec = sfxPromptForKind(c.kind, c.beat);
+      const gainDb = placement === 'speech-ducked' ? spec.baseGainDb + SPEECH_OVERLAP_DUCK_DB : spec.baseGainDb;
+      accepted.push({
+        assetId: spec.assetId,
+        kind: c.kind,
+        timestampSec: Number(finalSec.toFixed(3)),
+        gainDb,
+        placement,
+        reason: c.reason,
+        prompt: spec.prompt,
+        durationSeconds: spec.durationSeconds,
+        source: 'live',
+      });
+    }
     lastAcceptedSec = finalSec;
   }
 

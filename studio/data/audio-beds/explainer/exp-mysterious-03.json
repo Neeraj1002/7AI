@@ -1,0 +1,23 @@
+{
+  "id": "exp-mysterious-03",
+  "category": "explainer",
+  "moodTag": "mysterious",
+  "presetKeys": [
+    "explainer"
+  ],
+  "specHash": "8414fb6dbd8b90b38fea6153fe1ac023fe6043ee67190ee8ae6229ea3857c2f5",
+  "prompt": "Modern mystery-mechanism explainer background music, delicate muted kalimba motif with soft analog arpeggio pulse, 90 BPM, inquisitive and poised tone, leaves speech frequencies completely clear, seamless loopable bed, no vocals",
+  "musicLengthMs": 90000,
+  "forceInstrumental": true,
+  "model": "music_v1",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "durationSeconds": 89.197,
+  "measuredLufs": -18.3,
+  "midBandMeanDb": -21.7,
+  "truePeakDb": -3.1,
+  "midTrackSilenceCount": 0,
+  "status": "ok",
+  "createdAt": "2026-12-15T09:05:18.298Z"
+}

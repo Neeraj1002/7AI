@@ -1,0 +1,25 @@
+{
+  "id": "exp-air-whoosh-01",
+  "category": "explainer",
+  "kind": "ambient-transition",
+  "tags": [
+    "air-whoosh",
+    "ambient-transition",
+    "whoosh"
+  ],
+  "specHash": "c5b564ef5c09e2baa211c025a8fe8de7a1601515269d1a98433d592816a7937a",
+  "prompt": "Clean smooth band-passed air wipe transition whoosh, crisp mid-frequency breeze sweeping left to right, modern explainer motion cue, no heavy bass boom",
+  "promptInfluence": 0.65,
+  "durationSeconds": 0.499,
+  "model": "eleven_text_to_sound_v2",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "measuredLufs": -16.2,
+  "midBandMeanDb": -23.1,
+  "truePeakDb": -5.1,
+  "status": "ok",
+  "retriesUsed": 0,
+  "creditsEstimated": 32,
+  "createdAt": "2026-12-15T09:03:48.113Z"
+}

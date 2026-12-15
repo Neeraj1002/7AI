@@ -1,0 +1,25 @@
+{
+  "id": "exp-reveal-riser-02",
+  "category": "explainer",
+  "kind": "reveal-swell",
+  "tags": [
+    "reveal-swell",
+    "swell",
+    "harmonic"
+  ],
+  "specHash": "5bee537b96b702fdc6bcc20c7143c2d57691b40f13e840ced1969f1704f69ba7",
+  "prompt": "Warm ascending harmonic synth-pad and soft airy whoosh swell, clear mid-range tone peaking cleanly at the end, documentary reveal transition, dry studio mix, no deep bass rumble",
+  "promptInfluence": 0.65,
+  "durationSeconds": 1.023,
+  "model": "eleven_text_to_sound_v2",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "measuredLufs": -16.2,
+  "midBandMeanDb": -19.6,
+  "truePeakDb": -6.3,
+  "status": "ok",
+  "retriesUsed": 0,
+  "creditsEstimated": 56,
+  "createdAt": "2026-12-15T09:03:29.302Z"
+}

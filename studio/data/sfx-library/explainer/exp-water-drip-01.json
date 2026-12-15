@@ -1,0 +1,29 @@
+{
+  "id": "exp-water-drip-01",
+  "category": "explainer",
+  "kind": "mechanism",
+  "tags": [
+    "mechanism",
+    "water",
+    "aquifer",
+    "pore",
+    "leak",
+    "drip",
+    "drop"
+  ],
+  "specHash": "517766434fdb6c006db3ab39cb9f12335a921713d4bf48440d392fef82b74161",
+  "prompt": "Crisp single resonant water drop and compact bubble pop inside hollow stone cavity, clear mid-high detail, dry close-mic Foley, bright crisp mid-high presence, zero sub-bass rumble",
+  "promptInfluence": 0.65,
+  "durationSeconds": 0.067,
+  "model": "eleven_text_to_sound_v2",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "measuredLufs": -70,
+  "midBandMeanDb": -9,
+  "truePeakDb": -2.3,
+  "status": "ok",
+  "retriesUsed": 1,
+  "creditsEstimated": 56,
+  "createdAt": "2026-12-15T09:03:57.039Z"
+}

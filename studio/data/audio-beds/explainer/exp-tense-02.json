@@ -1,0 +1,23 @@
+{
+  "id": "exp-tense-02",
+  "category": "explainer",
+  "moodTag": "tense",
+  "presetKeys": [
+    "explainer"
+  ],
+  "specHash": "5d6054f2abc6d534534cfac92137bebf945e1e782e41666d9b3aee2b43f726b2",
+  "prompt": "Controlled engineering-crisis documentary underscore, crisp muted woodblock clock-tick pulse and tight staccato low-mid synth bass, 102 BPM, focused urgency without cinematic brass or trailer drums, voiceover-friendly sparse mix, seamless loop, no vocals",
+  "musicLengthMs": 90000,
+  "forceInstrumental": true,
+  "model": "music_v1",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "durationSeconds": 89.235,
+  "measuredLufs": -18.2,
+  "midBandMeanDb": -27,
+  "truePeakDb": -2.4,
+  "midTrackSilenceCount": 0,
+  "status": "ok",
+  "createdAt": "2026-12-15T09:05:36.742Z"
+}

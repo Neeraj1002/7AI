@@ -54,3 +54,11 @@
 - **Impact on Existing Code:** New modules (`production-bible.ts`, `ai-video/`) coexist cleanly alongside legacy `pipeline.types.ts` and `ai-visuals/` during Phases 1–3.
 - **Migration / Compatibility:** When Phase 4 integrates into Postgres, `ProductionBible` maps cleanly into `PipelineRun` / a single stage-artifact JSON column or R2 manifest without requiring per-stage JSON bag patching.
 - **Cost & Rate-Limit Protection:** `AssetRouter` enforces explicit per-run `maxGenerativeVideoSeconds` and `maxRunCostUsd` before dispatching any paid video clip, reusing SHA-256 disk caching on `(prompt, duration, model, aspectRatio)`.
+
+---
+
+## 5. Brand Art Style vs. Visual Grammar (`ReferenceBenchmarkProfile`)
+
+- **Brand Art Style Is Channel-Locked (`ChannelProfileData.visual`):** `visual.stylePrompt`, `visual.negativePrompt`, and `visual.cardPalette` define one consistent visual identity across all episodes of a channel and stay calibrated to what `ai-still` + `veo-lite` + Remotion render reliably without uncanny artifacts or brand drift. Runtime benchmarks must **never** override art style per video to copy arbitrary creators.
+- **Visual Grammar Comes From Reference Benchmarks (`P3-T1`):** When `MultimodalCritic` calibration analyzes curated external YouTube reference videos into a `ReferenceBenchmarkProfile`, it extracts **structural and modality rules**—0–30s hook pacing, median shot length, transition cadence, and **concept-to-visual modality mapping** (*mechanism* → cutaway schematic, *scale* → familiar reference object, *geography* → zoomed map + locator inset, *physical failure* → continuous motion clip)—while keeping visual rendering firmly inside the channel's own locked style. Within that locked brand palette, `VisualDirector` varies **subject framing/register** per beat (e.g., archival photo treatment vs. cross-section diagram vs. terrain card).
+- **Channel Visual Style Discovery Runs Once at Setup (Post-`P4-T1`):** Reference video analysis may recommend `{ stylePrompt, negativePrompt, cardPalette }` **only during new-channel onboarding** (for example, when launching a Kids channel or new vertical after the moratorium is lifted): Gemini evaluates 5–10 category winners to propose 2–3 renderer-compatible brand styles, and the founder locks **one** into `ChannelProfileData`.
