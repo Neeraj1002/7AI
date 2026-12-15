@@ -476,7 +476,9 @@ export async function runMultimodalDeterministicGate(
           sourceRef = loudnessCache.get(filePath)!;
         } else {
           const lufs = await measureIntegratedLufs(filePath).catch(() => null);
-          if (lufs !== null && Number.isFinite(lufs)) {
+          // EBU R128 returns its -70.0 LUFS floor sentinel for crisp transients shorter than a 400ms block;
+          // fall back to RMS mean_volume via volumedetect so legitimate short SFX are measured accurately.
+          if (lufs !== null && Number.isFinite(lufs) && lufs > -69) {
             sourceRef = lufs;
           } else {
             const vol = await probeVolumeStats(filePath).catch(() => ({ meanVolumeDb: null, maxVolumeDb: null }));

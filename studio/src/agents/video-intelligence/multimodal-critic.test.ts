@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   audioTimelineProblem: vi.fn(),
   probeVolumeStats: vi.fn(),
   runAudioQa: vi.fn(),
+  measureIntegratedLufs: vi.fn(),
   callLLMJson: vi.fn(),
 }));
 
@@ -27,6 +28,11 @@ vi.mock('./audio-qa', async (orig) => ({
   ...(await orig<typeof import('./audio-qa')>()),
   probeVolumeStats: mocks.probeVolumeStats,
   runAudioQa: mocks.runAudioQa,
+}));
+
+vi.mock('../video-generation/audio-mix', async (orig) => ({
+  ...(await orig<typeof import('../video-generation/audio-mix')>()),
+  measureIntegratedLufs: mocks.measureIntegratedLufs,
 }));
 
 vi.mock('../../llm/json', async (orig) => ({
@@ -182,6 +188,7 @@ beforeEach(() => {
   mocks.audioTimelineProblem.mockReturnValue(null);
   mocks.probeVolumeStats.mockResolvedValue({ meanVolumeDb: -16, maxVolumeDb: -1.5 });
   mocks.runAudioQa.mockResolvedValue({ passed: true, defects: [] });
+  mocks.measureIntegratedLufs.mockResolvedValue(null);
 });
 
 afterEach(async () => {
@@ -718,17 +725,20 @@ describe('Deterministic sfx_audibility, video_clip_pacing, and <sfx-cues-context
     });
 
     // Now test normalized/calibrated SFX (-14 LUFS/dB source, -14 dB gain -> -28 effective >= -38 floor)
+    // Also simulate EBU R128 returning its -70.0 LUFS sentinel for a crisp short transient SFX (< 400ms),
+    // verifying fallback to probeVolumeStats meanVolumeDb (-21.6 dB).
+    mocks.measureIntegratedLufs.mockResolvedValue(-70.0);
     const audibleBible = makeBible();
     audibleBible.renderedAssets!.sfxCues = [
       {
         kind: 'reveal-swell',
         timestampSec: 18.4,
-        gainDb: -14,
+        gainDb: -11,
         placement: 'speech-ducked',
         filePath: '/tmp/norm-sfx.mp3',
       },
     ];
-    mocks.probeVolumeStats.mockResolvedValue({ meanVolumeDb: -16, maxVolumeDb: -1.5 });
+    mocks.probeVolumeStats.mockResolvedValue({ meanVolumeDb: -21.6, maxVolumeDb: -2.2 });
     mocks.callLLMJson.mockResolvedValueOnce({
       ok: true,
       failures: [],
