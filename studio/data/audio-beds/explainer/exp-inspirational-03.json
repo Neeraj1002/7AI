@@ -1,0 +1,23 @@
+{
+  "id": "exp-inspirational-03",
+  "category": "explainer",
+  "moodTag": "inspirational",
+  "presetKeys": [
+    "explainer"
+  ],
+  "specHash": "ec0439b331efef8e83f0414f38e1899785bee3c03baf8e71be030880317a8ae8",
+  "prompt": "Clean optimistic systems-thinking explainer music bed, bright soft electric piano progressions with airy warm pad and steady light shaker beat, 100 BPM, sense of clarity and resolution, uncluttered for narration, seamless loop, no vocals",
+  "musicLengthMs": 90000,
+  "forceInstrumental": true,
+  "model": "music_v1",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "durationSeconds": 89.859,
+  "measuredLufs": -18.2,
+  "midBandMeanDb": -22.3,
+  "truePeakDb": -2.4,
+  "midTrackSilenceCount": 0,
+  "status": "ok",
+  "createdAt": "2026-12-15T09:06:35.353Z"
+}

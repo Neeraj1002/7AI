@@ -1,0 +1,25 @@
+{
+  "id": "exp-paper-slide-01",
+  "category": "explainer",
+  "kind": "ambient-transition",
+  "tags": [
+    "paper-slide",
+    "ambient-transition",
+    "split-compare"
+  ],
+  "specHash": "29efcba8f3b4d7db86e903bc8deb971001faa1fbb36a6ca732960883025335af",
+  "prompt": "Crisp architectural blueprint sheet sliding swiftly across smooth drafting table, clean dry mid-high paper texture, close-mic studio Foley, bright crisp mid-high presence, zero sub-bass rumble",
+  "promptInfluence": 0.65,
+  "durationSeconds": 0.553,
+  "model": "eleven_text_to_sound_v2",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "measuredLufs": -15.1,
+  "midBandMeanDb": -26.4,
+  "truePeakDb": -7.3,
+  "status": "needs_human_audition",
+  "retriesUsed": 1,
+  "creditsEstimated": 56,
+  "createdAt": "2026-12-15T09:03:46.500Z"
+}

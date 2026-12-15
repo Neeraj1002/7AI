@@ -31,6 +31,8 @@ coverage/
 # runtime-generated scratch — the one deliberate carve-out from the blanket
 # data/ ignore above.
 !**/data/audio-beds/
+# Path B P3-T3 exception: data/sfx-library/ holds curated, pre-normalized preset SFX packs.
+!**/data/sfx-library/
 # Sprint 4 Task 8 (R2) exception: data/fonts/ holds the bundled, OFL-licensed caption
 # font (+ its licence) so laptop and VPS render captions identically.
 !**/data/fonts/

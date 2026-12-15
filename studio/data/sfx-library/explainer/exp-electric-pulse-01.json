@@ -1,0 +1,30 @@
+{
+  "id": "exp-electric-pulse-01",
+  "category": "explainer",
+  "kind": "mechanism",
+  "tags": [
+    "mechanism",
+    "power",
+    "grid",
+    "circuit",
+    "cable",
+    "electric",
+    "relay",
+    "voltage"
+  ],
+  "specHash": "3764b30c481fc15178de5fb3d8fddb46ecf5d8ddd1f16396ad595f1ce1bb40a5",
+  "prompt": "Clean brief electrical relay click followed by tidy rising mid-frequency power-on hum, crisp technology explainer sound cue, no harsh static, bright crisp mid-high presence, zero sub-bass rumble",
+  "promptInfluence": 0.6,
+  "durationSeconds": 1.2,
+  "model": "eleven_text_to_sound_v2",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "measuredLufs": -16.3,
+  "midBandMeanDb": -21.2,
+  "truePeakDb": -2.7,
+  "status": "ok",
+  "retriesUsed": 1,
+  "creditsEstimated": 96,
+  "createdAt": "2026-12-15T09:04:04.755Z"
+}

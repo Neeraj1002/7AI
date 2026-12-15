@@ -1,0 +1,23 @@
+{
+  "id": "exp-calm-02",
+  "category": "explainer",
+  "moodTag": "calm",
+  "presetKeys": [
+    "explainer"
+  ],
+  "specHash": "b32312b79754cfeb9a3cb700558c01c7a4796c803d62047137e45af0284f9ffe",
+  "prompt": "Minimalist modern science documentary underscore, steady soft felt-piano ostinato and gentle warm muted pluck pulse, 88 BPM, seamless loopable bed, spacious uncluttered arrangement leaving vocal frequencies open, no vocals, no lead melody, clean ending",
+  "musicLengthMs": 90000,
+  "forceInstrumental": true,
+  "model": "music_v1",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "durationSeconds": 80.803,
+  "measuredLufs": -18.5,
+  "midBandMeanDb": -22.7,
+  "truePeakDb": -2.3,
+  "midTrackSilenceCount": 0,
+  "status": "needs_human_audition",
+  "createdAt": "2026-12-15T09:04:21.013Z"
+}

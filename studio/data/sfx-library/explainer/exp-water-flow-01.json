@@ -1,0 +1,31 @@
+{
+  "id": "exp-water-flow-01",
+  "category": "explainer",
+  "kind": "mechanism",
+  "tags": [
+    "mechanism",
+    "water",
+    "drain",
+    "tunnel",
+    "flow",
+    "pipe",
+    "canal",
+    "flood",
+    "surge"
+  ],
+  "specHash": "769b99e47e5d7245bd18135efd69688137a72b133bbe76afd589e182c3bf9e8e",
+  "prompt": "Clean close-mic rushing pressurized water surge through a smooth concrete pipe, bright mid-range splash texture, dry documentary engineering Foley",
+  "promptInfluence": 0.6,
+  "durationSeconds": 0.997,
+  "model": "eleven_text_to_sound_v2",
+  "seed": null,
+  "normVersion": 1,
+  "license": "ElevenLabs paid tier commercial license: cleared for monetised public use; no attribution required",
+  "measuredLufs": -16.2,
+  "midBandMeanDb": -22.5,
+  "truePeakDb": -3.1,
+  "status": "ok",
+  "retriesUsed": 0,
+  "creditsEstimated": 48,
+  "createdAt": "2026-12-15T09:03:53.519Z"
+}

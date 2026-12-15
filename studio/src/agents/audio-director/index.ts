@@ -1,7 +1,9 @@
 import type { DirectionPresetKey } from '../../channel-direction/presets';
 import {
   pickDistinctChapterTracks,
+  pickSfxFromLibrary,
   type AudioBedTrack,
+  type CuratedSfxEntry,
   type MoodTag,
 } from '../../audio-bed';
 import {
@@ -66,6 +68,8 @@ export type SfxCandidateBeat = {
   pacingIntent?: string;
   purpose?: string;
   spokenAnchor?: string;
+  cardKind?: string;
+  sfxHint?: string;
 };
 
 export type SfxCandidateChapterTransition = {
@@ -84,6 +88,8 @@ export type ScheduledSfxCue = {
   reason: string;
   prompt: string;
   durationSeconds: number;
+  filePath?: string;
+  source?: 'library' | 'live';
 };
 
 const DEFAULT_MIN_COOLDOWN_SEC = 6;
@@ -297,6 +303,7 @@ export function planAudioDirection(params: {
   const pickedTracks = pickDistinctChapterTracks({
     chapterMoods: moodSequence,
     seed: params.seed,
+    presetKey: params.presetKey ?? undefined,
   });
 
   const chapters: ChapterAudioDirection[] = preliminary.map((c, ci) => ({
@@ -405,32 +412,40 @@ function sfxPromptForKind(kind: SfxPromptKind, beat?: SfxCandidateBeat): {
   baseGainDb: number;
   durationSeconds: number;
 } {
+  if (beat?.sfxHint?.trim()) {
+    return {
+      assetId: `sfx-${kind}-custom`,
+      prompt: beat.sfxHint.trim(),
+      baseGainDb: kind === 'chapter-slate' ? -10 : kind === 'reveal-swell' || kind === 'card-tick' ? -11 : -12,
+      durationSeconds: kind === 'card-tick' ? 0.6 : kind === 'chapter-slate' ? 0.8 : 1.0,
+    };
+  }
   switch (kind) {
     case 'chapter-slate':
       return {
         assetId: 'sfx-chapter-slate',
-        prompt: 'Soft warm wooden mallet chime with gentle harmonic decay, documentary chapter transition',
+        prompt: 'Clean warm wooden marimba chime with crisp harmonic decay, dry documentary chapter transition',
         baseGainDb: -10,
-        durationSeconds: 0.75,
+        durationSeconds: 0.8,
       };
     case 'reveal-swell':
       return {
         assetId: 'sfx-reveal-swell',
-        prompt: 'Subtle low warm analog documentary swell, understated tension lift without harshness',
+        prompt: 'Warm ascending harmonic swell with crisp mid-range presence, dry documentary reveal cue, no sub-bass rumble',
         baseGainDb: -11,
-        durationSeconds: 1.2,
+        durationSeconds: 1.3,
       };
     case 'mechanism':
       return {
         assetId: 'sfx-mechanism',
-        prompt: `Subtle restrained engineering mechanism sound cue: ${(beat?.spokenAnchor ?? 'precision valve movement').slice(0, 80)}`,
+        prompt: `Crisp close-mic mechanical engineering Foley cue: ${(beat?.spokenAnchor ?? 'precision valve movement').slice(0, 80)}`,
         baseGainDb: -12,
         durationSeconds: 0.9,
       };
     case 'ambient-transition':
       return {
         assetId: 'sfx-ambient-transition',
-        prompt: 'Gentle air room-tone transition whoosh, very soft and clean',
+        prompt: 'Clean smooth band-passed air wipe transition whoosh with crisp mid-frequency breeze, dry studio mix',
         baseGainDb: -12,
         durationSeconds: 0.8,
       };
@@ -438,7 +453,7 @@ function sfxPromptForKind(kind: SfxPromptKind, beat?: SfxCandidateBeat): {
     default:
       return {
         assetId: 'sfx-card-tick',
-        prompt: 'Crisp subtle paper-and-mechanical drafting tick, documentary diagram UI cue',
+        prompt: 'Crisp dry mechanical drafting tap and fine paper flick, editorial UI click, close-mic studio recording',
         baseGainDb: -11,
         durationSeconds: 0.5,
       };
@@ -446,9 +461,9 @@ function sfxPromptForKind(kind: SfxPromptKind, beat?: SfxCandidateBeat): {
 }
 
 /**
- * Schedules restrained SFX cues (<= 4 cues/min, >= 6s cooldown) synced to chapter transitions,
- * editorial cards, and mechanism/reveal beats. Automatically snaps cues into nearby speech gaps
- * when possible, or applies extra -3 dB ducking if overlapping active narration.
+ * Schedules curated SFX cues (<= 4 cues/min, >= 6s cooldown) synced to chapter transitions,
+ * editorial cards, and mechanism/reveal beats. Resolves preset-scoped library clips first ($0.00),
+ * falling back to live SFX generation only when no library entry matches.
  */
 export function scheduleSpeechAwareSfxCues(params: {
   words: ReadonlyArray<TranscriptSegment>;
@@ -458,6 +473,10 @@ export function scheduleSpeechAwareSfxCues(params: {
   totalDurationSec: number;
   minCooldownSec?: number;
   maxCuesPerMinute?: number;
+  presetKey?: DirectionPresetKey | string | null;
+  seed?: string;
+  sfxLibraryDir?: string;
+  sfxLibraryEntries?: CuratedSfxEntry[];
 }): ScheduledSfxCue[] {
   const minCooldown = params.minCooldownSec ?? DEFAULT_MIN_COOLDOWN_SEC;
   const maxCues = Math.max(
@@ -518,6 +537,7 @@ export function scheduleSpeechAwareSfxCues(params: {
   candidates.sort((a, b) => a.timestampSec - b.timestampSec || b.priority - a.priority);
 
   const accepted: ScheduledSfxCue[] = [];
+  const lastIdByKind = new Map<SfxPromptKind, string>();
   let lastAcceptedSec = -Infinity;
 
   for (const c of candidates) {
@@ -554,19 +574,57 @@ export function scheduleSpeechAwareSfxCues(params: {
     if (isSuppressedBySilenceWindow(finalSec, c.kind, params.silenceWindows)) continue;
     if (finalSec - lastAcceptedSec < minCooldown) continue;
 
-    const spec = sfxPromptForKind(c.kind, c.beat);
-    const gainDb = placement === 'speech-ducked' ? spec.baseGainDb + SPEECH_OVERLAP_DUCK_DB : spec.baseGainDb;
-
-    accepted.push({
-      assetId: spec.assetId,
+    const beatTags = [
+      c.beat?.cardKind,
+      c.beat?.spokenAnchor,
+      c.beat?.purpose,
+      c.beat?.pacingIntent,
+    ].filter((v): v is string => Boolean(v && v.trim()));
+    const prevId = lastIdByKind.get(c.kind);
+    const libraryHit = pickSfxFromLibrary({
+      presetKey: params.presetKey ?? 'explainer',
       kind: c.kind,
-      timestampSec: Number(finalSec.toFixed(3)),
-      gainDb,
-      placement,
-      reason: c.reason,
-      prompt: spec.prompt,
-      durationSeconds: spec.durationSeconds,
+      tags: beatTags,
+      sfxHint: c.beat?.sfxHint,
+      seed: `${params.seed ?? 'audio-director'}:${c.beat?.beatId ?? c.kind}:${accepted.length}`,
+      excludeIds: prevId ? [prevId] : undefined,
+      libraryDir: params.sfxLibraryDir,
+      entries: params.sfxLibraryEntries,
     });
+
+    if (libraryHit) {
+      const gainDb =
+        placement === 'speech-ducked'
+          ? libraryHit.defaultGainDb + SPEECH_OVERLAP_DUCK_DB
+          : libraryHit.defaultGainDb;
+      accepted.push({
+        assetId: libraryHit.id,
+        kind: c.kind,
+        timestampSec: Number(finalSec.toFixed(3)),
+        gainDb,
+        placement,
+        reason: c.reason,
+        prompt: libraryHit.prompt,
+        durationSeconds: libraryHit.durationSeconds,
+        filePath: libraryHit.filePath,
+        source: 'library',
+      });
+      lastIdByKind.set(c.kind, libraryHit.id);
+    } else {
+      const spec = sfxPromptForKind(c.kind, c.beat);
+      const gainDb = placement === 'speech-ducked' ? spec.baseGainDb + SPEECH_OVERLAP_DUCK_DB : spec.baseGainDb;
+      accepted.push({
+        assetId: spec.assetId,
+        kind: c.kind,
+        timestampSec: Number(finalSec.toFixed(3)),
+        gainDb,
+        placement,
+        reason: c.reason,
+        prompt: spec.prompt,
+        durationSeconds: spec.durationSeconds,
+        source: 'live',
+      });
+    }
     lastAcceptedSec = finalSec;
   }
 
