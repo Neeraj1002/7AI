@@ -68,7 +68,9 @@ export type SfxCandidateBeat = {
   pacingIntent?: string;
   purpose?: string;
   spokenAnchor?: string;
+  /** Optional card variant for curated library matching. */
   cardKind?: string;
+  /** Physical Foley cue from VisualDirector (never spoken narration prose). */
   sfxHint?: string;
 };
 
@@ -96,7 +98,8 @@ const DEFAULT_MIN_COOLDOWN_SEC = 6;
 const DEFAULT_MAX_CUES_PER_MINUTE = 4;
 const MIN_SPEECH_GAP_SEC = 0.28;
 const GAP_SNAP_WINDOW_SEC = 0.48;
-const SPEECH_OVERLAP_DUCK_DB = -3;
+const REVEAL_SWELL_GAP_SNAP_WINDOW_SEC = 1.2;
+const SPEECH_OVERLAP_DUCK_DB = -2;
 
 const UNIT_EXPANSIONS: ReadonlyArray<{ pattern: RegExp; hint: string }> = [
   { pattern: /\bm³\/s\b|\bm3\/s\b/i, hint: 'cubic meters per second' },
@@ -222,8 +225,9 @@ function resolveChapterMood(params: {
 
 /**
  * Plans per-chapter expressive voice delivery, ElevenLabs voice settings,
- * pronunciation hints, chapter-gap silences (>=0.8s so silence-dip triggers
- * fire cleanly), and mood-shifted multi-track music beds.
+ * pronunciation hints, clean chapter-gap silences (0.65s routine chapter breath;
+ * 1.05s turning-point pause reserved for heavy music silence-dip transitions),
+ * and mood-shifted multi-track music beds.
  */
 export function planAudioDirection(params: {
   storyArchitecture?: StoryArchitecture;
@@ -276,7 +280,7 @@ export function planAudioDirection(params: {
 
     const voiceSettings = voiceSettingsForArcStage(arcStage);
     const gapBeforeSec =
-      ci === 0 ? 0 : arcStage === 'turning-point' ? 1.1 : 0.85;
+      ci === 0 ? 0 : arcStage === 'turning-point' ? 1.05 : 0.65;
     const moodTag = resolveChapterMood({
       stage: arcStage,
       chapterIndex: ci,
@@ -406,17 +410,33 @@ function isSuppressedBySilenceWindow(
   return windows.some((w) => tSec >= w.startSec - 0.05 && tSec <= w.endSec + 0.05);
 }
 
-function sfxPromptForKind(kind: SfxPromptKind, beat?: SfxCandidateBeat): {
+function targetBaseGainForKind(kind: SfxPromptKind): number {
+  switch (kind) {
+    case 'chapter-slate':
+      return -8;
+    case 'reveal-swell':
+      return -8;
+    case 'mechanism':
+    case 'ambient-transition':
+      return -9;
+    case 'card-tick':
+    default:
+      return -11;
+  }
+}
+
+export function sfxPromptForKind(kind: SfxPromptKind, beat?: SfxCandidateBeat): {
   assetId: string;
   prompt: string;
   baseGainDb: number;
   durationSeconds: number;
 } {
+  const baseGainDb = targetBaseGainForKind(kind);
   if (beat?.sfxHint?.trim()) {
     return {
       assetId: `sfx-${kind}-custom`,
       prompt: beat.sfxHint.trim(),
-      baseGainDb: kind === 'chapter-slate' ? -10 : kind === 'reveal-swell' || kind === 'card-tick' ? -11 : -12,
+      baseGainDb,
       durationSeconds: kind === 'card-tick' ? 0.6 : kind === 'chapter-slate' ? 0.8 : 1.0,
     };
   }
@@ -424,46 +444,49 @@ function sfxPromptForKind(kind: SfxPromptKind, beat?: SfxCandidateBeat): {
     case 'chapter-slate':
       return {
         assetId: 'sfx-chapter-slate',
-        prompt: 'Clean warm wooden marimba chime with crisp harmonic decay, dry documentary chapter transition',
-        baseGainDb: -10,
-        durationSeconds: 0.8,
+        prompt: 'Clean warm wooden mallet chime with crisp harmonic decay, documentary chapter transition, dry close-mic',
+        baseGainDb,
+        durationSeconds: 0.75,
       };
     case 'reveal-swell':
       return {
         assetId: 'sfx-reveal-swell',
-        prompt: 'Warm ascending harmonic swell with crisp mid-range presence, dry documentary reveal cue, no sub-bass rumble',
-        baseGainDb: -11,
-        durationSeconds: 1.3,
+        prompt: 'clean soft bowed-glass and warm brushed-cymbal riser swell with airy mid-high shimmer, crisp documentary reveal cue, dry close-mic',
+        baseGainDb,
+        durationSeconds: 1.2,
       };
-    case 'mechanism':
+    case 'mechanism': {
       return {
         assetId: 'sfx-mechanism',
-        prompt: `Crisp close-mic mechanical engineering Foley cue: ${(beat?.spokenAnchor ?? 'precision valve movement').slice(0, 80)}`,
-        baseGainDb: -12,
+        prompt: 'Crisp physical mechanical latch and soft flowing-water foley cue, dry close-mic, clear mid-frequency presence',
+        baseGainDb,
         durationSeconds: 0.9,
       };
+    }
     case 'ambient-transition':
       return {
         assetId: 'sfx-ambient-transition',
-        prompt: 'Clean smooth band-passed air wipe transition whoosh with crisp mid-frequency breeze, dry studio mix',
-        baseGainDb: -12,
+        prompt: 'Clean airy transition whoosh with crisp mid-frequency sweep, dry close-mic',
+        baseGainDb,
         durationSeconds: 0.8,
       };
     case 'card-tick':
     default:
       return {
         assetId: 'sfx-card-tick',
-        prompt: 'Crisp dry mechanical drafting tap and fine paper flick, editorial UI click, close-mic studio recording',
-        baseGainDb: -11,
+        prompt: 'Crisp paper-and-mechanical drafting tick, clear documentary diagram UI cue, dry close-mic',
+        baseGainDb,
         durationSeconds: 0.5,
       };
   }
 }
 
 /**
- * Schedules curated SFX cues (<= 4 cues/min, >= 6s cooldown) synced to chapter transitions,
- * editorial cards, and mechanism/reveal beats. Resolves preset-scoped library clips first ($0.00),
- * falling back to live SFX generation only when no library entry matches.
+ * Schedules curated documentary SFX cues (<= 4 cues/min, >= 6s cooldown) synced to chapter
+ * transitions, editorial cards, and mechanism/reveal beats. Resolves preset-scoped library clips
+ * first ($0.00), falling back to live SFX generation only when no library entry matches (e.g.
+ * bespoke sfxHint), while snapping cues into nearby speech/transition gaps or applying -2 dB
+ * overlap ducking.
  */
 export function scheduleSpeechAwareSfxCues(params: {
   words: ReadonlyArray<TranscriptSegment>;
@@ -550,12 +573,24 @@ export function scheduleSpeechAwareSfxCues(params: {
     if (c.kind !== 'chapter-slate') {
       const inSpeech = isInsideActiveSpeech(c.timestampSec, params.words);
       if (inSpeech) {
-        const beatMin = c.beat ? c.beat.startSec : c.timestampSec - GAP_SNAP_WINDOW_SEC;
-        const beatMax = c.beat ? c.beat.endSec - 0.25 : c.timestampSec + GAP_SNAP_WINDOW_SEC;
+        const snapWindow =
+          c.kind === 'reveal-swell' ? REVEAL_SWELL_GAP_SNAP_WINDOW_SEC : GAP_SNAP_WINDOW_SEC;
+        const beatMin =
+          c.kind === 'reveal-swell'
+            ? Math.max(0, c.timestampSec - snapWindow)
+            : c.beat
+              ? c.beat.startSec
+              : c.timestampSec - snapWindow;
+        const beatMax =
+          c.kind === 'reveal-swell'
+            ? c.timestampSec + snapWindow
+            : c.beat
+              ? c.beat.endSec - 0.25
+              : c.timestampSec + snapWindow;
         const nearbyGap = gaps.find((g) => {
           const mid = g.startSec + Math.min(0.15, g.durationSec / 2);
           return (
-            Math.abs(mid - c.timestampSec) <= GAP_SNAP_WINDOW_SEC &&
+            Math.abs(mid - c.timestampSec) <= snapWindow &&
             mid >= beatMin &&
             mid <= beatMax
           );
@@ -593,10 +628,12 @@ export function scheduleSpeechAwareSfxCues(params: {
     });
 
     if (libraryHit) {
+      // Honor P3-T2 documentary Voice -> SFX -> Music mix targets even when curated library clips specify lower gains.
+      const effectiveBaseGain = Math.max(libraryHit.defaultGainDb, targetBaseGainForKind(c.kind));
       const gainDb =
         placement === 'speech-ducked'
-          ? libraryHit.defaultGainDb + SPEECH_OVERLAP_DUCK_DB
-          : libraryHit.defaultGainDb;
+          ? effectiveBaseGain + SPEECH_OVERLAP_DUCK_DB
+          : effectiveBaseGain;
       accepted.push({
         assetId: libraryHit.id,
         kind: c.kind,

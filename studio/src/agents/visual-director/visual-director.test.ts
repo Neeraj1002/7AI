@@ -3,6 +3,7 @@ import type { callLLM, LLMResponse } from '../../llm';
 import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
 import type { ProductionBible } from '../../types/production-bible';
 import { buildStubVisualPlan, planVisualsForBible, splitIntoSemanticClauses } from './index';
+import { buildVisualDirectorSystemPrompt } from '../../prompts/system-prompts';
 
 function makeApprovedBible(overrides?: Partial<ProductionBible>): ProductionBible {
   return {
@@ -283,6 +284,63 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
     expect(result.costUsd).toBe(0.02);
   });
 
+  it('injects read-only <channel-memory> XML block and preserves beat sfxHint', async () => {
+    const bible = makeApprovedBible({
+      channelMemory: {
+        version: 1,
+        provenHookPatterns: ['Quantified paradox hook holds 30s retention.'],
+        dropOffHazards: ['Avoid >15s static stretches.'],
+        scorecardHistory: [],
+        postMortems: [],
+      },
+    });
+    const seenMsgs: string[] = [];
+    const mockComplete = vi.fn(async (req: { messages: Array<{ content: string }> }) => {
+      seenMsgs.push(req.messages[0]?.content ?? '');
+      return {
+        text: JSON.stringify({
+          continuityBible: {
+            paletteTokens: ['ivory'],
+            eraSetting: 'modern',
+            scaleRules: ['left-to-right'],
+            recurringEntities: [],
+          },
+          audioLayer: 'calm',
+          beats: [
+            {
+              clauseText: 'Water drains below.',
+              spokenAnchor: 'Water drains below.',
+              estimatedDurationSec: 4.0,
+              pacingIntent: 'standard',
+              visualStrategy: 'generative-video',
+              cameraIntent: 'none',
+              transitionOut: 'cut',
+              focalBox: null,
+              continuityRefs: [],
+              cardSpec: null,
+              videoPrompt: 'Clean water level lowering slowly',
+              videoMode: 'text-to-video',
+              videoDurationSec: 4,
+              stillPrompt: 'Cross section of water table',
+              stockQuery: null,
+              sfxHint: 'heavy stone valve closing with rushing water',
+            },
+          ],
+        }),
+        model: 'claude-sonnet-test',
+        usage: { inputTokens: 10, outputTokens: 10 },
+        stopReason: 'stop',
+        costUsd: '0.005000',
+      } as unknown as LLMResponse;
+    });
+
+    const res = await planVisualsForBible({ bible }, mockComplete as unknown as typeof callLLM);
+    expect(seenMsgs[0]).toContain('<channel-memory>');
+    expect(seenMsgs[0]).toContain('Quantified paradox hook holds 30s retention.');
+    expect(seenMsgs[0]).toContain('</channel-memory>');
+    expect(res.visualPlan.beats[0].sfxHint).toBe('heavy stone valve closing with rushing water');
+  });
+
   it('locks veo-lite clips to 4s by default and caps 180s bible budget around 12-16s (9%)', async () => {
     const bible = makeApprovedBible({ targetSeconds: 180 });
     const mockComplete = vi.fn(async (req: { messages: Array<{ content: string }> }) => {
@@ -402,5 +460,13 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
     expect(result.visualPlan.beats[2].videoDurationSec).toBe(4);
     expect(result.visualPlan.beats[3].videoDurationSec).toBe(4);
     expect(result.visualPlan.beats[4].visualStrategy).toBe('ai-still');
+  });
+
+  it('enforces scale separation, physical-only accents, and stock-clip vs illustration rules in system prompt', () => {
+    const prompt = buildVisualDirectorSystemPrompt({});
+    expect(prompt).toContain('Scale Separation Rule');
+    expect(prompt).toContain('magnifying-loupe inset');
+    expect(prompt).toContain('Physical-Only Accent Rule');
+    expect(prompt).toContain('Do NOT emit "stock-clip"');
   });
 });

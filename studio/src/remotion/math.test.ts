@@ -18,7 +18,9 @@ import {
   projectToMapViewport,
   resolveSceneSequenceFrames,
   resolveSfxCueFrames,
+  resolveStatChartMaxValue,
   resolveVideoClipTiming,
+  shouldShowRegionalLocator,
 } from './math';
 
 describe('remotion math & layout', () => {
@@ -321,5 +323,42 @@ describe('remotion math & layout', () => {
     expect(resolveSfxCueFrames(2.4, 30)).toBe(72);
     expect(resolveSfxCueFrames(0.5, 30)).toBe(15);
     expect(resolveSfxCueFrames(undefined, 30)).toBe(45);
+  });
+
+  it('forces regionalLocator inset on narrow coastal zooms and anchors percentage charts to 100', () => {
+    // Tight sub-4-degree span even with coastline in view triggers regionalLocator
+    expect(
+      shouldShowRegionalLocator(
+        { minLat: 8.8, maxLat: 9.6, minLon: -80.1, maxLon: -79.4 },
+        { hasCoastlineInView: true, borderPaths: ['M0,0 L10,10'] },
+      ),
+    ).toBe(true);
+    // Broad multi-degree coastal/border span does not force locator
+    expect(
+      shouldShowRegionalLocator(
+        { minLat: 45.0, maxLat: 52.0, minLon: 4.0, maxLon: 16.0 },
+        { hasCoastlineInView: true, borderPaths: ['M0,0 L10,10'] },
+      ),
+    ).toBe(false);
+
+    // Percentage stat charts anchor maxVal to 100 when values <= 100
+    expect(
+      resolveStatChartMaxValue({
+        unit: '%',
+        items: [
+          { value: 26, displayValue: '26%' },
+          { value: 50, displayValue: '>50%' },
+        ],
+      }),
+    ).toBe(100);
+    expect(
+      resolveStatChartMaxValue({
+        unit: 'cm/yr',
+        items: [
+          { value: 12, displayValue: '12 cm/yr' },
+          { value: 45, displayValue: '45 cm/yr' },
+        ],
+      }),
+    ).toBe(45);
   });
 });

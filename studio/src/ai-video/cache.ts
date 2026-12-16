@@ -24,6 +24,7 @@ export function videoCacheKey(params: {
   resolution?: string;
   audio: boolean;
   referenceImageSha256?: string;
+  repairNonce?: string;
 }): string {
   const parts = [
     params.provider,
@@ -39,6 +40,9 @@ export function videoCacheKey(params: {
   }
   if (params.referenceImageSha256) {
     parts.push(params.referenceImageSha256);
+  }
+  if (params.repairNonce) {
+    parts.push(`repair:${params.repairNonce}`);
   }
   return crypto.createHash('sha256').update(parts.join('\u0000'), 'utf8').digest('hex');
 }

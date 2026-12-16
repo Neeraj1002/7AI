@@ -20,6 +20,8 @@ import {
   fitFontSize,
   layoutMapLabels,
   projectToMapViewport,
+  resolveStatChartMaxValue,
+  shouldShowRegionalLocator,
 } from '../math';
 import { buildProjectedVectorMapLayers } from '../map-geometry';
 import type { ExplainerWordTiming } from '../types';
@@ -719,7 +721,7 @@ const MapRouteView: React.FC<{
     () => buildProjectedVectorMapLayers(bounds),
     [bounds],
   );
-  const needsRegionalLocator = !vectorLayers.hasCoastlineInView && vectorLayers.borderPaths.length === 0;
+  const needsRegionalLocator = shouldShowRegionalLocator(bounds, vectorLayers);
   const overviewW = 248;
   const overviewH = 152;
   const regionalLocator = React.useMemo(() => {
@@ -1145,7 +1147,7 @@ const StatChartView: React.FC<{
     ? fitFontSize({ text: card.subtitle, maxWidthPx: availW, maxLines: 2, baseFontPx: 28, minFontPx: 18 })
     : 28;
 
-  const maxVal = Math.max(...card.items.map((it) => it.value), 1);
+  const maxVal = resolveStatChartMaxValue(card);
   const labelColW = Math.round(availW * 0.34);
 
   return (
@@ -1205,13 +1207,15 @@ const StatChartView: React.FC<{
         }}
       >
         {card.items.map((item, idx) => {
-          const delay = 4 + idx * Math.round(fps * 0.16);
+          const delay = idx * 2;
           const grow = spring({
             frame: Math.max(0, frame - delay),
             fps,
-            config: { damping: 20, stiffness: 140 },
-            durationInFrames: Math.round(fps * 0.55),
+            config: { damping: 24, stiffness: 280, overshootClamping: true },
+            durationInFrames: Math.max(4, Math.round(fps * 0.25)),
           });
+          // Keep sampled early frames visibly populated (>= 30% of final bar width) while settling in ~0.25s.
+          const barProgress = 0.3 + 0.7 * clamp(grow, 0, 1);
           const ratio = clamp(item.value / maxVal, 0.04, 1);
           const labelPx = fitFontSize({
             text: item.label,
@@ -1257,6 +1261,7 @@ const StatChartView: React.FC<{
                   flex: 1,
                   height: 44,
                   backgroundColor: hexToRgba(palette.text, 0.08),
+                  border: `1px solid ${hexToRgba(palette.text, 0.14)}`,
                   borderRadius: 10,
                   overflow: 'hidden',
                   position: 'relative',
@@ -1266,10 +1271,10 @@ const StatChartView: React.FC<{
               >
                 <div
                   style={{
-                    width: `${Math.max(4, ratio * 100 * grow)}%`,
+                    width: `${Math.max(4, ratio * 100 * barProgress)}%`,
                     height: '100%',
                     borderRadius: 10,
-                    backgroundColor: item.highlight ? palette.accent : '#64748B',
+                    backgroundColor: item.highlight ? palette.accent : hexToRgba(palette.text, 0.45),
                   }}
                 />
               </div>

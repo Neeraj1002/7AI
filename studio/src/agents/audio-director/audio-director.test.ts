@@ -4,6 +4,7 @@ import {
   findSpeechGaps,
   planAudioDirection,
   scheduleSpeechAwareSfxCues,
+  sfxPromptForKind,
 } from './index';
 import type { StoryArchitecture, VisualPlan } from '../../types/production-bible';
 
@@ -125,10 +126,11 @@ describe('AudioDirector (P2-T3)', () => {
     expect(plan.chapters[0].voiceSettings.stability).toBeLessThan(plan.chapters[1].voiceSettings.stability!);
     expect(plan.chapters[2].voiceSettings.style).toBeGreaterThan(plan.chapters[1].voiceSettings.style!);
 
-    // Chapter gap seconds trigger >= 0.8s silence-dip detection
+    // Routine chapter breaks use crisp 0.65s breath; turning-point pauses >= 1.0s reserve heavy music dip
     expect(plan.chapters[0].gapBeforeSec).toBe(0);
-    expect(plan.chapters[1].gapBeforeSec).toBeGreaterThanOrEqual(0.8);
+    expect(plan.chapters[1].gapBeforeSec).toBeCloseTo(0.65, 2);
     expect(plan.chapters[2].gapBeforeSec).toBeGreaterThanOrEqual(1.0);
+    expect(plan.chapters[3].gapBeforeSec).toBeCloseTo(0.65, 2);
 
     // Multi-track bed rotation avoids one static mood/track across all 4 chapters
     expect(plan.summary.moodSequence).toEqual(['mysterious', 'calm', 'tense', 'inspirational']);
@@ -207,18 +209,77 @@ describe('AudioDirector (P2-T3)', () => {
     expect(snapped).toBeDefined();
     expect(snapped!.placement).toBe('speech-gap');
     expect(snapped!.timestampSec).toBeGreaterThanOrEqual(0.8);
-    expect(snapped!.gainDb).toBeGreaterThanOrEqual(-12);
-    expect(snapped!.gainDb).toBeLessThanOrEqual(-10);
+    expect(snapped!.gainDb).toBe(-11); // card-tick baseGainDb
 
     const ducked = cues.find((c) => c.reason.includes('b-speech-duck'));
     expect(ducked).toBeDefined();
     expect(ducked!.placement).toBe('speech-ducked');
-    expect(ducked!.gainDb).toBeGreaterThanOrEqual(-15);
-    expect(ducked!.gainDb).toBeLessThanOrEqual(-13);
+    expect(ducked!.gainDb).toBe(-13); // card-tick base (-11) + SPEECH_OVERLAP_DUCK_DB (-2)
     expect(ducked!.gainDb).toBeLessThan(snapped!.gainDb);
 
     // b-too-soon was suppressed by 6s cooldown
     expect(cues.find((c) => c.reason.includes('b-too-soon'))).toBeUndefined();
+  });
+
+  it('uses crisp high-harmonic SFX prompts without muffled adjectives and prefers sfxHint over spoken narration', () => {
+    const slate = sfxPromptForKind('chapter-slate');
+    const swell = sfxPromptForKind('reveal-swell');
+    const mechFallback = sfxPromptForKind('mechanism', {
+      beatId: 'b-mech',
+      chapterIndex: 0,
+      startSec: 10,
+      endSec: 14,
+      spokenAnchor: 'raw narration phrase must not appear',
+    });
+    const mechHint = sfxPromptForKind('mechanism', {
+      beatId: 'b-mech-2',
+      chapterIndex: 0,
+      startSec: 10,
+      endSec: 14,
+      spokenAnchor: 'raw narration phrase must not appear',
+      sfxHint: 'heavy steel sluice gate sliding and water rushing',
+    });
+    const card = sfxPromptForKind('card-tick');
+
+    expect(slate.baseGainDb).toBe(-8);
+    expect(swell.baseGainDb).toBe(-8);
+    expect(mechHint.baseGainDb).toBe(-9);
+    expect(card.baseGainDb).toBe(-11);
+
+    for (const spec of [slate, swell, mechFallback, mechHint, card]) {
+      expect(spec.prompt).not.toMatch(/\b(subtle|low|understated|restrained)\b/i);
+    }
+    expect(swell.prompt).toContain('bowed-glass');
+    expect(mechFallback.prompt).not.toContain('raw narration phrase');
+    expect(mechHint.prompt).toContain('heavy steel sluice gate sliding and water rushing');
+    expect(mechHint.prompt).not.toContain('raw narration phrase');
+
+    // reveal-swell snaps into a nearby transition pause within the expanded 1.2s window
+    const revealCues = scheduleSpeechAwareSfxCues({
+      words: [
+        { text: 'Before', startMs: 0, endMs: 500 },
+        { text: 'gap.', startMs: 500, endMs: 900 },
+        // 0.6s pause at 0.90 -> 1.50
+        { text: 'Reveal', startMs: 1500, endMs: 2100 },
+        { text: 'happens', startMs: 2120, endMs: 2600 },
+        { text: 'right', startMs: 2620, endMs: 3000 },
+        { text: 'now.', startMs: 3020, endMs: 3500 },
+      ],
+      beats: [
+        {
+          beatId: 'b-reveal',
+          chapterIndex: 1,
+          startSec: 1.9,
+          endSec: 4.5,
+          pacingIntent: 'reveal-hold',
+        },
+      ],
+      chapterTransitions: [],
+      totalDurationSec: 60,
+    });
+    expect(revealCues[0]?.kind).toBe('reveal-swell');
+    expect(revealCues[0]?.placement).toBe('speech-gap');
+    expect(revealCues[0]?.timestampSec).toBeCloseTo(0.94, 2);
   });
 
   it('resolves curated explainer SFX library at $0.00, rotates variants, and falls back to live SFX only for unmatched bespoke hints', () => {

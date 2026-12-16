@@ -104,6 +104,8 @@ export const VisualPlanBeatSchema = z.object({
   initialStateStillPrompt: z.string().optional(),
   visualInvariant: z.string().optional(),
   stockQuery: z.string().optional(),
+  sfxHint: z.string().optional(),
+  maxHoldSec: z.number().positive().max(30).optional(),
   purpose: z.string().optional(),
 });
 export type VisualPlanBeat = z.infer<typeof VisualPlanBeatSchema>;
@@ -174,8 +176,17 @@ export type MultimodalCriticVerdict = z.infer<typeof MultimodalCriticVerdictSche
 export const RepairActionSchema = z.object({
   round: z.number().int().min(1),
   beatId: z.string().optional(),
+  beatIds: z.array(z.string()).optional(),
+  repairTarget: z.enum(CRITIC_REPAIR_TARGETS).optional(),
+  repairNonce: z.string().optional(),
   action: z.string().min(1),
   costUsd: z.number().nonnegative().default(0),
+  beforeVerdict: z.string().optional(),
+  afterVerdict: z.string().optional(),
+  beforeScore: z.number().optional(),
+  afterScore: z.number().optional(),
+  detail: z.string().optional(),
+  escalated: z.boolean().optional(),
 });
 export type RepairAction = z.infer<typeof RepairActionSchema>;
 

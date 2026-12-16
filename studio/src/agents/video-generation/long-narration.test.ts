@@ -10,6 +10,8 @@ vi.hoisted(() => {
 import {
   narrateChapters,
   normalizeSpeechAudio,
+  probeAudioDurationSeconds,
+  SILENCE_TRIM_VERSION,
   TTS_TARGET_LUFS,
   CHAPTER_GAP_SECONDS,
   CLUE_REVEAL_GAP_SECONDS,
@@ -205,4 +207,42 @@ describe('narrateChapters (Sprint 4 Task 9, R3)', () => {
     expect(retryQuoted.paidCostUsd).toBe(0);
     expect(retryQuoted.cachedChunks).toBeGreaterThanOrEqual(1);
   }, 60_000);
+
+  it('strips leading/trailing silence and clamps excessive intra-chunk pauses without distorting speech', async () => {
+    const rawPath = path.join(dir, 'padded-speech.mp3');
+    const trimmedPath = path.join(dir, 'trimmed-speech.mp3');
+    // 0.6s silence + 0.5s tone + 1.1s internal silence + 0.5s tone + 0.6s trailing silence = 3.3s total
+    await execFileAsync(env.FFMPEG_PATH, [
+      '-y',
+      '-f', 'lavfi', '-i', 'anullsrc=r=24000:cl=mono:d=0.6',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=0.5:sample_rate=24000',
+      '-f', 'lavfi', '-i', 'anullsrc=r=24000:cl=mono:d=1.1',
+      '-f', 'lavfi', '-i', 'sine=frequency=520:duration=0.5:sample_rate=24000',
+      '-f', 'lavfi', '-i', 'anullsrc=r=24000:cl=mono:d=0.6',
+      '-filter_complex', '[0:a][1:a][2:a][3:a][4:a]concat=n=5:v=0:a=1[out]',
+      '-map', '[out]',
+      '-c:a', 'libmp3lame', '-b:a', '128k',
+      rawPath,
+    ]);
+    const beforeDur = await probeAudioDurationSeconds(rawPath);
+    expect(beforeDur).toBeGreaterThan(3.1);
+
+    await normalizeSpeechAudio(rawPath, trimmedPath, undefined, { trimSilence: true });
+    const afterDur = await probeAudioDurationSeconds(trimmedPath);
+    // Expected: ~0.5s + ~0.35s clamped pause + ~0.5s ≈ 1.35s (definitely < 2.2s and > 1.0s)
+    expect(afterDur).toBeGreaterThan(1.0);
+    expect(afterDur).toBeLessThan(2.2);
+
+    // Cache key changes when SILENCE_TRIM_VERSION or repairNonce is added
+    const baseKey = chunkKey('cedar', 'eleven_multilingual_v2', 'calm', 'Hello world');
+    const trimmedKey = chunkKey('cedar', 'eleven_multilingual_v2', 'calm', 'Hello world', 'narrator', [
+      SILENCE_TRIM_VERSION,
+    ]);
+    const repairedKey = chunkKey('cedar', 'eleven_multilingual_v2', 'calm', 'Hello world', 'narrator', [
+      SILENCE_TRIM_VERSION,
+      'repair:r1-abc',
+    ]);
+    expect(trimmedKey).not.toBe(baseKey);
+    expect(repairedKey).not.toBe(trimmedKey);
+  }, 30_000);
 });

@@ -290,6 +290,7 @@ export async function generateVideoClipViaProvider(
     ...(resolution && { resolution }),
     audio,
     ...(referenceImageSha256 && { referenceImageSha256 }),
+    ...(req.repairNonce && { repairNonce: req.repairNonce }),
   });
 
   const cacheDir = req.cacheDir ?? AI_VIDEO_CACHE_ROOT;

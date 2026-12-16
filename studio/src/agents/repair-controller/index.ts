@@ -1,0 +1,1186 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { estimateVideoClipCostUsd, resolveClipResolution, snapDurationForModel, type AiVideoModelKey } from '../../ai-video';
+import { resolveAiVisualsPurpose, resolveImagePricing, resolvePlanningStillUsd } from '../../ai-visuals';
+import {
+  compactCardForDwell,
+  EditorialCardSpecSchema,
+  validateCardLayout,
+  type EditorialCardSpec,
+} from '../../editorial-cards';
+import { resolveMediaPurpose, resolveTtsPricing, resolveTranscriptionPricing, type MediaProvider, type TranscriptSegment } from '../../media';
+import type {
+  CriticRepairTarget,
+  MultimodalCriticDefect,
+  MultimodalCriticVerdict,
+  ProductionBible,
+  RepairAction,
+  ShotAssetManifest,
+  VisualPlanBeat,
+} from '../../types/production-bible';
+import { applyAssetRouterResultToBible, resolveAssetsForVisualPlan, type AssetRouterOptions } from '../asset-router';
+import { applyAudioDirectionToBible, planAudioDirection } from '../audio-director';
+import type { ScriptChapter } from '../script-generation/long-form';
+import { narrateChapters } from '../video-generation/long-narration';
+import { DEFAULT_GENERATIVE_VIDEO_FRACTION } from '../visual-director/schema';
+
+export const MAX_VIDEO_REPAIR_LOOPS = 2;
+export const MAX_REPAIR_SHOT_FRACTION = 0.3;
+
+const EST_CRITIC_REVERIFY_USD = 0.05;
+const MAX_AUDIO_WORDS_PER_SECOND = 2.6;
+
+export type SurgicalRepairStatus =
+  | 'passed'
+  | 'repaired_and_passed'
+  | 'needs_human_review'
+  | 'escalated_too_many_defects'
+  | 'escalated_rewrite';
+
+export type RepairChapterTiming = {
+  chapterIndex?: number;
+  title: string;
+  startSec: number;
+  endSec: number;
+};
+
+export type RenderAndCritiqueResult = {
+  mp4Path: string;
+  srtPath?: string;
+  verdict: MultimodalCriticVerdict;
+  deterministicPassed?: boolean;
+  criticCostUsd?: number;
+  renderDurationMs?: number;
+  sceneMapping?: {
+    scenes?: Array<{
+      sceneId: string;
+      chapterIndex: number;
+      startSec: number;
+      endSec: number;
+      visualKind?: string;
+    }>;
+  };
+  narrationAudioPath?: string;
+  chapterTimings?: RepairChapterTiming[];
+  words?: TranscriptSegment[];
+  chunkPaths?: string[];
+};
+
+export type RenderAndCritiqueContext = {
+  bible: ProductionBible;
+  round: number;
+  touchedBeatIds: string[];
+  regeneratedAudioChapters: number[];
+  narrationAudioPath?: string;
+  chapterTimings?: RepairChapterTiming[];
+  words?: TranscriptSegment[];
+  chunkPaths?: string[];
+};
+
+export type RenderAndCritiqueFn = (
+  ctx: RenderAndCritiqueContext,
+) => Promise<RenderAndCritiqueResult>;
+
+export type AudioRepairFnResult = {
+  costUsd: number;
+  narrationAudioPath?: string;
+  chapterTimings?: RepairChapterTiming[];
+  words?: TranscriptSegment[];
+  chunkPaths?: string[];
+  narrationSegments?: Array<Record<string, unknown>>;
+};
+
+export type AudioRepairFn = (params: {
+  bible: ProductionBible;
+  affectedChapters: number[];
+  defects: MultimodalCriticDefect[];
+  repairNonce: string;
+  remainingBudgetUsd: number;
+  workDir: string;
+  outputPath: string;
+}) => Promise<AudioRepairFnResult>;
+
+export type SurgicalRepairConfig = {
+  maxRepairLoops?: number;
+  maxRepairShotFraction?: number;
+  maxRunCostUsd: number;
+  priorSpentUsd?: number;
+  initialRenderResult?: RenderAndCritiqueResult;
+  stub?: boolean;
+  signal?: AbortSignal;
+  maxGenerativeVideoSeconds?: number;
+  defaultVideoModel?: AiVideoModelKey;
+  audioWorkDir?: string;
+  audioOutputPath?: string;
+  voice?: string;
+  presetKey?: string | null;
+  ttsProvider?: MediaProvider;
+  transcriptionProvider?: MediaProvider;
+  chapters?: ScriptChapter[];
+  chapterTimings?: RepairChapterTiming[];
+  assetRouterOptions?: Partial<AssetRouterOptions>;
+  repairAudioFn?: AudioRepairFn;
+  onRound?: (info: {
+    round: number;
+    touchedBeatIds: string[];
+    regeneratedAudioChapters: number[];
+    deltaCostUsd: number;
+    beforeVerdict: string;
+    afterVerdict: string;
+    beforeScore: number;
+    afterScore: number;
+    keptAsBest: boolean;
+  }) => Promise<void> | void;
+};
+
+export type SurgicalRepairResult = {
+  status: SurgicalRepairStatus;
+  bible: ProductionBible;
+  bestCut: RenderAndCritiqueResult;
+  bestRound: number;
+  bestScore: number;
+  roundsCompleted: number;
+  totalDeltaCostUsd: number;
+  touchedBeatIds: string[];
+  escalationReason?: string;
+  budgetExhausted?: boolean;
+  history: RepairAction[];
+};
+
+function cloneBible(bible: ProductionBible): ProductionBible {
+  return structuredClone(bible);
+}
+
+function roundUsd(value: number): number {
+  return Number(Math.max(0, value).toFixed(6));
+}
+
+function makeRepairNonce(runId: string, round: number, beatId: string, guidance: string): string {
+  const hash = crypto
+    .createHash('sha256')
+    .update(`${runId}\u0000r${round}\u0000${beatId}\u0000${guidance}`)
+    .digest('hex')
+    .slice(0, 10);
+  return `r${round}-${hash}`;
+}
+
+/**
+ * Deterministic scalar ranking over a `MultimodalCriticVerdict` so the repair controller
+ * can objectively keep the highest-scoring cut if a later round fails to improve quality.
+ */
+export function scoreCriticVerdict(verdict: MultimodalCriticVerdict): number {
+  const blockingCount = verdict.defects.filter((d) => d.severity === 'blocking').length;
+  const acceptableCount = verdict.defects.filter((d) => d.severity === 'acceptable').length;
+  const isCleanPass =
+    blockingCount === 0 && (verdict.overallPass === true || verdict.verdict === 'pass' || verdict.verdict === 'stub_pass');
+
+  const scoreVals = verdict.dimensionScores
+    ? Object.values(verdict.dimensionScores).filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+    : [];
+  const baseMean =
+    scoreVals.length > 0
+      ? scoreVals.reduce((sum, v) => sum + v, 0) / scoreVals.length
+      : verdict.deterministicPassed === false
+        ? 0
+        : isCleanPass
+          ? 8
+          : 5;
+
+  const score = baseMean - blockingCount * 2 - acceptableCount * 0.1 + (isCleanPass ? 10 : 0);
+  return Number(score.toFixed(4));
+}
+
+function isVerdictPassing(verdict: MultimodalCriticVerdict): boolean {
+  const blockingCount = verdict.defects.filter((d) => d.severity === 'blocking').length;
+  if (blockingCount > 0) return false;
+  return verdict.overallPass === true || verdict.verdict === 'pass' || verdict.verdict === 'stub_pass';
+}
+
+function resolveBeatIndexForDefect(
+  defect: MultimodalCriticDefect,
+  beats: VisualPlanBeat[],
+  sceneMapping?: RenderAndCritiqueResult['sceneMapping'],
+): number {
+  if (defect.beatId) {
+    const direct = beats.findIndex((b) => b.beatId === defect.beatId);
+    if (direct >= 0) return direct;
+  }
+  if (typeof defect.timestampSec === 'number' && Number.isFinite(defect.timestampSec)) {
+    const mapped = sceneMapping?.scenes?.find(
+      (s) => s.startSec <= defect.timestampSec! && defect.timestampSec! < s.endSec,
+    );
+    if (mapped) {
+      const mappedIdx = beats.findIndex((b) => b.beatId === mapped.sceneId);
+      if (mappedIdx >= 0) return mappedIdx;
+    }
+    let cursor = 0;
+    for (let i = 0; i < beats.length; i += 1) {
+      const dur = beats[i].estimatedDurationSec ?? 4;
+      if (defect.timestampSec >= cursor && defect.timestampSec < cursor + dur) {
+        return i;
+      }
+      cursor += dur;
+    }
+  }
+  return -1;
+}
+
+function resolveChapterIndexForDefect(
+  defect: MultimodalCriticDefect,
+  beats: VisualPlanBeat[],
+  chapterTimings: RepairChapterTiming[],
+): number {
+  if (typeof defect.chapterIndex === 'number' && defect.chapterIndex >= 0) {
+    return defect.chapterIndex;
+  }
+  if (defect.beatId) {
+    const beat = beats.find((b) => b.beatId === defect.beatId);
+    if (beat) return beat.chapterIndex;
+  }
+  if (typeof defect.timestampSec === 'number' && Number.isFinite(defect.timestampSec) && chapterTimings.length > 0) {
+    const hit = chapterTimings.find(
+      (c) => c.startSec <= defect.timestampSec! && defect.timestampSec! <= c.endSec,
+    );
+    if (hit) {
+      return hit.chapterIndex ?? chapterTimings.indexOf(hit);
+    }
+  }
+  return 0;
+}
+
+function appendRepairGuidance(basePrompt: string | undefined, guidance: string): string {
+  const cleanedBase = (basePrompt ?? '').replace(/\s*\[Repair fix:[\s\S]*?\]\s*$/i, '').trim();
+  const compactGuidance = guidance.replace(/\s+/g, ' ').trim().slice(0, 320);
+  if (!compactGuidance) return cleanedBase;
+  return cleanedBase
+    ? `${cleanedBase} [Repair fix: ${compactGuidance}]`
+    : compactGuidance;
+}
+
+function stripDanglingConnector(text: string): string {
+  return text
+    .replace(/\s+(?:vs\.?|versus|and|or|to|of|for|in|with|by|&|-|—|–)\s*$/i, '')
+    .replace(/[:;,-]+$/, '')
+    .trim();
+}
+
+function trimWords(text: string, maxWords: number): string {
+  return text.trim().split(/\s+/).filter(Boolean).slice(0, maxWords).join(' ');
+}
+
+function repairEditorialCardSpec(
+  beat: VisualPlanBeat,
+  defects: MultimodalCriticDefect[],
+): { cardSpec: Record<string, unknown>; summary: string } {
+  const rawCard = beat.cardSpec;
+  const parsed = rawCard ? EditorialCardSpecSchema.safeParse(rawCard) : null;
+  if (!parsed || !parsed.success) {
+    return {
+      cardSpec: rawCard ?? {},
+      summary: 'card spec invalid; retained original spec for manual review ($0.00)',
+    };
+  }
+
+  let card: EditorialCardSpec = structuredClone(parsed.data);
+  const notes: string[] = [];
+  const combinedDetail = defects.map((d) => `${d.category} ${d.detail} ${d.fixGuidance ?? ''}`).join(' ').toLowerCase();
+
+  if ('title' in card && typeof card.title === 'string') {
+    const cleanedTitle = stripDanglingConnector(card.title);
+    if (cleanedTitle && cleanedTitle !== card.title) {
+      card = { ...card, title: cleanedTitle };
+      notes.push('cleaned dangling title connector');
+    }
+  }
+
+  if (combinedDetail.includes('overlap') && card.kind !== 'place-date-lower-third') {
+    if (card.compositeMode === 'over-still') {
+      card = { ...card, compositeMode: 'standalone' };
+      notes.push('switched card compositeMode to standalone');
+    }
+  }
+
+  const targetDwell = Math.max(2.0, (beat.estimatedDurationSec ?? 4.5) - 0.5);
+  const compacted = compactCardForDwell(card, targetDwell);
+  if (compacted && validateCardLayout(compacted, { format: 'long' }).ok) {
+    card = compacted;
+    notes.push(`compacted card for ${targetDwell.toFixed(1)}s dwell`);
+  } else {
+    // Fallback deterministic trim without triggering paid media generation.
+    if (card.kind === 'stat-chart') {
+      const deduped: typeof card.items = [];
+      const seen = new Set<string>();
+      for (const item of card.items) {
+        const label = trimWords(stripDanglingConnector(item.label), 2) || item.label;
+        const key = label.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        deduped.push({ ...item, label });
+      }
+      if (deduped.length >= 2) {
+        card = {
+          kind: 'stat-chart',
+          ...(card.title && { title: trimWords(stripDanglingConnector(card.title), 4) }),
+          ...(card.compositeMode && { compositeMode: card.compositeMode }),
+          items: deduped.slice(0, 4),
+        };
+        notes.push('deduped and trimmed stat-chart labels');
+      }
+    } else if (card.kind === 'timeline') {
+      card = {
+        kind: 'timeline',
+        ...(card.title && { title: trimWords(stripDanglingConnector(card.title), 4) }),
+        ...(card.compositeMode && { compositeMode: card.compositeMode }),
+        items: card.items.slice(0, 3).map((it) => ({
+          ...it,
+          label: trimWords(stripDanglingConnector(it.label), 3) || it.label,
+        })),
+      };
+      notes.push('trimmed timeline labels');
+    } else if (card.kind === 'split-compare') {
+      card = {
+        ...card,
+        ...(card.title && { title: trimWords(stripDanglingConnector(card.title), 4) }),
+        left: { ...card.left, body: trimWords(card.left.body, 5) },
+        right: { ...card.right, body: trimWords(card.right.body, 5) },
+      };
+      notes.push('trimmed split-compare body text');
+    } else if (card.kind === 'map-route') {
+      card = {
+        ...card,
+        ...(card.title && { title: trimWords(stripDanglingConnector(card.title), 4) }),
+        waypoints: card.waypoints.slice(0, 3).map((wp) => ({
+          ...wp,
+          label: trimWords(wp.label, 3) || wp.label,
+        })),
+      };
+      notes.push('trimmed map-route labels');
+    }
+  }
+
+  return {
+    cardSpec: card as unknown as Record<string, unknown>,
+    summary: notes.length > 0 ? notes.join('; ') : 'applied layout-safe card refresh ($0.00)',
+  };
+}
+
+function complementCameraIntent(intent: string | undefined, hasFocalBox: boolean): string {
+  const cur = (intent ?? '').toLowerCase();
+  if (cur.includes('push-in') || cur.includes('zoom-in')) return 'pull-back';
+  if (cur.includes('pull-back') || cur.includes('zoom-out')) return 'push-in';
+  if (cur.includes('pan-left')) return 'pan-right';
+  if (cur.includes('pan-right')) return 'pan-left';
+  return hasFocalBox ? 'pan-to-focal' : 'pull-back';
+}
+
+function buildNextSplitBeatId(baseBeatId: string, existingIds: Set<string>): string {
+  let n = 2;
+  const stem = baseBeatId.replace(/__hold\d+$/, '');
+  while (existingIds.has(`${stem}__hold${n}`)) {
+    n += 1;
+  }
+  return `${stem}__hold${n}`;
+}
+
+function splitHoldBeatInPlan(params: {
+  beatId: string;
+  beats: VisualPlanBeat[];
+  shotAssets: ShotAssetManifest[];
+}): { splitBeatId?: string; primaryDurSec: number; cameraIntent: string } {
+  const { beatId, beats, shotAssets } = params;
+  const idx = beats.findIndex((b) => b.beatId === beatId);
+  if (idx < 0) return { primaryDurSec: 5.0, cameraIntent: 'push-in' };
+  const beat = beats[idx];
+  const origDur = beat.estimatedDurationSec ?? 7.7;
+  const halfDur = Number(Math.max(2.2, Math.min(6.0, origDur / 2)).toFixed(2));
+  const remDur = Number(Math.max(2.0, Math.min(6.0, origDur - halfDur)).toFixed(2));
+  const hasFocal = Boolean(beat.focalBox);
+  const primaryCam =
+    !beat.cameraIntent || beat.cameraIntent === 'static-diagram' || beat.cameraIntent === 'none'
+      ? hasFocal
+        ? 'pan-to-focal'
+        : 'push-in'
+      : beat.cameraIntent;
+  const secondaryCam = complementCameraIntent(primaryCam, hasFocal);
+
+  const existingIds = new Set(beats.map((b) => b.beatId));
+  const secondBeatId = buildNextSplitBeatId(beat.beatId, existingIds);
+
+  const words = beat.spokenAnchor.trim().split(/\s+/).filter(Boolean);
+  let anchor1 = beat.spokenAnchor;
+  let anchor2 = beat.spokenAnchor;
+  if (words.length >= 4) {
+    const mid = Math.ceil(words.length / 2);
+    anchor1 = words.slice(0, mid).join(' ');
+    anchor2 = words.slice(mid).join(' ');
+  }
+
+  beat.spokenAnchor = anchor1;
+  beat.estimatedDurationSec = halfDur;
+  beat.maxHoldSec = 7.0;
+  beat.cameraIntent = primaryCam;
+  beat.pacingIntent = 'standard';
+
+  const secondBeat: VisualPlanBeat = {
+    ...structuredClone(beat),
+    beatId: secondBeatId,
+    spokenAnchor: anchor2,
+    estimatedDurationSec: remDur,
+    maxHoldSec: 7.0,
+    cameraIntent: secondaryCam,
+    pacingIntent: 'standard',
+  };
+  beats.splice(idx + 1, 0, secondBeat);
+
+  // Clone matching cached shotAsset ($0.00) alongside beat index so remotionScenes & AssetRouter stay aligned.
+  const shotIdx = shotAssets.findIndex((s) => s.beatId === beatId);
+  const templateShot = shotIdx >= 0 ? shotAssets[shotIdx] : shotAssets[idx];
+  if (templateShot) {
+    const clonedShot: ShotAssetManifest = {
+      ...structuredClone(templateShot),
+      beatId: secondBeatId,
+      cached: true,
+      costUsd: 0,
+    };
+    const insertAt = shotIdx >= 0 ? shotIdx + 1 : Math.min(idx + 1, shotAssets.length);
+    shotAssets.splice(insertAt, 0, clonedShot);
+  }
+
+  return { splitBeatId: secondBeatId, primaryDurSec: halfDur, cameraIntent: primaryCam };
+}
+
+function repairLocalBeatPacing(
+  beat: VisualPlanBeat,
+  defects: MultimodalCriticDefect[],
+  planCtx?: { beats: VisualPlanBeat[]; shotAssets: ShotAssetManifest[] },
+): string {
+  const combined = defects.map((d) => `${d.category} ${d.detail} ${d.fixGuidance ?? ''}`).join(' ').toLowerCase();
+  const isHoldExceeded = defects.some((d) => d.category === 'pacing_hold_exceeded');
+  const changes: string[] = [];
+
+  if (
+    isHoldExceeded ||
+    combined.includes('static') ||
+    combined.includes('hold') ||
+    combined.includes('freeze') ||
+    combined.includes('slow')
+  ) {
+    if (isHoldExceeded && beat.visualStrategy !== 'generative-video' && planCtx) {
+      const splitRes = splitHoldBeatInPlan({
+        beatId: beat.beatId,
+        beats: planCtx.beats,
+        shotAssets: planCtx.shotAssets,
+      });
+      changes.push(
+        `split_hold->${splitRes.splitBeatId ?? beat.beatId} (maxHoldSec=7.0s, dur=${splitRes.primaryDurSec}s, cameraIntent=${splitRes.cameraIntent})`,
+      );
+      return changes.join(', ');
+    }
+    const nextDur = Number(Math.max(2.2, Math.min(6.2, (beat.estimatedDurationSec ?? 6.5) - 1.2)).toFixed(2));
+    beat.estimatedDurationSec = nextDur;
+    beat.maxHoldSec = 7.0;
+    if (beat.cameraIntent === 'static-diagram' || beat.cameraIntent === 'none' || !beat.cameraIntent) {
+      beat.cameraIntent = beat.focalBox ? 'pan-to-focal' : 'push-in';
+    }
+    beat.pacingIntent = 'standard';
+    changes.push(`dur=${nextDur}s, maxHoldSec=7.0s, cameraIntent=${beat.cameraIntent}`);
+  } else {
+    const nextDur = Number(Math.max(2.4, Math.min(6.5, beat.estimatedDurationSec ?? 4.0)).toFixed(2));
+    beat.estimatedDurationSec = nextDur;
+    if (beat.transitionOut === 'dip-to-black') {
+      beat.transitionOut = 'cross-dissolve';
+      changes.push('transitionOut=cross-dissolve');
+    }
+    changes.push(`dur=${nextDur}s`);
+  }
+
+  return changes.join(', ');
+}
+
+function estimateAudioRepairCostUsd(
+  chapters: ScriptChapter[],
+  affectedChapters: number[],
+  ttsProvider: MediaProvider,
+  transcriptionProvider: MediaProvider,
+  voice?: string,
+): number {
+  const ttsPricing = resolveTtsPricing(resolveMediaPurpose('tts', voice, ttsProvider).model);
+  const sttPricing = resolveTranscriptionPricing(
+    resolveMediaPurpose('transcription', transcriptionProvider, transcriptionProvider).model,
+  );
+  let total = 0;
+  for (const ci of affectedChapters) {
+    const ch = chapters[ci];
+    if (!ch) continue;
+    const chars = ch.text.length;
+    const words = ch.text.trim().split(/\s+/).filter(Boolean).length;
+    const estSec = Math.max(2, words / MAX_AUDIO_WORDS_PER_SECOND);
+    total += chars * ttsPricing.perCharacterUsd + estSec * sttPricing.perSecondUsd;
+  }
+  return roundUsd(total);
+}
+
+async function defaultRepairAudio(params: {
+  bible: ProductionBible;
+  chapters: ScriptChapter[];
+  affectedChapters: number[];
+  defects: MultimodalCriticDefect[];
+  repairNonce: string;
+  workDir: string;
+  outputPath: string;
+  voice?: string;
+  presetKey?: string | null;
+  ttsProvider?: MediaProvider;
+  transcriptionProvider?: MediaProvider;
+}): Promise<AudioRepairFnResult> {
+  const audioPlan = planAudioDirection({
+    storyArchitecture: params.bible.storyArchitecture,
+    chapters: params.chapters,
+    visualPlan: params.bible.visualPlan,
+    presetKey: params.presetKey ?? params.bible.channelProfile.direction?.preset ?? 'explainer',
+    defaultVoice: params.voice ?? params.bible.channelProfile.audio?.defaultVoice ?? 'cedar',
+    defaultMoodTag: (params.bible.channelProfile.audio?.defaultMoodTag as never) ?? 'calm',
+    ttsProvider: params.ttsProvider,
+    transcriptionProvider: params.transcriptionProvider,
+    seed: params.bible.runId,
+  });
+
+  const affectedSet = new Set(params.affectedChapters);
+  // Extract explicit mispronounced token -> spoken-form pairs from Critic detail (e.g. "number 1,836 ... instead of 'one thousand eight hundred thirty-six'")
+  // so targeted chapter re-synthesis speaks numbers/tokens accurately rather than repeating ambiguous raw formatting.
+  const tokenReplacements: Array<{ raw: string; spoken: string }> = [];
+  for (const defect of params.defects) {
+    const detail = defect.detail ?? '';
+    const m = detail.match(
+      /pronouncing\s+(?:the\s+\w+\s+)?['"]?([^'"\s]+)['"]?[\s\S]*?instead\s+of\s+['"]([^'"]+)['"]/i,
+    );
+    if (m && m[1] && m[2]) {
+      tokenReplacements.push({ raw: m[1].trim(), spoken: m[2].trim() });
+    }
+  }
+  const patchedChapters = params.chapters.map((ch, ci) => {
+    if (!affectedSet.has(ci) || tokenReplacements.length === 0) return ch;
+    let text = ch.text;
+    for (const rep of tokenReplacements) {
+      if (rep.raw && rep.spoken && text.includes(rep.raw)) {
+        text = text.split(rep.raw).join(rep.spoken);
+      }
+    }
+    return text === ch.text ? ch : { ...ch, text };
+  });
+
+  const guidanceNote = params.defects
+    .map((d) => (d.fixGuidance ?? d.detail).trim())
+    .filter(Boolean)
+    .join('; ')
+    .slice(0, 180);
+
+  const chapterDirections = audioPlan.chapters.map((ch, ci) => {
+    const isTargeted = affectedSet.has(ci);
+    return {
+      direction: isTargeted && guidanceNote ? `${ch.deliveryCue} Clear articulation: ${guidanceNote}` : ch.deliveryCue,
+      voiceSettings: ch.voiceSettings,
+      gapBeforeSec: ch.gapBeforeSec,
+      ...(isTargeted && { repairNonce: params.repairNonce }),
+    };
+  });
+
+  await fs.mkdir(params.workDir, { recursive: true });
+  await fs.mkdir(path.dirname(params.outputPath), { recursive: true });
+
+  const narration = await narrateChapters({
+    chapters: patchedChapters,
+    voice: audioPlan.voice,
+    multiVoice: true,
+    presetKey: params.presetKey ?? params.bible.channelProfile.direction?.preset ?? 'explainer',
+    ttsProvider: audioPlan.ttsProvider,
+    transcriptionProvider: audioPlan.transcriptionProvider,
+    passChunkContext: true,
+    allowOpenAiFallback: true,
+    chapterDirections,
+    workDir: params.workDir,
+    outputPath: params.outputPath,
+  });
+
+  return {
+    costUsd: roundUsd(narration.ttsCostUsd + narration.transcriptionCostUsd),
+    narrationAudioPath: narration.audioPath,
+    chapterTimings: narration.chapterTimings.map((ct, ci) => ({
+      chapterIndex: ci,
+      title: ct.title,
+      startSec: ct.startSec,
+      endSec: ct.endSec,
+    })),
+    words: narration.words,
+    chunkPaths: narration.chunks.map((c) => c.audioPath),
+    narrationSegments: narration.chapterTimings.map((ct, ci) => ({
+      ...ct,
+      chapterIndex: ci,
+      arcStage: audioPlan.chapters[ci]?.arcStage,
+      moodTag: audioPlan.chapters[ci]?.moodTag,
+      deliveryCue: audioPlan.chapters[ci]?.deliveryCue,
+    })),
+  };
+}
+
+function estimateMediaRepairCostUsd(params: {
+  beatsToRepair: VisualPlanBeat[];
+  defaultVideoModel: AiVideoModelKey;
+  stub: boolean;
+}): number {
+  if (params.stub || params.beatsToRepair.length === 0) return 0;
+  const stillModel = resolveAiVisualsPurpose('still-generation').model;
+  const stillPricing = resolveImagePricing(stillModel);
+  const estStillUsd = resolvePlanningStillUsd(stillPricing, { landscape: true, quality: 'low' });
+  let total = 0;
+  for (const beat of params.beatsToRepair) {
+    if (beat.visualStrategy === 'generative-video') {
+      const modelKey = beat.videoModel ?? params.defaultVideoModel;
+      const resolution = resolveClipResolution(modelKey);
+      const dur = snapDurationForModel(modelKey, beat.videoDurationSec ?? 4);
+      total += Number(estimateVideoClipCostUsd(modelKey, dur, { resolution, audio: false }));
+      if (beat.videoMode === 'image-to-video') total += estStillUsd;
+    } else if (beat.visualStrategy === 'ai-still') {
+      total += estStillUsd;
+    }
+  }
+  return roundUsd(total);
+}
+
+/**
+ * Bounded Surgical Self-Healing Loop (`MAX_VIDEO_REPAIR_LOOPS = 2`, `<= 30%` beats touched).
+ * Routes localized `blocking` `MultimodalCriticDefect` entries strictly to their target subsystem
+ * (`AssetRouter` with explicit `repairNonce`, `EditorialCardSpec` compaction, `AudioDirector` +
+ * `narrateChapters` chapter re-synthesis, or local `VisualPlan` pacing adjustment) while preserving
+ * all passing beats' SHA-256 cached assets at `$0.00`.
+ */
+export async function runSurgicalRepairLoop(
+  initialBible: ProductionBible,
+  renderAndCritiqueFn: RenderAndCritiqueFn,
+  config: SurgicalRepairConfig,
+): Promise<SurgicalRepairResult> {
+  const maxLoops = Math.max(0, Math.min(config.maxRepairLoops ?? MAX_VIDEO_REPAIR_LOOPS, MAX_VIDEO_REPAIR_LOOPS));
+  const maxRepairFraction = config.maxRepairShotFraction ?? MAX_REPAIR_SHOT_FRACTION;
+  const stub = Boolean(config.stub);
+  const defaultVideoModel: AiVideoModelKey = config.defaultVideoModel ?? 'veo-lite';
+  const maxGenerativeVideoSeconds =
+    config.maxGenerativeVideoSeconds ??
+    Math.max(8, Math.round(initialBible.targetSeconds * DEFAULT_GENERATIVE_VIDEO_FRACTION));
+
+  const repairHistory: RepairAction[] = [...(initialBible.qaReports?.repairHistory ?? [])];
+  const allVerdicts: MultimodalCriticVerdict[] = [...(initialBible.qaReports?.multimodalVerdicts ?? [])];
+
+  let workingBible = cloneBible(initialBible);
+  let totalSpentUsd = roundUsd(config.priorSpentUsd ?? 0);
+  let totalDeltaCostUsd = 0;
+  const allTouchedBeatIds = new Set<string>();
+
+  const chapters: ScriptChapter[] =
+    config.chapters ??
+    workingBible.script?.sanctionedChapters ??
+    (workingBible.script?.sanctionedScriptText
+      ? [{ title: 'Chapter 1', text: workingBible.script.sanctionedScriptText }]
+      : []);
+
+  let currentCut: RenderAndCritiqueResult;
+  if (config.initialRenderResult) {
+    currentCut = config.initialRenderResult;
+  } else {
+    currentCut = await renderAndCritiqueFn({
+      bible: workingBible,
+      round: 0,
+      touchedBeatIds: [],
+      regeneratedAudioChapters: [],
+    });
+    const round0CriticCost = stub ? 0 : roundUsd(currentCut.criticCostUsd ?? currentCut.verdict.costUsd ?? 0);
+    totalSpentUsd = roundUsd(totalSpentUsd + round0CriticCost);
+    totalDeltaCostUsd = roundUsd(totalDeltaCostUsd + round0CriticCost);
+  }
+
+  if (
+    !allVerdicts.includes(currentCut.verdict) &&
+    allVerdicts[allVerdicts.length - 1]?.evaluatedAt !== currentCut.verdict.evaluatedAt
+  ) {
+    allVerdicts.push(currentCut.verdict);
+  }
+
+  let bestCut = currentCut;
+  let bestBible = cloneBible(workingBible);
+  let bestRound = 0;
+  let bestScore = scoreCriticVerdict(currentCut.verdict);
+  let roundsCompleted = 0;
+
+  const finalize = (
+    status: SurgicalRepairStatus,
+    escalationReason?: string,
+    budgetExhausted = false,
+  ): SurgicalRepairResult => {
+    const outBible = cloneBible(bestBible);
+    outBible.qaReports = {
+      deterministic: bestBible.qaReports?.deterministic ?? workingBible.qaReports?.deterministic,
+      multimodalVerdicts: allVerdicts,
+      repairHistory,
+    };
+    return {
+      status,
+      bible: outBible,
+      bestCut,
+      bestRound,
+      bestScore,
+      roundsCompleted,
+      totalDeltaCostUsd: roundUsd(totalDeltaCostUsd),
+      touchedBeatIds: [...allTouchedBeatIds],
+      ...(escalationReason && { escalationReason }),
+      ...(budgetExhausted && { budgetExhausted: true }),
+      history: repairHistory,
+    };
+  };
+
+  if (isVerdictPassing(currentCut.verdict)) {
+    return finalize('passed');
+  }
+
+  let latestChapterTimings: RepairChapterTiming[] =
+    currentCut.chapterTimings ??
+    config.chapterTimings ??
+    [];
+  let latestNarrationAudioPath = currentCut.narrationAudioPath;
+  let latestWords = currentCut.words;
+  let latestChunkPaths = currentCut.chunkPaths;
+
+  for (let round = 1; round <= maxLoops; round += 1) {
+    config.signal?.throwIfAborted();
+    const beforeVerdict = currentCut.verdict;
+    const beforeScore = scoreCriticVerdict(beforeVerdict);
+    const blockingDefects = beforeVerdict.defects.filter((d) => d.severity === 'blocking');
+
+    if (blockingDefects.length === 0) {
+      return finalize(roundsCompleted > 0 ? 'repaired_and_passed' : 'passed');
+    }
+
+    const beats = workingBible.visualPlan?.beats ?? [];
+    const totalBeats = beats.length;
+
+    // 1. Escalate cleanly if systemic script/architecture rewrite is required.
+    const hasScriptRewrite =
+      blockingDefects.some((d) => d.repairTarget === 'script') ||
+      (beforeVerdict.verdict === 'rewrite' &&
+        blockingDefects.every((d) => !d.repairTarget || d.repairTarget === 'script'));
+    if (hasScriptRewrite) {
+      const reason = 'Escalated: systemic rewrite defect requires Script/StoryArchitect revision (not shot repair).';
+      repairHistory.push({
+        round,
+        action: 'escalate_rewrite',
+        costUsd: 0,
+        beforeVerdict: beforeVerdict.verdict,
+        afterVerdict: 'escalated_rewrite',
+        beforeScore,
+        afterScore: beforeScore,
+        detail: reason,
+        escalated: true,
+      });
+      return finalize('escalated_rewrite', reason);
+    }
+
+    // 2. Map defects to beat IDs and enforce the <= 30% failed-beats surgical cap.
+    const mappedDefects = blockingDefects.map((defect) => {
+      const beatIdx = resolveBeatIndexForDefect(defect, beats, currentCut.sceneMapping);
+      const beat = beatIdx >= 0 ? beats[beatIdx] : undefined;
+      const target: CriticRepairTarget = defect.repairTarget ?? 'still';
+      return { defect, beatIdx, beat, target };
+    });
+
+    const failedBeatIds = new Set(
+      mappedDefects
+        .filter((m) => m.beat && m.target !== 'audio_line')
+        .map((m) => m.beat!.beatId),
+    );
+    const failedFraction = totalBeats > 0 ? failedBeatIds.size / totalBeats : 0;
+    if (totalBeats > 0 && failedFraction > maxRepairFraction) {
+      const pct = (failedFraction * 100).toFixed(1);
+      const capPct = (maxRepairFraction * 100).toFixed(0);
+      const reason = `Escalated: ${failedBeatIds.size}/${totalBeats} beats (${pct}%) have blocking defects, exceeding ${capPct}% surgical repair cap.`;
+      repairHistory.push({
+        round,
+        beatIds: [...failedBeatIds],
+        action: 'escalate_too_many_defects',
+        costUsd: 0,
+        beforeVerdict: beforeVerdict.verdict,
+        afterVerdict: 'escalated_too_many_defects',
+        beforeScore,
+        afterScore: beforeScore,
+        detail: reason,
+        escalated: true,
+      });
+      return finalize('escalated_too_many_defects', reason);
+    }
+
+    // 3. Bucket defects by repair target for this round.
+    const mediaGroups = new Map<string, { beatIdx: number; defects: MultimodalCriticDefect[]; target: 'video_clip' | 'still' }>();
+    const cardGroups = new Map<string, { beatIdx: number; defects: MultimodalCriticDefect[] }>();
+    const pacingGroups = new Map<string, { beatIdx: number; defects: MultimodalCriticDefect[] }>();
+    const audioDefects: MultimodalCriticDefect[] = [];
+    const affectedChapterSet = new Set<number>();
+
+    for (const m of mappedDefects) {
+      if (m.target === 'audio_line') {
+        audioDefects.push(m.defect);
+        affectedChapterSet.add(resolveChapterIndexForDefect(m.defect, beats, latestChapterTimings));
+        continue;
+      }
+      if (m.beatIdx < 0 || !m.beat) {
+        // Global unlocated visual/pacing defect falls back to pacing/human review without blind spend.
+        audioDefects.push(m.defect);
+        continue;
+      }
+      if (m.target === 'card') {
+        const g = cardGroups.get(m.beat.beatId) ?? { beatIdx: m.beatIdx, defects: [] };
+        g.defects.push(m.defect);
+        cardGroups.set(m.beat.beatId, g);
+      } else if (m.target === 'pacing') {
+        const g = pacingGroups.get(m.beat.beatId) ?? { beatIdx: m.beatIdx, defects: [] };
+        g.defects.push(m.defect);
+        pacingGroups.set(m.beat.beatId, g);
+      } else {
+        const targetKind: 'video_clip' | 'still' = m.target === 'video_clip' ? 'video_clip' : 'still';
+        const g = mediaGroups.get(m.beat.beatId) ?? { beatIdx: m.beatIdx, defects: [], target: targetKind };
+        if (targetKind === 'video_clip') g.target = 'video_clip';
+        g.defects.push(m.defect);
+        mediaGroups.set(m.beat.beatId, g);
+      }
+    }
+
+    // 4. Prepare candidate clone + pre-dispatch cost estimation (downgrade video -> still if tight on budget).
+    const candidateBible = cloneBible(workingBible);
+    const candidateBeats = candidateBible.visualPlan?.beats ?? [];
+    const existingShots: ShotAssetManifest[] = candidateBible.renderedAssets?.shotAssets ?? [];
+    const touchedBeatIds: string[] = [];
+    const repairNoncesByBeatId: Record<string, string> = {};
+    const mediaBeatIds: string[] = [];
+    const actionSummaries: string[] = [];
+
+    const stillPricing = resolveImagePricing(resolveAiVisualsPurpose('still-generation').model);
+    const estStillUsd = resolvePlanningStillUsd(stillPricing, { landscape: true, quality: 'low' });
+    const remainingBudgetUsd = Math.max(0, config.maxRunCostUsd - totalSpentUsd);
+
+    const plannedVideoSecBefore = existingShots.reduce(
+      (sum, s) => sum + (s.strategy === 'generative-video' ? (s.durationSec ?? 4) : 0),
+      0,
+    );
+    let projectedVideoSec = plannedVideoSecBefore;
+
+    for (const [beatId, group] of mediaGroups) {
+      const beat = candidateBeats[group.beatIdx];
+      if (!beat) continue;
+      const guidance = group.defects.map((d) => d.fixGuidance ?? d.detail).join(' | ');
+      const nonce = makeRepairNonce(candidateBible.runId, round, beatId, guidance);
+      repairNoncesByBeatId[beatId] = nonce;
+      mediaBeatIds.push(beatId);
+      touchedBeatIds.push(beatId);
+
+      const isClipPacingIssue = group.defects.some((d) => d.category === 'video_clip_pacing');
+      const modelKey = beat.videoModel ?? defaultVideoModel;
+      const clipRes = resolveClipResolution(modelKey);
+      const clipDur = snapDurationForModel(modelKey, beat.videoDurationSec ?? 4);
+      const estClipUsd = Number(estimateVideoClipCostUsd(modelKey, clipDur, { resolution: clipRes, audio: false }));
+
+      if (group.target === 'video_clip') {
+        if (beat.visualStrategy === 'generative-video') {
+          if (isClipPacingIssue || (!stub && remainingBudgetUsd < estClipUsd + EST_CRITIC_REVERIFY_USD)) {
+            beat.visualStrategy = 'ai-still';
+            beat.stillPrompt = appendRepairGuidance(beat.stillPrompt ?? beat.videoPrompt ?? beat.clauseText, guidance);
+            projectedVideoSec = Math.max(0, projectedVideoSec - clipDur);
+            actionSummaries.push(`downgrade video->still:${beatId}`);
+          } else {
+            beat.videoPrompt = appendRepairGuidance(beat.videoPrompt ?? beat.stillPrompt ?? beat.clauseText, guidance);
+            if (beat.videoMode === 'image-to-video') {
+              beat.initialStateStillPrompt = appendRepairGuidance(beat.initialStateStillPrompt, guidance);
+            }
+            actionSummaries.push(`regen video_clip:${beatId}`);
+          }
+        } else {
+          // Upgrade to generative-video only if within both seconds cap and USD budget.
+          if (
+            !isClipPacingIssue &&
+            projectedVideoSec + clipDur <= maxGenerativeVideoSeconds &&
+            (stub || remainingBudgetUsd >= estClipUsd + EST_CRITIC_REVERIFY_USD)
+          ) {
+            beat.visualStrategy = 'generative-video';
+            beat.videoMode = beat.initialStateStillPrompt ? 'image-to-video' : 'text-to-video';
+            beat.videoDurationSec = clipDur;
+            beat.videoPrompt = appendRepairGuidance(beat.videoPrompt ?? beat.stillPrompt ?? beat.clauseText, guidance);
+            projectedVideoSec += clipDur;
+            actionSummaries.push(`upgrade still->video_clip:${beatId}`);
+          } else {
+            beat.visualStrategy = 'ai-still';
+            beat.stillPrompt = appendRepairGuidance(beat.stillPrompt ?? beat.clauseText, guidance);
+            actionSummaries.push(`regen still(budget-held):${beatId}`);
+          }
+        }
+      } else {
+        beat.visualStrategy = 'ai-still';
+        beat.stillPrompt = appendRepairGuidance(beat.stillPrompt ?? beat.videoPrompt ?? beat.clauseText, guidance);
+        actionSummaries.push(`regen still:${beatId}`);
+      }
+    }
+
+    for (const [beatId, group] of cardGroups) {
+      const beat = candidateBeats[group.beatIdx];
+      if (!beat) continue;
+      touchedBeatIds.push(beatId);
+      const res = repairEditorialCardSpec(beat, group.defects);
+      beat.cardSpec = res.cardSpec;
+      actionSummaries.push(`card:${beatId} (${res.summary})`);
+    }
+
+    if (!candidateBible.renderedAssets) {
+      candidateBible.renderedAssets = {
+        narrationSegments: [],
+        wordTimestamps: [],
+        shotAssets: existingShots,
+        musicTracks: [],
+        sfxCues: [],
+      };
+    } else {
+      candidateBible.renderedAssets.shotAssets = existingShots;
+    }
+
+    for (const [beatId, group] of pacingGroups) {
+      const beat = candidateBeats.find((b) => b.beatId === beatId);
+      if (!beat) continue;
+      touchedBeatIds.push(beatId);
+      const summary = repairLocalBeatPacing(beat, group.defects, {
+        beats: candidateBeats,
+        shotAssets: existingShots,
+      });
+      actionSummaries.push(`pacing:${beatId} (${summary})`);
+    }
+
+    const affectedChapters = [...affectedChapterSet].sort((a, b) => a - b);
+    const hasRealAudioRepair = affectedChapters.length > 0 && chapters.length > 0;
+    const estMediaUsd = estimateMediaRepairCostUsd({
+      beatsToRepair: mediaBeatIds
+        .map((id) => candidateBeats.find((b) => b.beatId === id))
+        .filter((b): b is VisualPlanBeat => Boolean(b)),
+      defaultVideoModel,
+      stub,
+    });
+    const ttsProvider: MediaProvider = config.ttsProvider ?? 'openai';
+    const sttProvider: MediaProvider = config.transcriptionProvider ?? ttsProvider;
+    const estAudioUsd =
+      !stub && hasRealAudioRepair && !config.repairAudioFn
+        ? estimateAudioRepairCostUsd(chapters, affectedChapters, ttsProvider, sttProvider, config.voice)
+        : 0;
+    const estCriticUsd = stub ? 0 : EST_CRITIC_REVERIFY_USD;
+    const estRoundUsd = roundUsd(estMediaUsd + estAudioUsd + estCriticUsd);
+
+    if (!stub && estRoundUsd > remainingBudgetUsd + 1e-6) {
+      const reason = `Budget cap reached before repair round ${round}: est=$${estRoundUsd.toFixed(4)} > remaining=$${remainingBudgetUsd.toFixed(4)} (cap=$${config.maxRunCostUsd.toFixed(2)}).`;
+      repairHistory.push({
+        round,
+        beatIds: touchedBeatIds,
+        action: 'budget_cap_abort',
+        costUsd: 0,
+        beforeVerdict: beforeVerdict.verdict,
+        afterVerdict: 'needs_human_review',
+        beforeScore,
+        afterScore: beforeScore,
+        detail: reason,
+        escalated: true,
+      });
+      return finalize('needs_human_review', reason, true);
+    }
+
+    // 5. Execute targeted repairs only for the affected beats / chapters.
+    let roundDeltaCostUsd = 0;
+
+    if (mediaBeatIds.length > 0) {
+      const assetRes = await resolveAssetsForVisualPlan(candidateBible, {
+        ...config.assetRouterOptions,
+        maxGenerativeVideoSeconds,
+        defaultVideoModel,
+        maxRunCostUsd: config.maxRunCostUsd,
+        priorSpentUsd: totalSpentUsd,
+        stub,
+        signal: config.signal,
+        targetBeatIds: mediaBeatIds,
+        existingShotAssets: existingShots,
+        repairNoncesByBeatId,
+      });
+      const updated = applyAssetRouterResultToBible(candidateBible, assetRes);
+      candidateBible.renderedAssets = updated.renderedAssets;
+      candidateBible.qaReports = updated.qaReports;
+      roundDeltaCostUsd = roundUsd(roundDeltaCostUsd + assetRes.totalCostUsd);
+      totalSpentUsd = roundUsd(totalSpentUsd + assetRes.totalCostUsd);
+    }
+
+    if (hasRealAudioRepair) {
+      const audioNonce = makeRepairNonce(
+        candidateBible.runId,
+        round,
+        `audio-ch-${affectedChapters.join('_')}`,
+        audioDefects.map((d) => d.fixGuidance ?? d.detail).join('|'),
+      );
+      const audioWorkDir = config.audioWorkDir ?? path.join(process.cwd(), 'data', 'repair-audio', candidateBible.runId);
+      const audioOutputPath = config.audioOutputPath ?? path.join(audioWorkDir, `narration-repair-r${round}.mp3`);
+
+      const audioRes = config.repairAudioFn
+        ? await config.repairAudioFn({
+            bible: candidateBible,
+            affectedChapters,
+            defects: audioDefects,
+            repairNonce: audioNonce,
+            remainingBudgetUsd: Math.max(0, config.maxRunCostUsd - totalSpentUsd),
+            workDir: audioWorkDir,
+            outputPath: audioOutputPath,
+          })
+        : stub
+          ? { costUsd: 0 }
+          : await defaultRepairAudio({
+              bible: candidateBible,
+              chapters,
+              affectedChapters,
+              defects: audioDefects,
+              repairNonce: audioNonce,
+              workDir: audioWorkDir,
+              outputPath: audioOutputPath,
+              voice: config.voice,
+              presetKey: config.presetKey,
+              ttsProvider,
+              transcriptionProvider: sttProvider,
+            });
+
+      roundDeltaCostUsd = roundUsd(roundDeltaCostUsd + audioRes.costUsd);
+      totalSpentUsd = roundUsd(totalSpentUsd + audioRes.costUsd);
+      if (audioRes.narrationAudioPath) latestNarrationAudioPath = audioRes.narrationAudioPath;
+      if (audioRes.chapterTimings) latestChapterTimings = audioRes.chapterTimings;
+      if (audioRes.words) {
+        latestWords = audioRes.words;
+        candidateBible.renderedAssets = {
+          narrationSegments: audioRes.narrationSegments ?? candidateBible.renderedAssets?.narrationSegments ?? [],
+          wordTimestamps: audioRes.words as unknown as Array<Record<string, unknown>>,
+          shotAssets: candidateBible.renderedAssets?.shotAssets ?? [],
+          musicTracks: candidateBible.renderedAssets?.musicTracks ?? [],
+          sfxCues: candidateBible.renderedAssets?.sfxCues ?? [],
+        };
+      }
+      if (audioRes.chunkPaths) latestChunkPaths = audioRes.chunkPaths;
+      if (!stub && !config.repairAudioFn && candidateBible.visualPlan) {
+        const audioPlan = planAudioDirection({
+          storyArchitecture: candidateBible.storyArchitecture,
+          chapters,
+          visualPlan: candidateBible.visualPlan,
+          presetKey: config.presetKey ?? candidateBible.channelProfile.direction?.preset ?? 'explainer',
+          defaultVoice: config.voice ?? candidateBible.channelProfile.audio?.defaultVoice ?? 'cedar',
+          defaultMoodTag: (candidateBible.channelProfile.audio?.defaultMoodTag as never) ?? 'calm',
+          ttsProvider,
+          transcriptionProvider: sttProvider,
+          seed: candidateBible.runId,
+        });
+        Object.assign(candidateBible, applyAudioDirectionToBible(candidateBible, audioPlan));
+      }
+      actionSummaries.push(`audio_line:ch[${affectedChapters.join(',')}]`);
+    }
+
+    // Check remaining budget before re-render/re-critique.
+    if (!stub && totalSpentUsd >= config.maxRunCostUsd) {
+      const reason = `Budget cap reached after repair round ${round} assets ($${totalSpentUsd.toFixed(4)} / $${config.maxRunCostUsd.toFixed(2)}).`;
+      repairHistory.push({
+        round,
+        beatIds: touchedBeatIds,
+        action: actionSummaries.join('; ') || 'repair',
+        costUsd: roundDeltaCostUsd,
+        beforeVerdict: beforeVerdict.verdict,
+        afterVerdict: 'needs_human_review',
+        beforeScore,
+        afterScore: beforeScore,
+        detail: reason,
+        escalated: true,
+      });
+      totalDeltaCostUsd = roundUsd(totalDeltaCostUsd + roundDeltaCostUsd);
+      return finalize('needs_human_review', reason, true);
+    }
+
+    // Record touched beats
+    for (const id of touchedBeatIds) allTouchedBeatIds.add(id);
+
+    // 6. Re-render and re-critique the repaired cut.
+    const nextCut = await renderAndCritiqueFn({
+      bible: candidateBible,
+      round,
+      touchedBeatIds,
+      regeneratedAudioChapters: hasRealAudioRepair ? affectedChapters : [],
+      ...(latestNarrationAudioPath && { narrationAudioPath: latestNarrationAudioPath }),
+      ...(latestChapterTimings.length > 0 && { chapterTimings: latestChapterTimings }),
+      ...(latestWords && { words: latestWords }),
+      ...(latestChunkPaths && { chunkPaths: latestChunkPaths }),
+    });
+    roundsCompleted = round;
+
+    const criticUsd = stub ? 0 : roundUsd(nextCut.criticCostUsd ?? nextCut.verdict.costUsd ?? 0);
+    roundDeltaCostUsd = roundUsd(roundDeltaCostUsd + criticUsd);
+    totalSpentUsd = roundUsd(totalSpentUsd + criticUsd);
+    totalDeltaCostUsd = roundUsd(totalDeltaCostUsd + roundDeltaCostUsd);
+
+    const afterVerdict = nextCut.verdict;
+    const afterScore = scoreCriticVerdict(afterVerdict);
+    allVerdicts.push(afterVerdict);
+
+    const primaryTarget = mappedDefects[0]?.target;
+    const primaryNonce = touchedBeatIds.length > 0 ? repairNoncesByBeatId[touchedBeatIds[0]] : undefined;
+    const keptAsBest = afterScore > bestScore || (isVerdictPassing(afterVerdict) && !isVerdictPassing(bestCut.verdict));
+
+    repairHistory.push({
+      round,
+      ...(touchedBeatIds.length === 1 ? { beatId: touchedBeatIds[0] } : {}),
+      ...(touchedBeatIds.length > 0 ? { beatIds: touchedBeatIds } : {}),
+      ...(primaryTarget ? { repairTarget: primaryTarget } : {}),
+      ...(primaryNonce ? { repairNonce: primaryNonce } : {}),
+      action: actionSummaries.join('; ') || `repair_round_${round}`,
+      costUsd: roundDeltaCostUsd,
+      beforeVerdict: beforeVerdict.verdict,
+      afterVerdict: afterVerdict.verdict,
+      beforeScore,
+      afterScore,
+      detail: `touched=${touchedBeatIds.length} media=${mediaBeatIds.length} audioCh=${affectedChapters.length} keptAsBest=${keptAsBest} (estStillRef=$${estStillUsd.toFixed(4)})`,
+    });
+
+    await config.onRound?.({
+      round,
+      touchedBeatIds,
+      regeneratedAudioChapters: hasRealAudioRepair ? affectedChapters : [],
+      deltaCostUsd: roundDeltaCostUsd,
+      beforeVerdict: beforeVerdict.verdict,
+      afterVerdict: afterVerdict.verdict,
+      beforeScore,
+      afterScore,
+      keptAsBest,
+    });
+
+    if (keptAsBest) {
+      bestCut = nextCut;
+      bestBible = cloneBible(candidateBible);
+      bestRound = round;
+      bestScore = afterScore;
+      workingBible = candidateBible;
+      currentCut = nextCut;
+    } else if (afterScore < beforeScore) {
+      // Repair worsened quality: retain highest-scoring rendered cut and escalate cleanly for human review.
+      const reason = `Repair round ${round} worsened score (${beforeScore.toFixed(2)} -> ${afterScore.toFixed(2)}); retained highest-scoring cut from round ${bestRound}.`;
+      return finalize('needs_human_review', reason);
+    } else {
+      workingBible = candidateBible;
+      currentCut = nextCut;
+    }
+
+    if (isVerdictPassing(afterVerdict)) {
+      return finalize('repaired_and_passed');
+    }
+  }
+
+  return finalize(
+    'needs_human_review',
+    `Exhausted MAX_VIDEO_REPAIR_LOOPS=${maxLoops}; retained highest-scoring cut from round ${bestRound} (score=${bestScore.toFixed(2)}).`,
+  );
+}

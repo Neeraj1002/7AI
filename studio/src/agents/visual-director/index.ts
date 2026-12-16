@@ -16,7 +16,12 @@ import {
 } from '../../llm';
 import { buildVisualDirectorSystemPrompt } from '../../prompts/system-prompts';
 import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
+import {
+  formatChannelMemoryBlock,
+  type ChannelMemoryData,
+} from '../../channel-memory/schema';
 import type {
+  ChannelMemorySnapshot,
   ProductionBible,
   VisualPlan,
   VisualPlanBeat,
@@ -46,6 +51,8 @@ export type PlanVisualsParams = {
   defaultVideoModel?: AiVideoModelKey;
   audioLayerOverride?: AudioLayer;
   briefVisualDirectives?: string[];
+  /** Optional Layer 5/8 read-only historical telemetry override (defaults to `bible.channelMemory`). */
+  channelMemory?: ChannelMemoryData | ChannelMemorySnapshot | null;
   stub?: boolean;
   retryGuard?: RetryGuard;
   beforeCall?: () => Promise<void>;
@@ -198,6 +205,7 @@ function normalizeFocalBox(
 
 function buildChapterUserMessage(params: {
   bible: ProductionBible;
+  channelMemory?: ChannelMemoryData | ChannelMemorySnapshot | null;
   chapterIndex: number;
   chapterCount: number;
   chapterTitle: string;
@@ -210,7 +218,9 @@ function buildChapterUserMessage(params: {
 }): string {
   const arch = params.bible.storyArchitecture;
   const chapterArch = arch?.chapters.find((c) => c.chapterIndex === params.chapterIndex);
-  const memory = params.bible.channelMemory;
+  const channelMemoryBlock = formatChannelMemoryBlock(
+    params.channelMemory ?? params.bible.channelMemory,
+  );
 
   const blocks = [
     `Chapter ${params.chapterIndex + 1} of ${params.chapterCount}: "${params.chapterTitle}"`,
@@ -222,17 +232,7 @@ function buildChapterUserMessage(params: {
             : ''
         }`
       : '',
-    memory && (memory.dropOffHazards.length > 0 || memory.provenHookPatterns.length > 0)
-      ? `Channel memory:\n${
-          memory.provenHookPatterns.length > 0
-            ? `- Proven hook patterns: ${memory.provenHookPatterns.join('; ')}\n`
-            : ''
-        }${
-          memory.dropOffHazards.length > 0
-            ? `- Drop-off hazards to avoid: ${memory.dropOffHazards.join('; ')}`
-            : ''
-        }`.trim()
-      : '',
+    channelMemoryBlock,
     `Current rolling ContinuityBible (carry forward & refine):\n${JSON.stringify(params.continuityBible, null, 2)}`,
     params.emittedCardsSummary.length > 0
       ? `Previously emitted editorial cards (do NOT duplicate these):\n${params.emittedCardsSummary.join('\n')}`
@@ -377,6 +377,7 @@ function resolveStrategyAndNormalizeBeat(params: {
     ...(initialStateStillPrompt && { initialStateStillPrompt }),
     ...(visualInvariant && { visualInvariant }),
     ...(strategy === 'stock-clip' && raw.stockQuery?.trim() ? { stockQuery: raw.stockQuery.trim() } : {}),
+    ...(raw.sfxHint?.trim() ? { sfxHint: raw.sfxHint.trim() } : {}),
   };
 }
 
@@ -566,6 +567,7 @@ export async function planVisualsForBible(
     const ch = chapters[ci];
     const userMessage = buildChapterUserMessage({
       bible,
+      channelMemory: params.channelMemory,
       chapterIndex: ci,
       chapterCount: chapters.length,
       chapterTitle: ch.title,

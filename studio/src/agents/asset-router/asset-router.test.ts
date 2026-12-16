@@ -140,6 +140,7 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
   it('caps generative-video seconds, routes stock/cards/stills, and downgrades on fal.ai & Pexels failures', async () => {
     const dir = await makeTempDir('ar-test-');
     const bible = makeBibleWithVisualPlan();
+    bible.channelProfile.visual!.stylePrompt = 'Photographic editorial footage and motion graphics';
 
     // Add a 3rd generative-video beat that exceeds maxGenerativeVideoSeconds = 8 (4 + 4 + 4 = 12 > 8)
     bible.visualPlan!.beats.push({
@@ -420,5 +421,53 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
     expect(res.shotAssets.filter((s) => s.strategy === 'generative-video')).toHaveLength(4);
     expect(res.shotAssets[4].strategy).toBe('ai-still');
     expect(res.shotAssets[4].downgradeReason).toBe('generative_video_seconds_cap_exceeded');
+  });
+
+  it('downgrades stock-clip to ai-still using stillPrompt on purely illustrated styles without calling stock search', async () => {
+    const dir = await makeTempDir('ar-illus-guard-');
+    const bible = makeBibleWithVisualPlan();
+    bible.channelProfile.visual!.stylePrompt =
+      'Architectural and engineering field-diagram illustrations on warm ivory paper.';
+    bible.visualPlan!.beats = [
+      {
+        beatId: '0:0',
+        chapterIndex: 0,
+        clauseText: 'A cargo vessel approaches the harbor gate.',
+        spokenAnchor: 'A cargo vessel approaches',
+        visualStrategy: 'stock-clip',
+        cameraIntent: 'push-in',
+        transitionOut: 'cut',
+        stockQuery: 'cargo ship harbor',
+        stillPrompt: 'Architectural field diagram of a cargo vessel entering steel floodgates on warm ivory',
+      },
+    ];
+
+    const searchStockFootageFn = vi.fn();
+    const generateStillsFn = vi.fn(async (_params: { scenePrompts: string[] }) => {
+      const p = path.join(dir, 'illus-still.png');
+      await fs.writeFile(p, Buffer.from('PNG_ILLUS'));
+      return {
+        imagePaths: [p],
+        promptIndexes: [0],
+        provider: 'openai' as const,
+        model: 'gpt-image-2.5-flare-2026-09-08',
+        costUsd: '0.013000',
+      };
+    });
+
+    const res = await resolveAssetsForVisualPlan(bible, {
+      videoCacheDir: path.join(dir, 'vcache'),
+      stillsCacheDir: path.join(dir, 'scache'),
+      searchStockFootageFn,
+      generateStillsFn,
+    });
+
+    expect(searchStockFootageFn).not.toHaveBeenCalled();
+    expect(generateStillsFn).toHaveBeenCalledTimes(1);
+    expect(generateStillsFn.mock.calls[0][0].scenePrompts[0]).toContain(
+      'Architectural field diagram of a cargo vessel entering steel floodgates',
+    );
+    expect(res.shotAssets[0].strategy).toBe('ai-still');
+    expect(res.shotAssets[0].downgradeReason).toBe('illustrated_style_stock_clip_guard');
   });
 });

@@ -275,6 +275,28 @@ describe('ElevenLabs TTS, Scribe STT, and SHA-256 SFX adapters', () => {
     expect(afterDb).toBeGreaterThan(-20);
     expect(afterDb).toBeLessThan(-12);
     const savedMeta = JSON.parse(await fs.readFile(quietMeta, 'utf8')) as { normVersion?: number };
-    expect(savedMeta.normVersion).toBe(2);
+    expect(savedMeta.normVersion).toBe(3);
+
+    // Sub-bass (<120 Hz) content is attenuated by highpass=f=120 before loudnorm
+    const subPrompt = 'sub bass attenuation test cue';
+    const subHash = buildSfxCacheKey({
+      prompt: subPrompt,
+      durationSeconds: 0.8,
+      model: 'eleven_text_to_sound_v2',
+    });
+    const subMp3 = path.join(sfxCacheDir, `${subHash}.mp3`);
+    const subMeta = path.join(sfxCacheDir, `${subHash}.json`);
+    await execFileAsync(env.FFMPEG_PATH, [
+      '-y', '-f', 'lavfi', '-i', 'sine=frequency=50:duration=0.8',
+      '-af', 'volume=-12dB', '-ar', '48000', '-ac', '2', '-c:a', 'libmp3lame', '-b:a', '128k', subMp3,
+    ]);
+    await fs.writeFile(subMeta, JSON.stringify({ prompt: subPrompt, durationSeconds: 0.8, normVersion: 2 }), 'utf8');
+    const subUpgraded = await generateElevenLabsSfx(
+      { prompt: subPrompt, durationSeconds: 0.8 },
+      { apiKey: 'test-el-key', fetchFn: fetchFn as unknown as typeof fetch, sfxCacheDir },
+    );
+    expect(subUpgraded.cached).toBe(true);
+    const subSaved = JSON.parse(await fs.readFile(subMeta, 'utf8')) as { normVersion?: number };
+    expect(subSaved.normVersion).toBe(3);
   });
 });
