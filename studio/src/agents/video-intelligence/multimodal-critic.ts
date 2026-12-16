@@ -295,15 +295,39 @@ export async function runMultimodalDeterministicGate(
       detail: streamPassed ? `${metrics.width}x${metrics.height}@${metrics.fps ?? '?'}fps ${durationSec.toFixed(1)}s` : hardErr ?? undefined,
     });
     if (!streamPassed && hardErr) {
-      const isDuration = hardErr.includes('Duration') || hardErr.includes('narration');
       const isShotHold = hardErr.includes('Longest AI still shot');
-      blockingDefects.push({
-        category: isDuration ? 'duration_mismatch' : isShotHold ? 'pacing_hold_exceeded' : 'stream_spec_error',
-        severity: 'blocking',
-        repairTarget: isDuration || isShotHold ? 'pacing' : 'video_clip',
-        timestampSec: 0,
-        detail: hardErr,
-      });
+      const isDuration = !isShotHold && (hardErr.includes('Duration') || hardErr.includes('narration'));
+      const offendingScenes =
+        isShotHold && options.sceneMapping?.scenes.length
+          ? options.sceneMapping.scenes.filter(
+              (s) =>
+                s.visualKind !== 'video-clip' &&
+                s.endSec - s.startSec > profile.maxShotSeconds + 0.01,
+            )
+          : [];
+      if (offendingScenes.length > 0) {
+        for (const s of offendingScenes) {
+          const holdSec = s.endSec - s.startSec;
+          blockingDefects.push({
+            category: 'pacing_hold_exceeded',
+            severity: 'blocking',
+            repairTarget: 'pacing',
+            beatId: s.sceneId,
+            chapterIndex: s.chapterIndex,
+            timestampSec: Number(s.startSec.toFixed(2)),
+            endSec: Number(s.endSec.toFixed(2)),
+            detail: `AI still shot '${s.sceneId}' is ${holdSec.toFixed(1)}s (pacing limit: ${profile.maxShotSeconds.toFixed(1)}s); split or tighten still hold`,
+          });
+        }
+      } else {
+        blockingDefects.push({
+          category: isDuration ? 'duration_mismatch' : isShotHold ? 'pacing_hold_exceeded' : 'stream_spec_error',
+          severity: 'blocking',
+          repairTarget: isDuration || isShotHold ? 'pacing' : 'video_clip',
+          timestampSec: 0,
+          detail: hardErr,
+        });
+      }
     }
 
     // Strict -14 +/- 1.5 LUFS check

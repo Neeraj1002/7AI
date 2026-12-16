@@ -838,4 +838,55 @@ describe('Deterministic sfx_audibility, video_clip_pacing, and <sfx-cues-context
     expect(safeRes.deterministic.checks.find((c) => c.name === 'video_clip_pacing')?.passed).toBe(true);
     expect(safeRes.verdict.overallPass).toBe(true);
   });
+
+  it('attributes pacing_hold_exceeded to the real offending AI still beatId and timestampSec (never 0:0)', async () => {
+    const mp4 = await makeTempMp4();
+    const bible = makeBible();
+    mocks.measureQualityMetrics.mockResolvedValue(
+      makeValidMetrics({ longestShotSeconds: 7.7 }),
+    );
+    const sceneMapping = {
+      version: 1 as const,
+      fps: 30,
+      scenes: [
+        {
+          sceneId: '0:0',
+          chapterIndex: 0,
+          startSec: 0,
+          endSec: 4.0,
+          frameStart: 0,
+          frameEndExclusive: 120,
+          visualKind: 'video-clip' as const,
+          clipDurationSec: 4.0,
+        },
+        {
+          sceneId: '1:4',
+          chapterIndex: 1,
+          startSec: 90,
+          endSec: 97.7,
+          frameStart: 2700,
+          frameEndExclusive: 2931,
+          visualKind: 'ai-still' as const,
+        },
+      ],
+    };
+
+    const res = await evaluateExplainerVideo(bible, mp4, {
+      sceneMapping,
+      narrationSeconds: 180,
+      enforceLongShotPacing: true,
+    });
+    expect(mocks.callLLMJson).not.toHaveBeenCalled();
+    expect(res.deterministic.checks.find((c) => c.name === 'ffprobe_stream')?.passed).toBe(false);
+    const holdDefects = res.verdict.defects.filter((d) => d.category === 'pacing_hold_exceeded');
+    expect(holdDefects).toHaveLength(1);
+    expect(holdDefects[0]).toMatchObject({
+      category: 'pacing_hold_exceeded',
+      repairTarget: 'pacing',
+      beatId: '1:4',
+      chapterIndex: 1,
+      timestampSec: 90,
+      endSec: 97.7,
+    });
+  });
 });

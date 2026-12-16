@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { estimateVideoClipCostUsd, resolveClipResolution, snapDurationForModel, type AiVideoModelKey } from '../../ai-video';
 import { resolveAiVisualsPurpose, resolveImagePricing, resolvePlanningStillUsd } from '../../ai-visuals';
@@ -364,26 +365,126 @@ function repairEditorialCardSpec(
   };
 }
 
+function complementCameraIntent(intent: string | undefined, hasFocalBox: boolean): string {
+  const cur = (intent ?? '').toLowerCase();
+  if (cur.includes('push-in') || cur.includes('zoom-in')) return 'pull-back';
+  if (cur.includes('pull-back') || cur.includes('zoom-out')) return 'push-in';
+  if (cur.includes('pan-left')) return 'pan-right';
+  if (cur.includes('pan-right')) return 'pan-left';
+  return hasFocalBox ? 'pan-to-focal' : 'pull-back';
+}
+
+function buildNextSplitBeatId(baseBeatId: string, existingIds: Set<string>): string {
+  let n = 2;
+  const stem = baseBeatId.replace(/__hold\d+$/, '');
+  while (existingIds.has(`${stem}__hold${n}`)) {
+    n += 1;
+  }
+  return `${stem}__hold${n}`;
+}
+
+function splitHoldBeatInPlan(params: {
+  beatId: string;
+  beats: VisualPlanBeat[];
+  shotAssets: ShotAssetManifest[];
+}): { splitBeatId?: string; primaryDurSec: number; cameraIntent: string } {
+  const { beatId, beats, shotAssets } = params;
+  const idx = beats.findIndex((b) => b.beatId === beatId);
+  if (idx < 0) return { primaryDurSec: 5.0, cameraIntent: 'push-in' };
+  const beat = beats[idx];
+  const origDur = beat.estimatedDurationSec ?? 7.7;
+  const halfDur = Number(Math.max(2.2, Math.min(6.0, origDur / 2)).toFixed(2));
+  const remDur = Number(Math.max(2.0, Math.min(6.0, origDur - halfDur)).toFixed(2));
+  const hasFocal = Boolean(beat.focalBox);
+  const primaryCam =
+    !beat.cameraIntent || beat.cameraIntent === 'static-diagram' || beat.cameraIntent === 'none'
+      ? hasFocal
+        ? 'pan-to-focal'
+        : 'push-in'
+      : beat.cameraIntent;
+  const secondaryCam = complementCameraIntent(primaryCam, hasFocal);
+
+  const existingIds = new Set(beats.map((b) => b.beatId));
+  const secondBeatId = buildNextSplitBeatId(beat.beatId, existingIds);
+
+  const words = beat.spokenAnchor.trim().split(/\s+/).filter(Boolean);
+  let anchor1 = beat.spokenAnchor;
+  let anchor2 = beat.spokenAnchor;
+  if (words.length >= 4) {
+    const mid = Math.ceil(words.length / 2);
+    anchor1 = words.slice(0, mid).join(' ');
+    anchor2 = words.slice(mid).join(' ');
+  }
+
+  beat.spokenAnchor = anchor1;
+  beat.estimatedDurationSec = halfDur;
+  beat.maxHoldSec = 7.0;
+  beat.cameraIntent = primaryCam;
+  beat.pacingIntent = 'standard';
+
+  const secondBeat: VisualPlanBeat = {
+    ...structuredClone(beat),
+    beatId: secondBeatId,
+    spokenAnchor: anchor2,
+    estimatedDurationSec: remDur,
+    maxHoldSec: 7.0,
+    cameraIntent: secondaryCam,
+    pacingIntent: 'standard',
+  };
+  beats.splice(idx + 1, 0, secondBeat);
+
+  // Clone matching cached shotAsset ($0.00) alongside beat index so remotionScenes & AssetRouter stay aligned.
+  const shotIdx = shotAssets.findIndex((s) => s.beatId === beatId);
+  const templateShot = shotIdx >= 0 ? shotAssets[shotIdx] : shotAssets[idx];
+  if (templateShot) {
+    const clonedShot: ShotAssetManifest = {
+      ...structuredClone(templateShot),
+      beatId: secondBeatId,
+      cached: true,
+      costUsd: 0,
+    };
+    const insertAt = shotIdx >= 0 ? shotIdx + 1 : Math.min(idx + 1, shotAssets.length);
+    shotAssets.splice(insertAt, 0, clonedShot);
+  }
+
+  return { splitBeatId: secondBeatId, primaryDurSec: halfDur, cameraIntent: primaryCam };
+}
+
 function repairLocalBeatPacing(
   beat: VisualPlanBeat,
   defects: MultimodalCriticDefect[],
+  planCtx?: { beats: VisualPlanBeat[]; shotAssets: ShotAssetManifest[] },
 ): string {
   const combined = defects.map((d) => `${d.category} ${d.detail} ${d.fixGuidance ?? ''}`).join(' ').toLowerCase();
+  const isHoldExceeded = defects.some((d) => d.category === 'pacing_hold_exceeded');
   const changes: string[] = [];
 
   if (
+    isHoldExceeded ||
     combined.includes('static') ||
     combined.includes('hold') ||
     combined.includes('freeze') ||
     combined.includes('slow')
   ) {
+    if (isHoldExceeded && beat.visualStrategy !== 'generative-video' && planCtx) {
+      const splitRes = splitHoldBeatInPlan({
+        beatId: beat.beatId,
+        beats: planCtx.beats,
+        shotAssets: planCtx.shotAssets,
+      });
+      changes.push(
+        `split_hold->${splitRes.splitBeatId ?? beat.beatId} (maxHoldSec=7.0s, dur=${splitRes.primaryDurSec}s, cameraIntent=${splitRes.cameraIntent})`,
+      );
+      return changes.join(', ');
+    }
     const nextDur = Number(Math.max(2.2, Math.min(6.2, (beat.estimatedDurationSec ?? 6.5) - 1.2)).toFixed(2));
     beat.estimatedDurationSec = nextDur;
+    beat.maxHoldSec = 7.0;
     if (beat.cameraIntent === 'static-diagram' || beat.cameraIntent === 'none' || !beat.cameraIntent) {
       beat.cameraIntent = beat.focalBox ? 'pan-to-focal' : 'push-in';
     }
     beat.pacingIntent = 'standard';
-    changes.push(`dur=${nextDur}s, cameraIntent=${beat.cameraIntent}`);
+    changes.push(`dur=${nextDur}s, maxHoldSec=7.0s, cameraIntent=${beat.cameraIntent}`);
   } else {
     const nextDur = Number(Math.max(2.4, Math.min(6.5, beat.estimatedDurationSec ?? 4.0)).toFixed(2));
     beat.estimatedDurationSec = nextDur;
@@ -446,6 +547,29 @@ async function defaultRepairAudio(params: {
   });
 
   const affectedSet = new Set(params.affectedChapters);
+  // Extract explicit mispronounced token -> spoken-form pairs from Critic detail (e.g. "number 1,836 ... instead of 'one thousand eight hundred thirty-six'")
+  // so targeted chapter re-synthesis speaks numbers/tokens accurately rather than repeating ambiguous raw formatting.
+  const tokenReplacements: Array<{ raw: string; spoken: string }> = [];
+  for (const defect of params.defects) {
+    const detail = defect.detail ?? '';
+    const m = detail.match(
+      /pronouncing\s+(?:the\s+\w+\s+)?['"]?([^'"\s]+)['"]?[\s\S]*?instead\s+of\s+['"]([^'"]+)['"]/i,
+    );
+    if (m && m[1] && m[2]) {
+      tokenReplacements.push({ raw: m[1].trim(), spoken: m[2].trim() });
+    }
+  }
+  const patchedChapters = params.chapters.map((ch, ci) => {
+    if (!affectedSet.has(ci) || tokenReplacements.length === 0) return ch;
+    let text = ch.text;
+    for (const rep of tokenReplacements) {
+      if (rep.raw && rep.spoken && text.includes(rep.raw)) {
+        text = text.split(rep.raw).join(rep.spoken);
+      }
+    }
+    return text === ch.text ? ch : { ...ch, text };
+  });
+
   const guidanceNote = params.defects
     .map((d) => (d.fixGuidance ?? d.detail).trim())
     .filter(Boolean)
@@ -462,8 +586,11 @@ async function defaultRepairAudio(params: {
     };
   });
 
+  await fs.mkdir(params.workDir, { recursive: true });
+  await fs.mkdir(path.dirname(params.outputPath), { recursive: true });
+
   const narration = await narrateChapters({
-    chapters: params.chapters,
+    chapters: patchedChapters,
     voice: audioPlan.voice,
     multiVoice: true,
     presetKey: params.presetKey ?? params.bible.channelProfile.direction?.preset ?? 'explainer',
@@ -807,11 +934,26 @@ export async function runSurgicalRepairLoop(
       actionSummaries.push(`card:${beatId} (${res.summary})`);
     }
 
+    if (!candidateBible.renderedAssets) {
+      candidateBible.renderedAssets = {
+        narrationSegments: [],
+        wordTimestamps: [],
+        shotAssets: existingShots,
+        musicTracks: [],
+        sfxCues: [],
+      };
+    } else {
+      candidateBible.renderedAssets.shotAssets = existingShots;
+    }
+
     for (const [beatId, group] of pacingGroups) {
-      const beat = candidateBeats[group.beatIdx];
+      const beat = candidateBeats.find((b) => b.beatId === beatId);
       if (!beat) continue;
       touchedBeatIds.push(beatId);
-      const summary = repairLocalBeatPacing(beat, group.defects);
+      const summary = repairLocalBeatPacing(beat, group.defects, {
+        beats: candidateBeats,
+        shotAssets: existingShots,
+      });
       actionSummaries.push(`pacing:${beatId} (${summary})`);
     }
 

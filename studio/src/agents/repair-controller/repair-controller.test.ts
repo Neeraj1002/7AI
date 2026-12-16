@@ -14,6 +14,7 @@ import {
   MAX_VIDEO_REPAIR_LOOPS,
   runSurgicalRepairLoop,
   scoreCriticVerdict,
+  type RenderAndCritiqueContext,
   type RenderAndCritiqueResult,
 } from './index';
 
@@ -568,5 +569,81 @@ describe('Surgical Self-Healing Loop (P3-T2)', () => {
     expect(generateVideoClipFn).not.toHaveBeenCalled();
     expect(generateStillsFn).not.toHaveBeenCalled();
     expect(renderAndCritiqueFn).not.toHaveBeenCalled();
+  });
+
+  it('resolves pacing_hold_exceeded on offending still beatId at t=90s to <= 7.2s holds with $0 media regeneration', async () => {
+    const { bible, shotAssets } = make20BeatBible();
+    const targetIdx = 14;
+    bible.visualPlan!.beats[targetIdx] = {
+      ...bible.visualPlan!.beats[targetIdx],
+      beatId: '1:4',
+      chapterIndex: 1,
+      spokenAnchor: 'Because lock chambers needed millions of gallons of freshwater per ship transit',
+      estimatedDurationSec: 7.7,
+      cameraIntent: 'push-in',
+    };
+    shotAssets[targetIdx] = {
+      ...shotAssets[targetIdx],
+      beatId: '1:4',
+    };
+
+    const generateStillsFn = vi.fn();
+    const generateVideoClipFn = vi.fn();
+    const renderAndCritiqueFn = vi.fn(async (ctx: RenderAndCritiqueContext): Promise<RenderAndCritiqueResult> => {
+      const stillBeats = (ctx.bible.visualPlan?.beats ?? []).filter((b) => b.beatId.startsWith('1:4'));
+      expect(stillBeats).toHaveLength(2);
+      for (const b of stillBeats) {
+        expect(b.estimatedDurationSec).toBeLessThanOrEqual(7.2);
+        expect(b.maxHoldSec).toBeLessThanOrEqual(7.2);
+      }
+      return {
+        mp4Path: '/tmp/out-r1-pacing-fixed.mp4',
+        verdict: {
+          verdict: 'pass',
+          overallPass: true,
+          rationale: 'All holds <= 7.2s.',
+          dimensionScores: { pacingVariety: 9, overallCoherence: 9 },
+          defects: [],
+          costUsd: 0.02,
+          evaluatedAt: '2026-12-16T00:00:01.000Z',
+        },
+        criticCostUsd: 0.02,
+      };
+    });
+
+    const res = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRunCostUsd: 1.0,
+      priorSpentUsd: 0.2,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-r0.mp4',
+        verdict: {
+          verdict: 'rewrite',
+          overallPass: false,
+          rationale: 'AI still shot 1:4 is 7.7s (limit 7.5s).',
+          defects: [
+            {
+              beatId: '1:4',
+              chapterIndex: 1,
+              timestampSec: 90,
+              endSec: 97.7,
+              category: 'pacing_hold_exceeded',
+              severity: 'blocking',
+              repairTarget: 'pacing',
+              detail: "AI still shot '1:4' is 7.7s (pacing limit: 7.5s); split or tighten still hold",
+            },
+          ],
+          evaluatedAt: '2026-12-16T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn },
+    });
+
+    expect(res.status).toBe('repaired_and_passed');
+    expect(res.touchedBeatIds).toEqual(['1:4']);
+    expect(generateStillsFn).not.toHaveBeenCalled();
+    expect(generateVideoClipFn).not.toHaveBeenCalled();
+    expect(res.bible.renderedAssets?.shotAssets).toHaveLength(21);
+    const cloned = res.bible.renderedAssets?.shotAssets.find((s) => s.beatId === '1:4__hold2');
+    expect(cloned).toMatchObject({ cached: true, costUsd: 0, filePath: shotAssets[targetIdx].filePath });
   });
 });

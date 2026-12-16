@@ -105,6 +105,7 @@ export const VisualPlanBeatSchema = z.object({
   visualInvariant: z.string().optional(),
   stockQuery: z.string().optional(),
   sfxHint: z.string().optional(),
+  maxHoldSec: z.number().positive().max(30).optional(),
   purpose: z.string().optional(),
 });
 export type VisualPlanBeat = z.infer<typeof VisualPlanBeatSchema>;
