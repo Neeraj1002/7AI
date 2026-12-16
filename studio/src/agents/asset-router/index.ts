@@ -117,6 +117,18 @@ export function sanitizeVideoPromptForModeration(prompt: string): string {
   return `Neutral architectural and physical mechanism study: ${sanitized}. Clean schematic lighting, no people.`;
 }
 
+export function isPurelyIllustratedStyle(stylePrompt?: string | null): boolean {
+  const s = (stylePrompt ?? '').trim();
+  if (!s) return false;
+  const requiresPhoto =
+    /\b(photographic|photorealistic|live[- ]action|camera footage|real[- ]world footage|archival footage)\b/i.test(s) &&
+    !/\bno photographic\b/i.test(s);
+  if (requiresPhoto) return false;
+  return /\b(illustrat\w*|engrav\w*|field[- ]diagram\w*|architectural.*diagram\w*|diagram\w*|schematic\w*|flat art\w*|watercolor|gouache|cel[- ]shaded|ink line\w*)\b/i.test(
+    s,
+  );
+}
+
 const KEYFRAME_CLEAN_CONSTRAINT =
   'Clean T=0 initial still before physical motion begins: zero arrows, zero vector traces, zero text labels, zero tick marks, zero watermarks.';
 const KEYFRAME_NEGATIVE_ADDON =
@@ -342,12 +354,19 @@ export async function resolveAssetsForVisualPlan(
     }
   }
 
-  // 3. Resolve stock-clip beats (with keyframe/file checks & clean downgrade to ai-still on failure)
+  // 3. Resolve stock-clip beats (guard purely illustrated channels first; fallback to ai-still on failure)
+  const illustratedStyle = isPurelyIllustratedStyle(stylePrompt);
   const stockResults = new Array<StockClip | undefined>(beats.length).fill(undefined);
   const usedStockIds: string[] = [];
-  const stockIndices = beats
-    .map((_, idx) => idx)
-    .filter((idx) => shouldResolveBeat(idx) && activeStrategies[idx] === 'stock-clip');
+  const stockIndices: number[] = [];
+  for (let idx = 0; idx < beats.length; idx += 1) {
+    if (!shouldResolveBeat(idx) || activeStrategies[idx] !== 'stock-clip') continue;
+    if (illustratedStyle && !stub) {
+      recordDowngrade(idx, 'ai-still', 'illustrated_style_stock_clip_guard');
+      continue;
+    }
+    stockIndices.push(idx);
+  }
   for (let k = 0; k < stockIndices.length; k += 1) {
     const idx = stockIndices[k];
     options.signal?.throwIfAborted();

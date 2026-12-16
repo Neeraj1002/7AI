@@ -3237,6 +3237,26 @@ async function run(): Promise<void> {
           if (repairRes.bestCut.mp4Path !== videoOut.videoPath) {
             summary.outputMp4Path = finalMp4Path;
             videoOut.videoPath = finalMp4Path;
+            const repairMapFile = path.join(runDir, `1.scene-mapping-r${repairRes.bestRound}.json`);
+            const hasRepairMap = await fs.access(repairMapFile).then(() => true).catch(() => false);
+            if (checkpoint.video && typeof checkpoint.video === 'object') {
+              const cv = checkpoint.video as Record<string, unknown>;
+              cv.videoPath = finalMp4Path;
+              if (hasRepairMap) {
+                cv.sceneMappingPath = repairMapFile;
+              }
+              if (repairRes.bestCut.chapterTimings?.length) {
+                cv.chapterTimings = repairRes.bestCut.chapterTimings;
+                const repairedNarrSec =
+                  repairRes.bestCut.chapterTimings[repairRes.bestCut.chapterTimings.length - 1]?.endSec;
+                if (typeof repairedNarrSec === 'number' && repairedNarrSec > 0) {
+                  cv.narrationSeconds = repairedNarrSec;
+                }
+              }
+              if (repairRes.bestCut.chunkPaths?.length) {
+                cv.chunkPaths = repairRes.bestCut.chunkPaths;
+              }
+            }
             const bestTs = finalRepairMap.get(finalMp4Path);
             if (bestTs) {
               summary.reviewTimestamps = {

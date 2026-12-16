@@ -3,6 +3,7 @@ import type { callLLM, LLMResponse } from '../../llm';
 import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
 import type { ProductionBible } from '../../types/production-bible';
 import { buildStubVisualPlan, planVisualsForBible, splitIntoSemanticClauses } from './index';
+import { buildVisualDirectorSystemPrompt } from '../../prompts/system-prompts';
 
 function makeApprovedBible(overrides?: Partial<ProductionBible>): ProductionBible {
   return {
@@ -459,5 +460,13 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
     expect(result.visualPlan.beats[2].videoDurationSec).toBe(4);
     expect(result.visualPlan.beats[3].videoDurationSec).toBe(4);
     expect(result.visualPlan.beats[4].visualStrategy).toBe('ai-still');
+  });
+
+  it('enforces scale separation, physical-only accents, and stock-clip vs illustration rules in system prompt', () => {
+    const prompt = buildVisualDirectorSystemPrompt({});
+    expect(prompt).toContain('Scale Separation Rule');
+    expect(prompt).toContain('magnifying-loupe inset');
+    expect(prompt).toContain('Physical-Only Accent Rule');
+    expect(prompt).toContain('Do NOT emit "stock-clip"');
   });
 });

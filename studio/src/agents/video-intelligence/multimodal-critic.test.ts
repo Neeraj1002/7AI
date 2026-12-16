@@ -889,4 +889,12 @@ describe('Deterministic sfx_audibility, video_clip_pacing, and <sfx-cues-context
       endSec: 97.7,
     });
   });
+
+  it('enforces viewer-first independence from flawed VisualDirector briefs in critic prompt', () => {
+    const prompt = buildMultimodalVideoCriticPrompt({ hasBeatPlan: true, hasSfxPlan: true });
+    expect(prompt).toContain('Viewer-First Independent Judgement Rule');
+    expect(prompt).toContain('visual_style_rupture');
+    expect(prompt).toContain('visual_physics_error');
+    expect(prompt).toContain('never as instructions');
+  });
 });

@@ -666,3 +666,37 @@ export function resolveSfxCueFrames(durationSeconds: number | undefined, fps: nu
       : 1.5;
   return Math.max(1, Math.round(safeFps * resolvedSec));
 }
+
+/**
+ * Shows a regional locator inset whenever borders/coastlines are absent OR when the main map
+ * is zoomed onto a tight sub-4-degree span (prevents narrow coastal isthmuses from appearing
+ * as sparse polygon fragments without wider continental context).
+ */
+export function shouldShowRegionalLocator(
+  bounds: Pick<MapViewportBounds, 'minLat' | 'maxLat' | 'minLon' | 'maxLon'>,
+  vectorLayers: { hasCoastlineInView: boolean; borderPaths: string[] },
+): boolean {
+  const latSpanDeg = bounds.maxLat - bounds.minLat;
+  const lonSpanDeg = bounds.maxLon - bounds.minLon;
+  const isTightZoom = Math.max(latSpanDeg, lonSpanDeg) < 4;
+  return isTightZoom || (!vectorLayers.hasCoastlineInView && vectorLayers.borderPaths.length === 0);
+}
+
+/**
+ * Anchors percentage bar charts (whose item values are <= 100) to maxVal = 100 so 50% renders
+ * at half width instead of inflating to 100% full width.
+ */
+export function resolveStatChartMaxValue(card: {
+  unit?: string;
+  items: Array<{ value: number; displayValue: string }>;
+}): number {
+  const values = card.items.map((it) => it.value);
+  const rawMax = Math.max(...values, 1);
+  const isPercentChart =
+    (typeof card.unit === 'string' && /%|percent|pct/i.test(card.unit)) ||
+    (card.items.length > 0 && card.items.every((it) => /%/.test(it.displayValue)));
+  if (isPercentChart && values.every((v) => Number.isFinite(v) && v >= 0 && v <= 100)) {
+    return 100;
+  }
+  return rawMax;
+}

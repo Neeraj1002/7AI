@@ -1,7 +1,7 @@
 # Path B Phase 3 Task 2: Surgical Self-Healing Loop & Retention-Backed Channel Memory
 
 **Date**: 2026-12-16
-**Status**: Complete — Code, Migration, `P3-T3` Merge, Verification Checks, & Live `180s` `B1`/`B2`/`B3` Targeted Surgical Repair Cuts Executed (PR `#223`)
+**Status**: Complete — Code, Migration, `P3-T3` Merge, Verification Checks, Live `180s` `B1` Repair Cut, Blind-Watch Closure (VisualDirector / AssetRouter / Critic / EditorialCard), Step B Critic Negative-Checks & Step C Fresh `B2`/`B3` Plan Runs Executed (PR `#223`)
 **Branch / worktree / PR**: `PATH_B_P3_T2_BE` / `D:\Study Material\7AI-PATH_B_P3_T2_BE` / PR `#223` (`https://github.com/Neeraj1002/7AI/pull/223`)
 **Task doc**: `docs/execution/path-b/tasks/phase3-task2-surgical-repair-and-channel-memory.md` (identical on `origin/main` at `68afab9`, no doc sync commit required)
 
@@ -62,8 +62,13 @@
   - Fixed `studio/src/agents/video-intelligence/multimodal-critic.ts` (`sfx_audibility`) so EBU R128's `-70.0 LUFS` unmeasured-floor sentinel (`lufs <= -69` on sub-400ms transient clips such as `exp-card-tick-01.mp3`) falls back to `probeVolumeStats` `meanVolumeDb` (`-21.6 dB` mean / `-2.2 dB` peak) instead of falsely blocking Gemini review.
 - Real Pacing-Hold Attribution, Split-Hold Resolution & `--repair-existing` Follow-up:
   - Fixed `studio/src/agents/video-intelligence/multimodal-critic.ts` so `isShotHold` evaluates before `isDuration` (avoiding `"across the narration"` substring false match) and attributes `pacing_hold_exceeded` directly to each offending non-`video-clip` scene's `beatId: s.sceneId` and `timestampSec: s.startSec` (never `0:0`).
-  - Extended `studio/src/agents/repair-controller/index.ts` and `studio/scripts/benchmark-explainer.ts`: `splitHoldBeatInPlan` splits offending `ai-still` beats into complementary animated holds (`maxHoldSec = 7.0s`, `$0.00` cloned cached `shotAsset`), `defaultRepairAudio` normalizes Critic-flagged mispronounced tokens (e.g. `1,836` -> `one thousand eight hundred thirty-six`) inside the targeted chapter, and `renderPathBFromAssets` guarantees every non-`video-clip` still hold fits `<= 7.2s`. Added `--repair-existing` + `--verdict-from` to iterate directly on cached cuts.
+  - Extended `studio/src/agents/repair-controller/index.ts` and `studio/scripts/benchmark-explainer.ts`: `splitHoldBeatInPlan` splits offending `ai-still` beats into complementary animated holds (`maxHoldSec = 7.0s`, `$0.00` cloned cached `shotAsset`), `defaultRepairAudio` normalizes Critic-flagged mispronounced tokens (e.g. `1,836` -> `one thousand eight hundred thirty-six`) inside the targeted chapter, and `renderPathBFromAssets` guarantees every non-`video-clip` still hold fits `<= 7.2s`. Added `--repair-existing` + `--verdict-from` to iterate directly on cached cuts, and synced `checkpoint.video.chapterTimings`/`narrationSeconds`/`sceneMappingPath` when repair rounds update audio or scene splits.
   - Pruned stale pre-fix hazard `58ec21513e9a` (`sfx_inaudible: -70.0 LUFS`) from `studio/data/benchmarks/channel-memory.json`.
+- Blind-Watch Closure: VisualDirector, AssetRouter, Critic Independence & EditorialCard Polish:
+  - `studio/src/prompts/system-prompts.ts` (`buildVisualDirectorSystemPrompt`): Added Scale Separation rule (forbids merging tiny biological/physical agents at oversized scale into human/architectural wide scenes; mandates realistic scale or circular magnifying-loupe inset), Physical-Only Accent rule (restricts accent traces strictly to physical pathways/boundaries; forbids floating air tethers or symbolic door slashes), and strict `"stock-clip"` vs. illustration alignment.
+  - `studio/src/agents/asset-router/index.ts`: Added `isPurelyIllustratedStyle` guard downgrading `stock-clip` -> `ai-still` via `beat.stillPrompt` (`illustrated_style_stock_clip_guard`) before any stock search on illustrated/diagram channels.
+  - `studio/src/prompts/system-prompts.ts` (`buildMultimodalVideoCriticPrompt`): Added Viewer-First Independent Judgement Rule forbidding the Critic from excusing grotesque scale distortions, comic/cartoon style drift, symbolic door slashes, or live-action stock footage inside illustrated channels even if `<beats-context>` requested them.
+  - `studio/src/remotion/math.ts` & `studio/src/remotion/components/EditorialCards.tsx`: Updated `MapRouteView` (`shouldShowRegionalLocator`) to force the regional locator inset on tight `< 4 deg` coastal/isthmus zooms even when coastlines are in view, and updated `StatChartView` (`resolveStatChartMaxValue`, fast-settle `0.30 + 0.70 * grow` spring, higher bar/track contrast) to anchor percentage charts `<= 100` to `maxVal = 100`.
 
 ---
 
@@ -72,7 +77,7 @@
 - `studio/src/prompts/system-prompts.ts` (`buildVisualDirectorSystemPrompt`): Layer 2 task prompt updated with optional `sfxHint` JSON field describing physical Foley cues (channel-neutral; `prompt-goldens.test.ts` untouched and passing `2/2`).
 
 ## Zero-Channel-Literal Scan (`STATUS` Rule 4)
-Ran PowerShell `Select-String` across all `24` modified/created `studio/src/` non-test `.ts` files (`git diff --name-only origin/main...HEAD -- studio/src/` plus unstaged modified files) for `Mexico City|Tenochtitlan|Texcoco|Netherlands|Oosterschelde|Maeslant|Watersnoodramp|Panama|Culebra|Gatun|Lesseps|Gorgas|NIYT|COLD_OPEN|START_TO_SHELF|MARGIN_AND_MOTIVE|CURB_TO_CREEK`: **0 matches** (`TOUCHED_ZERO_LITERALS_OK (24 files)`). Across the entire `studio/src/` tree, only pre-existing `studio/src/llm/canary.ts` matched.
+Ran PowerShell `Select-String` across all `26` modified/created `studio/src/` non-test `.ts*` files (`git diff --name-only origin/main...HEAD -- studio/src/` plus unstaged modified files) for `Mexico City|Tenochtitlan|Texcoco|Netherlands|Oosterschelde|Maeslant|Watersnoodramp|Panama|Culebra|Gatun|Lesseps|Gorgas|NIYT|COLD_OPEN|START_TO_SHELF|MARGIN_AND_MOTIVE|CURB_TO_CREEK`: **0 matches** (`TOUCHED_ZERO_LITERALS_OK (26 files)`). Across the entire `studio/src/` tree, only pre-existing `studio/src/llm/canary.ts` matched.
 
 ---
 
@@ -103,6 +108,8 @@ Ran PowerShell `Select-String` across all `24` modified/created `studio/src/` no
   - `studio/src/agents/audio-director/{index,audio-director.test}.ts`
   - `studio/src/media/{elevenlabs-client,stt-migration.test}.ts`
   - `studio/src/agents/video-intelligence/{multimodal-critic,multimodal-critic.test}.ts`
+  - `studio/src/agents/asset-router/{index,asset-router.test}.ts`
+  - `studio/src/remotion/{math,math.test,components/EditorialCards}.{ts,tsx}`
   - `studio/scripts/benchmark-explainer.ts`
 
 ---
@@ -116,30 +123,34 @@ Ran PowerShell `Select-String` across all `24` modified/created `studio/src/` no
 > npm run lint                                               -> 0 errors, 0 warnings
 > npm run build                                              -> 0 errors
 > npx tsc --noEmit --strict ... scripts/benchmark-explainer.ts -> 0 errors
-> Vitest (post-final-edit across 7 targeted suites)            -> 7/7 passed (48/48 tests passed):
-    - src/agents/video-intelligence/multimodal-critic.test.ts -> 14/14 passed
+> Vitest (post-final-edit across 9 targeted suites)            -> 9/9 passed (61/61 tests passed):
+    - src/agents/asset-router/asset-router.test.ts            -> 6/6 passed
+    - src/remotion/math.test.ts                               -> 11/11 passed
+    - src/editorial-cards/render.test.ts                      -> 5/5 passed
+    - src/editorial-cards/layout.test.ts                      -> 7/7 passed
+    - src/agents/visual-director/visual-director.test.ts      -> 6/6 passed
+    - src/agents/video-intelligence/multimodal-critic.test.ts -> 15/15 passed
     - src/agents/repair-controller/repair-controller.test.ts  -> 7/7 passed
-    - src/channel-memory/channel-memory.test.ts               -> 5/5 passed
-    - src/agents/performance-analytics/attribution.test.ts    -> 4/4 passed
-    - src/agents/audio-director/audio-director.test.ts        -> 5/5 passed
-    - src/audio-bed/sfx-library.test.ts                       -> 4/4 passed
-    - src/agents/video-generation/long-narration.test.ts      -> 9/9 passed
-> Zero-channel-literal scan across touched studio/src/*.ts      -> TOUCHED_ZERO_LITERALS_OK (24 files)
+    - src/channel-direction/prompt-neutrality.test.ts         -> 2/2 passed
+    - src/agents/prompt-goldens.test.ts                       -> 2/2 passed
+> Zero-channel-literal scan across touched studio/src/*.ts*     -> TOUCHED_ZERO_LITERALS_OK (26 files)
 ```
 
 ---
 
-## Live `180s` Targeted Surgical Repair Results (`B1`, `B2`, `B3`)
+## Live `180s` Benchmark Validation (`B1` Repaired Pass, `B2` & `B3` Step B Negative-Checks + Step C Fresh Plan Runs)
 
-All three `180s` Remotion cuts ran targeted `runSurgicalRepairLoop` (`--repair-existing --max-usd 1.20`), reusing cached narration, passing visuals, and `P3-T3` curated SFX/music while paying strictly delta regeneration + Gemini review costs. Stale hazard `58ec21513e9a` was pruned from `studio/data/benchmarks/channel-memory.json`.
+### Step B — Critic Negative-Checks (`$0.05` Gate Before Regeneration)
+- **`B3` (`2026-12-16_11-53-41` against `06-17-38/output-r1.mp4`):** `verdict=surgical_fix`, `$0.0351`, `visualConsistency=4` — independently flagged **8 blocking defects**: `0:7` comic-book style rupture, `1:1`/`1:2`/`1:4`/`2:0`/`2:2`/`2:3` giant mosquitoes & floating orange tethers (`visual_physics_error`), and `1:7` diagonal orange slash painted on doors (`visual_physics_error`).
+- **`B2` (`2026-12-16_11-57-39` against `09-55-10/output-r2.mp4`):** `verdict=surgical_fix`, `$0.0386`, `visualConsistency=5` — flagged **`2:0` live-action harbor drone stock clip** (`visual_style_rupture`) and `0:3` antique cliff engraving (`visual_physics_error`).
 
-### Before -> After Summary & All 10 Dimension Scores
+### Final Cuts Summary & All 10 Dimension Scores
 
-| Brief | Final Cut | Delta USD | Repair Status & Actions | Before -> After Verdict | Before -> After Scores (`hook / sync / visCon / motion / card / prosody / mix / pacing / fact / coh`) |
-|---|---|---:|---|---|---|
-| **B1** (Mexico City) | [B1 output-r2.mp4](file:///D:/Study%20Material/7AI-PATH_B_P3_T2_BE/studio/data/benchmarks/B1/2026-12-16_09-28-08/output-r2.mp4) | `$0.4972` | `repaired_and_passed` (`bestRound=2`, `touched=['0:0','1:8']`, 52 cached shots at `$0.00`) | `surgical_fix -> pass` | **Before (`15-08-31`):** `6 / 6 / 8 / 6 / 9 / 9 / 9 / 8 / 6 / 7` <br> **After (`09-28-08`):** `9 / 9 / 9 / 8 / 9 / 9 / 9 / 9 / 10 / 9` (`8/8` det. passed) |
-| **B2** (Netherlands Delta) | [B2 output-r2.mp4](file:///D:/Study%20Material/7AI-PATH_B_P3_T2_BE/studio/data/benchmarks/B2/2026-12-16_09-55-10/output-r2.mp4) | `$0.3774` | `needs_human_review` (`bestRound=2`, `rounds=2`, `touched=6`; fixed `0:4`, `0:5` still, Ch 0 `"1,836"`) | `surgical_fix -> surgical_fix` (score `-1.75 -> -0.80 -> 2.76`) | **Before (`16-14-11`):** `5 / 6 / 5 / 5 / 9 / 6 / 8.5 / 7.5 / 6 / 6.5` <br> **After (`09-55-10`):** `7 / 6.8 / 6.2 / 7 / 6 / 8.2 / 8 / 7.4 / 6.8 / 7.2` (`8/8` det. passed; R2 remaining: `0:3` waterfall engraving & `0:8` 2nd bar) |
-| **B3** (Panama Canal) | [B3 output-r1.mp4](file:///D:/Study%20Material/7AI-PATH_B_P3_T2_BE/studio/data/benchmarks/B3/2026-12-16_06-17-38/output-r1.mp4) | `$0.0628` | `repaired_and_passed` (`bestRound=1`, `touched=['2:2']`, `split_hold->2:2__hold2`, `$0.00` media) | `rewrite -> pass` (score `-2.00 -> 18.80`) | **Before (`16-18-58`):** blocked pre-gate (`7.7s` still vs `7.5s` limit) <br> **After (`06-17-38`):** `9 / 9 / 10 / 8 / 9 / 9 / 9 / 8 / 10 / 9` (`8/8` det. passed) |
+| Brief | Final Cut | Run Cost / Delta | Mode & Notes | Verdict | Dimension Scores (`hook / sync / visCon / motion / card / prosody / mix / pacing / fact / coh`) |
+|---|---|---|---|---|---|
+| **B1** (Mexico City) | [B1 output-r2.mp4](file:///D:/Study%20Material/7AI-PATH_B_P3_T2_BE/studio/data/benchmarks/B1/2026-12-16_09-28-08/output-r2.mp4) | `$0.4972` delta (kept untouched) | `--repair-existing`: `touched=['0:0','1:8']`, `bestRound=2` | **`pass`** (`surgical_fix -> pass`) | `9 / 9 / 9 / 8 / 9 / 9 / 9 / 9 / 10 / 9` (**8/8** det. passed) |
+| **B2** (Netherlands Delta) | [B2 output-r2.mp4](file:///D:/Study%20Material/7AI-PATH_B_P3_T2_BE/studio/data/benchmarks/B2/2026-12-16_12-02-09/output-r2.mp4) | `$2.2861` (`--from-stage plan`, `delta=$0.2929`) | Zero stock clips (`downgrades=0` R0); R1 `1:9` video->still; R2 `still:1:4` + `ch[0]` (`needs_human_review`: `"1,836"` & `2:12` dissolve overlap) | `surgical_fix` (`score: -2.00 -> 3.50`) | `7 / 8 / 7 / 8 / 9 / 5 / 8 / 8 / 9 / 7` (**8/8** det. passed) |
+| **B3** (Panama Canal) | [B3 output.mp4](file:///D:/Study%20Material/7AI-PATH_B_P3_T2_BE/studio/data/benchmarks/B3/2026-12-16_14-54-15/output.mp4) | `$2.3195` (`--from-stage plan`, `$0.00` repair) | Zero stock clips, zero comic/kaiju/slash defects; passed `MultimodalCritic` on Round 0 (3 `acceptable` notes: `0:9` waypoint index `1` vs `3`, `1:5`/`2:3` loupe inset grazing top edge; runtime `196.0s` vs `180s` target) | **`pass`** | `9 / 9 / 9 / 8 / 8 / 9 / 9 / 9 / 10 / 9` (**8/8** det. passed) |
 
 ---
 
@@ -173,88 +184,74 @@ All three `180s` Remotion cuts ran targeted `runSurgicalRepairLoop` (`--repair-e
 - `01:06.4` Ch 2 (`calm`, `0.65s`, `-24 dB dip: no`) — *Pumping Collapses the Clay*
 - `02:05.3` Ch 3 (`inspirational`, `0.65s`, `-24 dB dip: no`) — *Draining a Sinking Basin*
 
-**Repair History (`B1`)**
-| Round | Touched Beats | Action | Delta USD | Before -> After |
-|---:|---|---|---:|---|
-| 1 | `0:0, 1:8` | `regen video_clip:0:0; regen video_clip:1:8` | `$0.3165` | `surgical_fix -> surgical_fix` |
-| 2 | `1:8` | `regen video_clip:1:8` | `$0.1808` | `surgical_fix -> pass` |
-
 ---
 
-### B2 Exact Timestamps (`2026-12-16_09-55-10` — [B2 output-r2.mp4](file:///D:/Study%20Material/7AI-PATH_B_P3_T2_BE/studio/data/benchmarks/B2/2026-12-16_09-55-10/output-r2.mp4))
+### B2 Exact Timestamps (`2026-12-16_12-02-09` — [B2 output-r2.mp4](file:///D:/Study%20Material/7AI-PATH_B_P3_T2_BE/studio/data/benchmarks/B2/2026-12-16_12-02-09/output-r2.mp4))
 
-**SFX Cues (`11` cues)**
+**SFX Cues (`9` cues)**
 | Time | Kind | Gain (dB) | Placement | Reason |
 |---|---|---:|---|---|
-| `00:09.4` | `mechanism` | -11 | `speech-ducked` | `mechanism motion 0:2` |
+| `00:09.9` | `mechanism` | -11 | `speech-ducked` | `mechanism motion 0:2` |
 | `00:16.8` | `mechanism` | -11 | `speech-ducked` | `mechanism motion 0:4` |
-| `00:33.4` | `card-tick` | -13 | `speech-ducked` | `editorial-card 0:8` |
-| `00:49.4` | `reveal-swell` | -8 | `speech-gap` | `reveal beat 0:12` |
-| `01:02.5` | `card-tick` | -13 | `speech-ducked` | `editorial-card 0:15` |
-| `01:14.0` | `card-tick` | -13 | `speech-ducked` | `editorial-card 1:3` |
-| `01:42.2` | `reveal-swell` | -8 | `speech-gap` | `reveal beat 1:9` |
+| `00:45.5` | `mechanism` | -11 | `speech-ducked` | `mechanism motion 0:11` |
+| `01:03.5` | `card-tick` | -13 | `speech-ducked` | `editorial-card 0:15` |
+| `01:37.4` | `card-tick` | -13 | `speech-ducked` | `editorial-card 1:8` |
 | `02:02.0` | `card-tick` | -13 | `speech-ducked` | `editorial-card 1:13` |
-| `02:20.6` | `card-tick` | -13 | `speech-ducked` | `editorial-card 2:4` |
-| `02:32.3` | `reveal-swell` | -8 | `speech-gap` | `reveal beat 2:7` |
-| `02:41.0` | `reveal-swell` | -8 | `speech-gap` | `reveal beat 2:10` |
+| `02:21.2` | `card-tick` | -13 | `speech-ducked` | `editorial-card 2:4` |
+| `02:42.4` | `reveal-swell` | -8 | `speech-gap` | `reveal beat 2:10` |
+| `02:56.1` | `reveal-swell` | -8 | `speech-gap` | `reveal beat 2:14` |
 
 **Generative Video Clips & Chapter Transitions (`B2`)**
 | Clip Range | Beat ID | Clip / Beat (s) | Rate |
 |---|---|---:|---:|
-| `00:09.4–00:14.2` | `0:2` | 4.00 / 4.80 | 0.83x |
-| `00:14.2–00:16.8` | `0:3` | 4.00 / 2.56 | 1.00x |
-| `00:16.8–00:20.8` | `0:4` | 4.00 / 4.04 | 0.99x |
-| `01:42.7–01:48.2` | `1:9` | 4.00 / 5.44 | 0.73x |
+| `00:09.9–00:14.4` | `0:2` | 4.00 / 4.48 | 0.89x |
+| `00:16.8–00:20.8` | `0:4` | 4.00 / 3.95 | 1.00x |
+| `00:45.5–00:50.8` | `0:11` | 4.00 / 5.26 | 0.76x |
 
 - `00:00.0` Ch 1 (`mysterious`, `0.00s`, `-24 dB dip: no`) — *The Night the Dikes Gave Way*
-- `01:04.9` Ch 2 (`calm`, `0.65s`, `-24 dB dip: no`) — *Shorten the Coast, Spare the Tide*
-- `02:07.7` Ch 3 (`inspirational`, `0.65s`, `-24 dB dip: no`) — *The Gate That Floats and Sinks*
+- `01:06.1` Ch 2 (`calm`, `0.65s`, `-24 dB dip: no`) — *Shorten the Coast, Spare the Tide*
+- `02:07.6` Ch 3 (`inspirational`, `0.65s`, `-24 dB dip: no`) — *The Gate That Floats and Sinks*
 
 **Repair History (`B2`)**
 | Round | Touched Beats | Action | Delta USD | Before -> After |
 |---:|---|---|---:|---|
-| 1 | `0:3, 0:4, 0:5` | `regen video_clip:0:3; regen video_clip:0:4; regen still:0:5; audio_line:ch[0]` | `$0.0476` | `surgical_fix -> surgical_fix` |
-| 2 | `0:3, 0:11, 1:9, 2:5` | `regen video_clip:0:3; regen still:0:11; regen video_clip:1:9; regen still:2:5` | `$0.3298` | `surgical_fix -> surgical_fix` |
+| 1 | `1:9` | `downgrade video->still:1:9` | `$0.0588` | `surgical_fix -> surgical_fix` |
+| 2 | `1:4` | `regen still:1:4; audio_line:ch[0]` | `$0.2341` | `surgical_fix -> surgical_fix` |
 
 ---
 
-### B3 Exact Timestamps (`2026-12-16_06-17-38` — [B3 output-r1.mp4](file:///D:/Study%20Material/7AI-PATH_B_P3_T2_BE/studio/data/benchmarks/B3/2026-12-16_06-17-38/output-r1.mp4))
+### B3 Exact Timestamps (`2026-12-16_14-54-15` — [B3 output.mp4](file:///D:/Study%20Material/7AI-PATH_B_P3_T2_BE/studio/data/benchmarks/B3/2026-12-16_14-54-15/output.mp4))
 
 **SFX Cues (`12` cues)**
 | Time | Kind | Gain (dB) | Placement | Reason |
 |---|---|---:|---|---|
-| `00:00.0` | `mechanism` | -11 | `speech-ducked` | `mechanism motion 0:0` |
-| `00:28.3` | `card-tick` | -13 | `speech-ducked` | `editorial-card 0:6` |
-| `00:34.8` | `card-tick` | -13 | `speech-ducked` | `editorial-card 0:8` |
-| `00:48.3` | `mechanism` | -9 | `speech-gap` | `mechanism motion 0:11` |
-| `00:57.8` | `reveal-swell` | -8 | `speech-gap` | `reveal beat 0:14` |
-| `01:22.9` | `mechanism` | -11 | `speech-ducked` | `mechanism motion 1:5` |
-| `01:30.8` | `reveal-swell` | -10 | `speech-ducked` | `reveal beat 1:7` |
-| `01:41.0` | `reveal-swell` | -8 | `speech-gap` | `reveal beat 1:9` |
-| `01:57.5` | `reveal-swell` | -8 | `speech-gap` | `reveal beat 1:14` |
-| `02:46.1` | `card-tick` | -13 | `speech-ducked` | `editorial-card 2:10` |
-| `02:52.9` | `card-tick` | -13 | `speech-ducked` | `editorial-card 2:12` |
-| `02:59.0` | `reveal-swell` | -8 | `speech-gap` | `reveal beat 2:14` |
+| `00:03.1` | `mechanism` | -11 | `speech-ducked` | `mechanism motion 0:1` |
+| `00:21.0` | `card-tick` | -13 | `speech-ducked` | `editorial-card 0:5` |
+| `00:32.0` | `card-tick` | -13 | `speech-ducked` | `editorial-card 0:7` |
+| `00:39.7` | `card-tick` | -13 | `speech-ducked` | `editorial-card 0:9` |
+| `00:52.5` | `mechanism` | -11 | `speech-ducked` | `mechanism motion 0:13` |
+| `01:00.9` | `reveal-swell` | -8 | `speech-gap` | `reveal beat 0:16` |
+| `01:34.7` | `reveal-swell` | -10 | `speech-ducked` | `reveal beat 1:8` |
+| `01:44.8` | `reveal-swell` | -8 | `speech-gap` | `reveal beat 1:11` |
+| `02:02.1` | `reveal-swell` | -8 | `speech-gap` | `reveal beat 1:16` |
+| `02:51.1` | `card-tick` | -13 | `speech-ducked` | `editorial-card 2:10` |
+| `02:58.4` | `card-tick` | -13 | `speech-ducked` | `editorial-card 2:12` |
+| `03:13.4` | `reveal-swell` | -8 | `speech-gap` | `reveal beat 2:16` |
 
 **Generative Video Clips & Chapter Transitions (`B3`)**
 | Clip Range | Beat ID | Clip / Beat (s) | Rate |
 |---|---|---:|---:|
-| `00:00.0–00:03.9` | `0:0` | 4.00 / 3.92 | 1.00x |
-| `00:30.3–00:34.7` | `0:7` | 4.00 / 4.40 | 0.91x |
-| `00:48.3–00:53.2` | `0:11` | 4.00 / 4.86 | 0.82x |
-| `01:22.9–01:27.6` | `1:5` | 4.00 / 4.68 | 0.85x |
+| `00:03.1–00:05.9` | `0:1` | 4.00 / 2.80 | 1.00x |
+| `00:35.8–00:39.6` | `0:8` | 4.00 / 3.80 | 1.00x |
+| `00:52.5–00:56.5` | `0:13` | 4.00 / 4.00 | 1.00x |
+| `01:04.5–01:06.7` | `1:0` | 4.00 / 2.14 | 1.00x |
 
 - `00:00.0` Ch 1 (`mysterious`, `0.00s`, `-24 dB dip: no`) — *The Trench That Kept Filling Back In*
-- `01:01.6` Ch 2 (`calm`, `0.65s`, `-24 dB dip: no`) — *Fever, Debt, and Collapse*
-- `02:01.7` Ch 3 (`inspirational`, `0.65s`, `-24 dB dip: no`) — *Lifting Ships Instead of Cutting Down*
-
-**Repair History (`B3`)**
-| Round | Touched Beats | Action | Delta USD | Before -> After |
-|---:|---|---|---:|---|
-| 1 | `2:2` | `pacing:2:2 (split_hold->2:2__hold2 (maxHoldSec=7.0s, dur=3.3s, cameraIntent=pan-to-focal))` | `$0.0628` | `rewrite -> pass` |
+- `01:04.5` Ch 2 (`calm`, `0.65s`, `-24 dB dip: no`) — *Fever, Debt, and Collapse*
+- `02:06.1` Ch 3 (`inspirational`, `0.65s`, `-24 dB dip: no`) — *Lifting Ships Instead of Cutting Down*
 
 ## Deviations from Spec
 1. `story-architect` lives at `studio/src/story-tests/story-architect.ts` (not `studio/src/agents/story-architect/index.ts`).
 2. `spend-reservation` lives at `studio/src/run-pipeline/spend-reservations.ts` (not `studio/src/models/repositories/spend-reservation.repository.ts`).
 3. `prisma migrate deploy` was verified on an isolated Postgres 18 scratch DB (`sevenai_p3_t2_migtest`) instead of `sevenai_dev` because `sevenai_dev` has 4 unrelated unapplied Sprint 6 migrations including `20261102000000_retire_channel_style_voice`.
-4. `B1`, `B2`, and `B3` targeted surgical repair cuts used `--repair-existing` against the merged `P3-T3` cuts to iterate strictly on delta defects while preserving cached narration, passing stills/clips, and `P3-T3` curated SFX/music.
+4. Final Step C `B2` (`12-02-09`) and `B3` (`14-54-15`) runs used `--from-stage plan` reusing approved scripts while `B1` (`09-28-08`) remained untouched at `verdict=pass`.
