@@ -2,7 +2,8 @@
 
 **Read `docs/execution/templates/TASK_TEMPLATE.md` in full before starting, then `AGENTS.md`, `docs/NORTH_STAR.md`, `deploy/deploy.sh`, and `.github/workflows/deploy.yml`.** This file states only Phase 4 Task 1's specifics — the template governs everything else, so do not skip it.
 
-**Revision**: r1, 2026-12-11, first issue.
+**Revision**: r2, 2026-12-18, added mandatory Cost-Control & Stage-Gating Protocol (`$0.00` stub/step2-3 testing, `54s` / `9%` generative video cap, solo `B1` gate with pre-media inspection, localized `--repair-existing` reuse).  
+*(r1, 2026-12-11, first issue.)*
 
 **Objective**: Scale the proven `180s` Explainer engine to full **`600s` (8–10 min)** episodes on `B1`–`B3` (`3/3` blind watch pass) and cleanly re-integrate `ProductionBible` + `Research` + `StoryArchitect ↔ Critic` + `VisualDirector` + `AssetRouter` + `AudioDirector` + `Remotion Compositor` + `MultimodalCritic ↔ Repair` into `studio/src/run-pipeline/`, decomposing the 2,843-line `state-machine.ts` for Explainer/long-form stages and verifying Linux VPS Chromium/Remotion deployment readiness.
 **Duration**: 5 to 6 days (senior systems + DevOps engineer; `600s` scale verification, `run-pipeline/` modularization, R2 persistence, CI & deploy verification).
@@ -24,9 +25,18 @@
 3. `deploy.yml` (`ubuntu-latest`) currently installs only `ffmpeg` and `fonts-dejavu-core`—not Chromium/Remotion headless dependencies—and `/var/www/7AI` VPS (`deploy/deploy.sh`) runs Node `24.21.0` + PM2 (`RESUME_STALE_WINDOW_MS` = 30 min).
 
 ### Required Behaviour & Acceptance Criteria
-- [ ] **Step 1 (`600s` Scale & Quality Tuning):**
-  - Tune `VisualDirector` rolling `ContinuityBible` + `MultimodalCritic` chapter-chunked evaluation so `600s` runs stay coherent across 5–8 chapters within `--max-usd 8.00` (`maxGenerativeVideoSeconds: 90`).
+- [ ] **Step 1 (`600s` Scale & Quality Tuning — Strictly Under Cost-Control Protocol Below):**
+  - Tune `VisualDirector` rolling `ContinuityBible` + `MultimodalCritic` chapter-chunked evaluation so `600s` runs stay coherent across 5–8 chapters within `--max-usd 8.00` (`maxGenerativeVideoSeconds: 54`, keeping `DEFAULT_GENERATIVE_VIDEO_FRACTION = 0.09` instead of `90s` unless explicitly overridden).
   - Pass `3/3` blind Watch Scorecard on `B1`–`B3` at `600s` before wiring into production `state-machine.ts`.
+- [ ] **Cost-Control & Stage-Gating Protocol (Mandatory — Avoid Repeated Paid `600s` Runs):**
+  1. **Zero-Spend Plumbing & Dry-Run First (`$0.00`):** Run `1` full `600s --stub` benchmark pass first (`--seconds 600 --stub --renderer remotion`) to catch Remotion Chromium memory/timeouts, `MultimodalCritic` `240s` chapter-chunking bugs (`> 300s`), and `ContinuityBible` growth at `$0.00`. Complete **Step 2 (`path-b-explainer.ts`, Prisma migration, `UsageEvent`, cancellation, heartbeat)** and **Step 3 (Ubuntu Chromium CI)** using `--stub` / mocked unit & integration tests (`$0.00`) before live runs.
+  2. **Tune Prompts on `180s`, Never `600s`:** If a `VisualDirector` or `MultimodalCritic` rule change is needed during `P4-T1`, verify it on `180s` (`~$2.30`) or `--from-stage video_review` (`~$0.06`) first rather than burning `$7–$8` on `600s` retries.
+  3. **Gate `B1` (`600s`) Alone Before `B2`/`B3`, With Pre-Media Checkpoints:** Run `--brief B1 --seconds 600` first in stages:
+     - `--stop-after script_review` (`~$0.80`): verify script structure, factual grounding, and zero unfixed critic defects before any TTS/asset spend.
+     - `--stop-after plan` (`~$1.20`): inspect `production-bible.json` (`continuityBible`, scale/style alignment, `<7s` beat clauses, card specs) before triggering Stage 3 media (`~$5.50+` across TTS + stills + Veo).
+     - Execute `video` + `video_review` from the verified checkpoint (`--from-stage video`).
+  4. **Never Full-Regenerate for Localized Fixes:** Use `--render-only` (`$0.00`) for card/pacing/render fixes, `--from-stage video_review` (`~$0.06–$0.15`) for critic checks, and `--repair-existing` (`$0.06–$0.50`) for localized beat/audio repairs (preserving SHA-256 cached stills, TTS, and Veo clips).
+  5. **Gate `B2` & `B3` + Reuse `B1` for `H1`:** Only run live `600s` on `B2` and `B3` after `B1` (`600s`) passes founder watch inspection, and reuse `B1`'s `600s` output MP4 for the Private YouTube upload check (`H1`) instead of generating a 4th `600s` video.
 - [ ] **Step 2 (`studio/src/run-pipeline/` Modular Cutover):**
   - Add nullable `productionBibleKey` (`String?`) + `productionBibleVersion` (`Int?`) on `PipelineRun` (`schema.prisma`), persisting full `ProductionBible` cleanly in R2 (with local fallback under `DATA_DIR/bibles/`) rather than stuffing 200KB+ blobs into `PipelineStage.output`.
   - Extract clean Path B stage execution (`studio/src/run-pipeline/path-b-explainer.ts`) wired into `pipeline-runner.ts` / `state-machine.ts` for long-form `explainer` runs:
@@ -110,8 +120,8 @@ npm test -- --maxWorkers=2 --testTimeout=30000
 ```
 
 ### Expected Results
-- Full `studio` suite (including `path-b-explainer.test.ts`, cancellation, restart-resumability, and budget-cap tests) passes on CI `ubuntu-latest`.
-- Real `600s` `B1`–`B3` runs (`N11`) achieve **`3/3` PASS** on `NORTH_STAR.md` Watch Scorecard, plus 1 clean Private YouTube upload (video + `.srt` + custom thumbnail `H1` verified).
+- Full `studio` suite (including `path-b-explainer.test.ts`, cancellation, restart-resumability, and budget-cap tests) and `--stub` `600s` pipeline pass on CI `ubuntu-latest` (`$0.00`).
+- Real `600s` `B1`–`B3` runs (`N11`, following the solo-`B1` pre-media gate protocol above) achieve **`3/3` PASS** on `NORTH_STAR.md` Watch Scorecard, plus 1 clean Private YouTube upload reusing the `B1` `600s` artifact (video + `.srt` + custom thumbnail `H1` verified).
 
 ---
 
@@ -126,3 +136,10 @@ npm test -- --maxWorkers=2 --testTimeout=30000
 - [`docs/decisions/ADR_001_PATH_B_HEADLESS_LOOP_AND_REMOTION_COMPOSITOR.md`](../../../decisions/ADR_001_PATH_B_HEADLESS_LOOP_AND_REMOTION_COMPOSITOR.md)
 - [`docs/NORTH_STAR.md`](../../../NORTH_STAR.md)
 - [`deploy/deploy.sh`](../../../../deploy/deploy.sh)
+
+---
+
+## Revision Log
+
+- **r2 (2026-12-18):** Tightened `maxGenerativeVideoSeconds` from `90` to `54` (`DEFAULT_GENERATIVE_VIDEO_FRACTION = 0.09`) and added the mandatory 5-step Cost-Control & Stage-Gating Protocol (`$0.00` stub/Step 2–3 verification, `180s`-first prompt tweaks, solo `B1` pre-media checkpoint inspection before `B2`/`B3`, localized `--repair-existing` reuse, and reusing `B1` `600s` for `H1` YouTube verification).
+- **r1 (2026-12-11):** First issue.
