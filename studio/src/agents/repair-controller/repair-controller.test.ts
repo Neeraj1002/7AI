@@ -11,7 +11,9 @@ import type {
   VisualPlanBeat,
 } from '../../types/production-bible';
 import {
+  extractSpokenTokenReplacements,
   MAX_VIDEO_REPAIR_LOOPS,
+  numberTokenToSpokenEnglish,
   runSurgicalRepairLoop,
   scoreCriticVerdict,
   type RenderAndCritiqueContext,
@@ -645,5 +647,107 @@ describe('Surgical Self-Healing Loop (P3-T2)', () => {
     expect(res.bible.renderedAssets?.shotAssets).toHaveLength(21);
     const cloned = res.bible.renderedAssets?.shotAssets.find((s) => s.beatId === '1:4__hold2');
     expect(cloned).toMatchObject({ cached: true, costUsd: 0, filePath: shotAssets[targetIdx].filePath });
+  });
+
+  it('extracts spoken-token replacements across detail + fixGuidance split and falls back deterministically for 4+ digit numbers', () => {
+    // Reproduces the exact B2 beat 0:5 split where `detail` quoted the garbled speech and `fixGuidance` gave the spoken words.
+    const ch0 =
+      'On February 1, 1953, dikes were breached across Zeeland, and 1,836 people died in the Netherlands.';
+    const exactSplitDefects = [
+      {
+        beatId: '0:5',
+        chapterIndex: 0,
+        timestampSec: 20.75,
+        category: 'narration_prosody',
+        severity: 'blocking' as const,
+        repairTarget: 'audio_line' as const,
+        detail:
+          "Severe synthetic narration stumble during the casualty clause: the narrator stutters 'In one at a in hu-hundred thirty-six' instead of clearly pronouncing 'and 1,836 people died in the Netherlands'.",
+        fixGuidance:
+          "Re-generate or re-record the voice line for beat 0:5 so that '1,836' is articulated cleanly as 'one thousand eight hundred thirty-six' without synthetic stutters.",
+      },
+    ];
+    expect(extractSpokenTokenReplacements(exactSplitDefects, [ch0])).toEqual([
+      { raw: '1,836', spoken: 'one thousand eight hundred thirty-six' },
+    ]);
+
+    // Deterministic fallback when Critic flags a 4+ digit number without spelling out replacement words (while ignoring unflagged calendar year context).
+    const fallbackCh = 'In 1953, responders recorded 2,450 breaches along the estuary.';
+    const fallbackDefects = [
+      {
+        beatId: '0:0',
+        chapterIndex: 0,
+        timestampSec: 2.0,
+        category: 'audio_narration_glitch',
+        severity: 'blocking' as const,
+        repairTarget: 'audio_line' as const,
+        detail: "Narration garbles '2,450' right after 'In 1953'.",
+      },
+    ];
+    expect(extractSpokenTokenReplacements(fallbackDefects, [fallbackCh])).toEqual([
+      { raw: '2,450', spoken: 'two thousand four hundred fifty' },
+    ]);
+    expect(numberTokenToSpokenEnglish('1,836')).toBe('one thousand eight hundred thirty-six');
+  });
+
+  it('sanitizes translucent ghost-outline phrasing and clears cross-dissolve when repairing compositing defects on a still', async () => {
+    const { bible } = make20BeatBible();
+    const targetBeat = bible.visualPlan!.beats[12];
+    targetBeat.transitionOut = 'cross-dissolve';
+    targetBeat.stillPrompt =
+      'Plan-view diagram of moving steel gates pivoting out from concrete foundations, faint lighter ghost outlines of their docked positions beside the banks. Clean margins.';
+
+    const seenPrompts: string[] = [];
+    const generateStillsFn = vi.fn(async (params: GenerateStillsParams): Promise<GeneratedStillsResult> => {
+      seenPrompts.push(...params.scenePrompts);
+      const p = path.join(tmpDir, 'repaired-still-212.png');
+      await fs.writeFile(p, Buffer.from('repaired-no-ghost'));
+      return {
+        imagePaths: [p],
+        provider: 'openai',
+        model: 'gpt-image-1',
+        costUsd: '0.020000',
+        promptIndexes: [0],
+      };
+    });
+
+    const renderAndCritiqueFn = vi.fn(async (): Promise<RenderAndCritiqueResult> => ({
+      mp4Path: '/tmp/out-r1-clean-still.mp4',
+      verdict: makePassVerdict(9),
+      criticCostUsd: 0.03,
+    }));
+
+    const res = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRunCostUsd: 1.0,
+      priorSpentUsd: 0.2,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-r0.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Double exposure bleed on still',
+          defects: [
+            {
+              beatId: '0:12',
+              chapterIndex: 1,
+              timestampSec: 50,
+              category: 'compositing_artifact',
+              severity: 'blocking',
+              repairTarget: 'still',
+              detail: '50% opacity ghosted double exposure across beat.',
+              fixGuidance: 'Eliminate static double-exposed composite and use clean hard cut.',
+            },
+          ],
+          evaluatedAt: '2026-12-16T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn: vi.fn() },
+    });
+
+    expect(res.status).toBe('repaired_and_passed');
+    expect(seenPrompts).toHaveLength(1);
+    expect(seenPrompts[0].toLowerCase()).not.toContain('ghost outline');
+    expect(seenPrompts[0]).toContain('clean crisp dashed reference lines');
+    expect(res.bible.visualPlan?.beats[12].transitionOut).toBe('cut');
   });
 });

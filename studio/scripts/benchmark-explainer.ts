@@ -2023,6 +2023,14 @@ async function run(): Promise<void> {
                 : ('cross-dissolve' as const)
               : ('hard-cut' as const);
 
+          const sceneTransitionOut: 'cut' | 'cross-dissolve' | 'dip-to-black' | undefined =
+            beat.transitionOut === 'cut'
+              ? 'cut'
+              : beat.transitionOut === 'cross-dissolve'
+                ? 'cross-dissolve'
+                : beat.transitionOut === 'dip-to-black'
+                  ? 'dip-to-black'
+                  : undefined;
           return {
             sceneIndex: idx,
             sceneId: item.sceneId,
@@ -2046,6 +2054,7 @@ async function run(): Promise<void> {
             ...(beat.focalBox && { focalBox: beat.focalBox }),
             move: cameraIntentToFramingMove(item.cameraIntentOverride ?? beat.cameraIntent, beat.focalBox),
             ...(card && { editorialCard: card, cardCompositeMode: compositeMode }),
+            ...(sceneTransitionOut && { transitionOut: sceneTransitionOut }),
             isChapterStart: isFirstInChapter,
             ...(isFirstInChapter && { chapterTransitionIn: transitionIn }),
             ...(isLastInChapter && { chapterTransitionOut: transitionOut }),
@@ -2335,7 +2344,9 @@ async function run(): Promise<void> {
         const savedMappingPath = await resolveAsset(savedVideo.sceneMappingPath);
         const savedTranscriptPath = await resolveAsset(savedVideo.transcriptJsonPath);
         const savedVideoDir = path.dirname(savedMappingPath);
-        const narrationAudioPath = await resolveAsset(path.join(savedVideoDir, 'work', 'narration-1.mp3'));
+        const narrationAudioPath = await resolveAsset(path.join(savedVideoDir, 'work', 'narration-repair.mp3')).catch(
+          () => resolveAsset(path.join(savedVideoDir, 'work', 'narration-1.mp3')),
+        );
 
         const savedMapping = JSON.parse(await fs.readFile(savedMappingPath, 'utf8')) as {
           fps?: number;

@@ -249,6 +249,19 @@ function resolveChapterIndexForDefect(
   return 0;
 }
 
+function sanitizeStillRepairPrompt(prompt: string, stripGhostOverlay: boolean): string {
+  if (!stripGhostOverlay) return prompt;
+  return prompt
+    .replace(
+      /,?\s*(?:with\s+)?(?:faint(?:\s+lighter)?|translucent|semi-transparent|ghosted?)\s+(?:ghost\s+)?outlines?(?:\s+of\s+[^.,;]+)?/gi,
+      ', clean crisp dashed reference lines',
+    )
+    .replace(/\b(?:faint\s+double[- ]exposure|semi-transparent\s+overlay|ghost\s+overlay)s?\b/gi, 'clean single-frame diagram')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+,/g, ',')
+    .trim();
+}
+
 function appendRepairGuidance(basePrompt: string | undefined, guidance: string): string {
   const cleanedBase = (basePrompt ?? '').replace(/\s*\[Repair fix:[\s\S]*?\]\s*$/i, '').trim();
   const compactGuidance = guidance.replace(/\s+/g, ' ').trim().slice(0, 320);
@@ -521,6 +534,200 @@ function estimateAudioRepairCostUsd(
   return roundUsd(total);
 }
 
+const ONES_WORDS = [
+  'zero',
+  'one',
+  'two',
+  'three',
+  'four',
+  'five',
+  'six',
+  'seven',
+  'eight',
+  'nine',
+  'ten',
+  'eleven',
+  'twelve',
+  'thirteen',
+  'fourteen',
+  'fifteen',
+  'sixteen',
+  'seventeen',
+  'eighteen',
+  'nineteen',
+] as const;
+
+const TENS_WORDS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'] as const;
+
+function underThousandToWords(n: number): string {
+  const parts: string[] = [];
+  if (n >= 100) {
+    parts.push(`${ONES_WORDS[Math.floor(n / 100)]} hundred`);
+    n %= 100;
+  }
+  if (n >= 20) {
+    const tens = TENS_WORDS[Math.floor(n / 10)];
+    const rem = n % 10;
+    parts.push(rem > 0 ? `${tens}-${ONES_WORDS[rem]}` : tens);
+  } else if (n > 0) {
+    parts.push(ONES_WORDS[n]);
+  }
+  return parts.join(' ');
+}
+
+/**
+ * Deterministic cardinal-English expansion for integer tokens (e.g. `'1,836'` -> `'one thousand eight hundred thirty-six'`).
+ */
+export function numberTokenToSpokenEnglish(raw: string): string | null {
+  const normalized = raw.replace(/,/g, '').trim();
+  if (!/^\d{1,12}$/.test(normalized)) return null;
+  if (normalized.length > 1 && normalized.startsWith('0')) return null;
+  const value = Number(normalized);
+  if (!Number.isSafeInteger(value) || value < 0) return null;
+  if (value === 0) return 'zero';
+
+  const scales: Array<[number, string]> = [
+    [1_000_000_000, 'billion'],
+    [1_000_000, 'million'],
+    [1_000, 'thousand'],
+  ];
+  const parts: string[] = [];
+  let rem = value;
+  for (const [divisor, label] of scales) {
+    if (rem >= divisor) {
+      parts.push(`${underThousandToWords(Math.floor(rem / divisor))} ${label}`);
+      rem %= divisor;
+    }
+  }
+  if (rem > 0) {
+    parts.push(underThousandToWords(rem));
+  }
+  return parts.join(' ');
+}
+
+function escapeRegExpLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isValidReplacementCandidate(raw: string, spoken: string, joinedChapterText: string): boolean {
+  if (!raw || !spoken) return false;
+  if (raw.length > 48) return false;
+  if (raw.toLowerCase() === spoken.toLowerCase()) return false;
+  if (spoken.toLowerCase().includes(raw.toLowerCase())) return false;
+  if (/^\d[\d,]*$/.test(raw) && /\d/.test(spoken)) return false;
+  if (joinedChapterText && !joinedChapterText.includes(raw)) return false;
+  return true;
+}
+
+const SPOKEN_NUMBER_WORD_RE =
+  /\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion)\b/i;
+
+/**
+ * Extracts raw -> spoken-word replacements from Critic `fixGuidance` and `detail` across flexible phrasings,
+ * falling back deterministically to cardinal English words for Critic-flagged 4+ digit numbers.
+ */
+export function extractSpokenTokenReplacements(
+  defects: MultimodalCriticDefect[],
+  chapterTexts: string[] = [],
+): Array<{ raw: string; spoken: string }> {
+  const joinedChapterText = chapterTexts.join('\n');
+  const seenRaw = new Set<string>();
+  const replacements: Array<{ raw: string; spoken: string }> = [];
+
+  const register = (rawCandidate: string, spokenCandidate: string): void => {
+    const raw = rawCandidate.trim();
+    const spoken = spokenCandidate.trim();
+    if (seenRaw.has(raw)) return;
+    if (!isValidReplacementCandidate(raw, spoken, joinedChapterText)) return;
+    seenRaw.add(raw);
+    replacements.push({ raw, spoken });
+  };
+
+  for (const defect of defects) {
+    const sources = [defect.fixGuidance ?? '', defect.detail ?? ''].filter((s) => s.trim().length > 0);
+    for (const src of sources) {
+      const explicitPatterns = [
+        /['"]([^'"]+)['"]\s+(?:is\s+|will\s+be\s+|should\s+be\s+)?(?:articulated|pronounced|spoken|read|rendered)(?:\s+\w+){0,3}\s+(?:as|to|like)\s+['"]([^'"]+)['"]/gi,
+        /(?:articulate|articulating|pronounce|pronouncing|speak|speaking|read|reading|say|saying|render|rendering)(?:\s+\w+){0,4}\s+['"]([^'"]+)['"]\s+(?:cleanly\s+|clearly\s+)?(?:as|like)\s+['"]([^'"]+)['"]/gi,
+        /replace\s+['"]([^'"]+)['"]\s+with\s+['"]([^'"]+)['"]/gi,
+        /pronouncing\s+(?:the\s+\w+\s+)?['"]?([^'"\s]+)['"]?[\s\S]*?instead\s+of\s+['"]([^'"]+)['"]/gi,
+      ];
+      for (const re of explicitPatterns) {
+        let match: RegExpExecArray | null;
+        while ((match = re.exec(src)) !== null) {
+          if (match[1] && match[2]) {
+            register(match[1], match[2]);
+          }
+        }
+      }
+    }
+
+    // Pairing / deterministic fallback for Critic-flagged 4+ digit numbers present in targeted chapters.
+    const numRe = /\b\d{1,3}(?:,\d{3})+\b|\b\d{4,}\b/g;
+    for (const src of sources) {
+      let numMatch: RegExpExecArray | null;
+      while ((numMatch = numRe.exec(src)) !== null) {
+        const token = numMatch[0];
+        if (seenRaw.has(token)) continue;
+        if (joinedChapterText && !new RegExp(`(^|[^\\d])${escapeRegExpLiteral(token)}(?=$|[^\\d])`).test(joinedChapterText)) {
+          continue;
+        }
+        const digitsOnly = token.replace(/,/g, '');
+        const hasComma = token.includes(',');
+        const idx = numMatch.index;
+        const numericVal = Number(digitsOnly);
+        const looksLikeBareCalendarYear = !hasComma && numericVal >= 1100 && numericVal <= 2099;
+        if (looksLikeBareCalendarYear) {
+          const immediatePrefix = src.slice(Math.max(0, idx - 32), idx);
+          const directlyTargeted =
+            /(?:stutters?(?:\s+over)?|garbles?|mispronounc\w+|pronounc\w+|articulat\w+|number|figure|count|year)\s*(?:is|over|the)?\s*['"]?$/i.test(
+              immediatePrefix,
+            );
+          if (!directlyTargeted) continue;
+        }
+
+        // First look for an un-digitized quoted spoken-number phrase inside fixGuidance/detail.
+        let pairedSpoken: string | null = null;
+        for (const candidateSrc of sources) {
+          const quotedRe = /['"]([^'"]+)['"]/g;
+          let qMatch: RegExpExecArray | null;
+          while ((qMatch = quotedRe.exec(candidateSrc)) !== null) {
+            const candidate = qMatch[1].trim();
+            if (
+              candidate &&
+              candidate !== token &&
+              !/\d/.test(candidate) &&
+              SPOKEN_NUMBER_WORD_RE.test(candidate) &&
+              (!joinedChapterText || !joinedChapterText.includes(candidate))
+            ) {
+              pairedSpoken = candidate;
+              break;
+            }
+          }
+          if (pairedSpoken) break;
+        }
+
+        const fallbackSpoken = pairedSpoken ?? numberTokenToSpokenEnglish(token);
+        if (fallbackSpoken) {
+          register(token, fallbackSpoken);
+        }
+      }
+    }
+  }
+
+  return replacements;
+}
+
+function applySpokenTokenReplacements(text: string, replacements: Array<{ raw: string; spoken: string }>): string {
+  let updated = text;
+  for (const rep of replacements) {
+    if (!rep.raw || !rep.spoken) continue;
+    const re = new RegExp(`(^|[^\\dA-Za-z])${escapeRegExpLiteral(rep.raw)}(?=$|[^\\dA-Za-z])`, 'g');
+    updated = updated.replace(re, `$1${rep.spoken}`);
+  }
+  return updated;
+}
+
 async function defaultRepairAudio(params: {
   bible: ProductionBible;
   chapters: ScriptChapter[];
@@ -547,26 +754,11 @@ async function defaultRepairAudio(params: {
   });
 
   const affectedSet = new Set(params.affectedChapters);
-  // Extract explicit mispronounced token -> spoken-form pairs from Critic detail (e.g. "number 1,836 ... instead of 'one thousand eight hundred thirty-six'")
-  // so targeted chapter re-synthesis speaks numbers/tokens accurately rather than repeating ambiguous raw formatting.
-  const tokenReplacements: Array<{ raw: string; spoken: string }> = [];
-  for (const defect of params.defects) {
-    const detail = defect.detail ?? '';
-    const m = detail.match(
-      /pronouncing\s+(?:the\s+\w+\s+)?['"]?([^'"\s]+)['"]?[\s\S]*?instead\s+of\s+['"]([^'"]+)['"]/i,
-    );
-    if (m && m[1] && m[2]) {
-      tokenReplacements.push({ raw: m[1].trim(), spoken: m[2].trim() });
-    }
-  }
+  const targetedChapterTexts = params.chapters.filter((_, ci) => affectedSet.has(ci)).map((ch) => ch.text);
+  const tokenReplacements = extractSpokenTokenReplacements(params.defects, targetedChapterTexts);
   const patchedChapters = params.chapters.map((ch, ci) => {
     if (!affectedSet.has(ci) || tokenReplacements.length === 0) return ch;
-    let text = ch.text;
-    for (const rep of tokenReplacements) {
-      if (rep.raw && rep.spoken && text.includes(rep.raw)) {
-        text = text.split(rep.raw).join(rep.spoken);
-      }
-    }
+    const text = applySpokenTokenReplacements(ch.text, tokenReplacements);
     return text === ch.text ? ch : { ...ch, text };
   });
 
@@ -920,7 +1112,26 @@ export async function runSurgicalRepairLoop(
         }
       } else {
         beat.visualStrategy = 'ai-still';
-        beat.stillPrompt = appendRepairGuidance(beat.stillPrompt ?? beat.videoPrompt ?? beat.clauseText, guidance);
+        const hasCompositeOrGhostDefect = group.defects.some((d) =>
+          /(compositing|double[- ]expos|bleed|dissolve|ghost|translucent)/i.test(
+            `${d.category} ${d.detail} ${d.fixGuidance ?? ''}`,
+          ),
+        );
+        const baseStillPrompt = sanitizeStillRepairPrompt(
+          beat.stillPrompt ?? beat.videoPrompt ?? beat.clauseText,
+          hasCompositeOrGhostDefect,
+        );
+        const effectiveGuidance = hasCompositeOrGhostDefect
+          ? `${guidance} Single crisp opaque illustration with zero double exposure, zero transparent bleed, and zero ghost overlays.`
+          : guidance;
+        beat.stillPrompt = appendRepairGuidance(baseStillPrompt, effectiveGuidance);
+        if (hasCompositeOrGhostDefect) {
+          beat.transitionOut = 'cut';
+          const prevBeat = group.beatIdx > 0 ? candidateBeats[group.beatIdx - 1] : undefined;
+          if (prevBeat && prevBeat.chapterIndex === beat.chapterIndex) {
+            prevBeat.transitionOut = 'cut';
+          }
+        }
         actionSummaries.push(`regen still:${beatId}`);
       }
     }

@@ -20,6 +20,7 @@ import {
   resolveSfxCueFrames,
   resolveStatChartMaxValue,
   resolveVideoClipTiming,
+  shouldCrossfadeSceneTransition,
   shouldShowRegionalLocator,
 } from './math';
 
@@ -360,5 +361,32 @@ describe('remotion math & layout', () => {
         ],
       }),
     ).toBe(45);
+  });
+
+  it('honors hard cuts and prevents editorial-card crossfade ghosting', () => {
+    expect(
+      shouldCrossfadeSceneTransition(
+        { visualKind: 'ai-still', transitionOut: 'cut' },
+        { sceneIndex: 2, visualKind: 'ai-still' },
+      ),
+    ).toBe(false);
+    expect(
+      shouldCrossfadeSceneTransition(
+        { visualKind: 'editorial-card', transitionOut: 'cross-dissolve' },
+        { sceneIndex: 3, visualKind: 'ai-still' },
+      ),
+    ).toBe(false);
+    expect(
+      shouldCrossfadeSceneTransition(
+        { visualKind: 'ai-still', transitionOut: 'cross-dissolve' },
+        { sceneIndex: 4, visualKind: 'editorial-card' },
+      ),
+    ).toBe(false);
+    expect(
+      shouldCrossfadeSceneTransition(
+        { visualKind: 'ai-still', transitionOut: 'cross-dissolve' },
+        { sceneIndex: 5, visualKind: 'ai-still' },
+      ),
+    ).toBe(true);
   });
 });

@@ -468,5 +468,7 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
     expect(prompt).toContain('magnifying-loupe inset');
     expect(prompt).toContain('Physical-Only Accent Rule');
     expect(prompt).toContain('Do NOT emit "stock-clip"');
+    expect(prompt).toContain('FORBID translucent "ghost outlines"');
+    expect(prompt).toContain('crisp dashed line');
   });
 });

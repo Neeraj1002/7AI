@@ -5,6 +5,7 @@ import type { MapWaypoint } from '../editorial-cards/types';
 import type {
   ExplainerCaptionCue,
   ExplainerDuckingWindow,
+  ExplainerSceneInput,
   ExplainerWordTiming,
   RemotionVisualKind,
 } from './types';
@@ -699,4 +700,21 @@ export function resolveStatChartMaxValue(card: {
     return 100;
   }
   return rawMax;
+}
+
+/**
+ * Cross-dissolves ONLY when the outgoing beat is not a hard cut or dip-to-black
+ * AND neither scene is an editorial-card (whose crisp typography/axes must never ghost over diagrams).
+ */
+export function shouldCrossfadeSceneTransition(
+  prevScene: Pick<ExplainerSceneInput, 'visualKind' | 'transitionOut'> | undefined,
+  nextScene:
+    | Pick<ExplainerSceneInput, 'sceneIndex' | 'visualKind' | 'isChapterStart' | 'chapterTransitionIn'>
+    | undefined,
+): boolean {
+  if (!prevScene || !nextScene || nextScene.sceneIndex === 0) return false;
+  if (nextScene.isChapterStart && nextScene.chapterTransitionIn === 'dip-to-black') return false;
+  if (prevScene.visualKind === 'editorial-card' || nextScene.visualKind === 'editorial-card') return false;
+  if (prevScene.transitionOut === 'cut' || prevScene.transitionOut === 'dip-to-black') return false;
+  return true;
 }

@@ -76,6 +76,7 @@ export type ExplainerSceneInput = {
   cardCompositeMode?: CardCompositeMode;
   words?: ExplainerWordTiming[];
   isChapterStart?: boolean;
+  transitionOut?: 'cut' | 'cross-dissolve' | 'dip-to-black';
   chapterTransitionIn?: ChapterTransition;
   chapterTransitionOut?: ChapterTransition;
 };
