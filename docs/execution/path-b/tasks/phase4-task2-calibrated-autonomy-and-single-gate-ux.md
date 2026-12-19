@@ -2,7 +2,8 @@
 
 **Read `docs/execution/templates/TASK_TEMPLATE.md` in full before starting, then `app/AGENTS.md` and `docs/decisions/ADR_004_CHANNEL_MEMORY_AND_HYBRID_ORCHESTRATION.md`.** This file states only Phase 4 Task 2's specifics — the template governs everything else, so do not skip it.
 
-**Revision**: r1, 2026-12-11, first issue.
+**Revision**: r2, 2026-12-18, added Testing Spend Lock requiring `$0.00` `--stub`/mocked verification and banning unnecessary live `600s` benchmark regenerations in `P4-T2`.  
+*(r1, 2026-12-11, first issue.)*
 
 **Objective**: Deliver the differentiated autonomous creator experience envisioned for 7AI once `P4-T1` proves `600s` quality: (1) enable **Calibrated Single-Gate Autonomy** (automatically skipping `paused_angle` and routine `Gate 1` script stops when `ScriptCritic` passes with high confidence on a calibrated channel, leaving one clean final premiere approval or explicit opt-in), (2) extend `ContinuityBible` + `ChannelMemory` to support **cross-episode visual & conceptual continuity** across a channel's Explainer series, and (3) simplify `app/` (`New brief` + `Run detail`) to match an intelligent autonomous system rather than an operator cockpit.
 **Duration**: 4 to 5 days (full-stack `studio/` + `app/` engineer).
@@ -34,6 +35,7 @@
 - [ ] **Simplified `app/` UX (`app/app/(app)/new-brief.tsx`, `run/[id].tsx`):**
   - Add an **"Autonomous Director (Default)"** streamlined brief mode on `new-brief.tsx` (1 box for topic/idea/links + target duration, collapsing format/voice/music/visual overrides behind an `"Advanced overrides"` drawer—preserving full backward compatibility for existing tests!).
   - On `run/[id].tsx`, add a clean `"Production Intelligence"` summary card displaying `StoryArchitecture` hook/chapters, verified research citations count, Multimodal Critic 10-point scores, surgical repair telemetry (how many shots self-healed), and `ChannelMemory` takeaways applied.
+- [ ] **Testing Spend Lock (Mandatory):** Verify `autonomyMode` (`'single_gate'` skip + fact-gap fallback), `seriesVisualLexicon` injection, `runs.get` projections, and all `app/` UI/component changes strictly with `--stub` / mocked pipeline tests (`$0.00`) plus at most `1` optional `180s` (or `--stub`) E2E integration run — **zero** new paid `600s` benchmark runs are permitted in `P4-T2`.
 - [ ] No channel-specific literal added to `studio/` or `app/` (`STATUS` rule 4).
 
 ---
@@ -106,7 +108,7 @@ cd ../studio && npx vitest run --root ../app
 ### Expected Results
 - `studio` unit/integration tests verify `'single_gate'` skips `paused_angle`/`paused_gate1` *only* when `0` fact gaps & `0` blocking script defects exist, and pauses at `Gate 1` whenever factual gaps are present.
 - `app` typecheck, lint, and Vitest tests pass (`ProductionIntelligenceCard` renders cleanly for Path B runs and omits gracefully for legacy runs).
-- End-to-end test from `app/` web/mobile submits a brief and lands cleanly at `Gate 2` with zero manual interventions mid-run.
+- End-to-end test from `app/` web/mobile submits a brief in `--stub` / mocked mode (`$0.00`, or at most `1` `180s` E2E check) and lands cleanly at `Gate 2` with zero manual interventions mid-run and zero paid `600s` benchmark generations.
 
 ---
 
@@ -121,3 +123,10 @@ cd ../studio && npx vitest run --root ../app
 - [`app/AGENTS.md`](../../../../app/AGENTS.md)
 - [`docs/decisions/ADR_004_CHANNEL_MEMORY_AND_HYBRID_ORCHESTRATION.md`](../../../decisions/ADR_004_CHANNEL_MEMORY_AND_HYBRID_ORCHESTRATION.md)
 - [`docs/execution/path-b/MASTER_IMPLEMENTATION_PLAN.md`](../MASTER_IMPLEMENTATION_PLAN.md)
+
+---
+
+## Revision Log
+
+- **r2 (2026-12-18):** Added the mandatory Testing Spend Lock requiring `--stub` / mocked pipeline verification (`$0.00`) and prohibiting redundant paid `600s` benchmark regenerations during `P4-T2`.
+- **r1 (2026-12-11):** First issue.
