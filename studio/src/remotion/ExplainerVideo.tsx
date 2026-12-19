@@ -5,6 +5,7 @@ import {
   dbToLinear,
   resolveSceneSequenceFrames,
   resolveSfxCueFrames,
+  shouldCrossfadeSceneTransition,
 } from './math';
 import type { ExplainerCompositionProps } from './types';
 import { CaptionsLayer } from './components/CaptionsLayer';
@@ -47,16 +48,14 @@ export const ExplainerVideo: React.FC<ExplainerCompositionProps> = ({
         </style>
       )}
 
-      {/* Visual timeline: each scene stays anchored at its exact frameStart, with slight tail overlap for clean cross-dissolve */}
+      {/* Visual timeline: each scene stays anchored at its exact frameStart, cross-dissolving only when non-cut & non-card */}
       {scenes.map((scene, idx) => {
+        const prevScene = idx > 0 ? scenes[idx - 1] : undefined;
         const nextScene = scenes[idx + 1];
         const isLast = idx === scenes.length - 1;
-        const crossfade =
-          scene.isChapterStart && scene.chapterIndex > 0 && scene.chapterTransitionIn === 'dip-to-black'
-            ? 0
-            : defaultCrossfadeFrames;
+        const crossfade = shouldCrossfadeSceneTransition(prevScene, scene) ? defaultCrossfadeFrames : 0;
         const trailingOverlap =
-          !isLast && nextScene && !(nextScene.isChapterStart && nextScene.chapterTransitionIn === 'dip-to-black')
+          !isLast && nextScene && shouldCrossfadeSceneTransition(scene, nextScene)
             ? defaultCrossfadeFrames
             : 0;
         const seqFrames = resolveSceneSequenceFrames({
