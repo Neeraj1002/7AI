@@ -1,5 +1,23 @@
 import { describe, it, expect } from 'vitest';
-import { resolveVoice, TTS_VOICES, TTS_VOICE_KEYS, DEFAULT_TTS_VOICE, resolveMediaPurpose, resolveTtsPricing, assertSupportedVoice, TTS_NEWER_MODEL, resolveTranscriptionCapabilities } from './registry';
+import {
+  resolveVoice,
+  TTS_VOICES,
+  TTS_VOICE_KEYS,
+  DEFAULT_TTS_VOICE,
+  resolveMediaPurpose,
+  resolveTtsPricing,
+  assertSupportedVoice,
+  TTS_NEWER_MODEL,
+  resolveTranscriptionCapabilities,
+  TTS_PRICING,
+  TRANSCRIPTION_PRICING,
+  SFX_PRICING,
+  ELEVENLABS_TTS_MODEL,
+  ELEVENLABS_TTS_FLASH_MODEL,
+  ELEVENLABS_SCRIBE_MODEL,
+  ELEVENLABS_SFX_MODEL,
+  OPENAI_TRANSCRIBE_MODEL,
+} from './registry';
 
 // Sprint 2 Task 1 (D1/D2) — resolveVoice is the pure, DB-free three-step
 // "creation option resolution" rule (override -> channel default -> hardcoded
@@ -76,5 +94,14 @@ describe('TTS model per voice', () => {
     expect(() => assertSupportedVoice('ballad')).not.toThrow();
     expect(() => assertSupportedVoice(undefined)).not.toThrow();
     expect(() => assertSupportedVoice('robot')).toThrow(/not supported/);
+  });
+
+  it('distinguishes ElevenLabs Creator credit-equivalent rates from OpenAI PAYG cash rates', () => {
+    expect(TTS_PRICING[TTS_NEWER_MODEL].billingBasis).toBe('payg_cash');
+    expect(TTS_PRICING[ELEVENLABS_TTS_MODEL].billingBasis).toBe('subscription_credit_equivalent');
+    expect(TTS_PRICING[ELEVENLABS_TTS_FLASH_MODEL].billingBasis).toBe('subscription_credit_equivalent');
+    expect(TRANSCRIPTION_PRICING[OPENAI_TRANSCRIBE_MODEL].billingBasis).toBe('payg_cash');
+    expect(TRANSCRIPTION_PRICING[ELEVENLABS_SCRIBE_MODEL].billingBasis).toBe('subscription_credit_equivalent');
+    expect(SFX_PRICING[ELEVENLABS_SFX_MODEL].billingBasis).toBe('subscription_credit_equivalent');
   });
 });

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { resolvePurpose, resolvePricing, LLM_REGISTRY } from './registry';
+import { resolvePurpose, resolvePricing, LLM_REGISTRY, MODEL_PRICING } from './registry';
+import { MODEL_FACTS } from './models';
 import { LLM_PROVIDERS } from './types';
 
 describe('resolvePurpose', () => {
@@ -38,5 +39,34 @@ describe('resolvePricing', () => {
 
   it('throws a clear error for an unknown model rather than silently costing $0', () => {
     expect(() => resolvePricing('not-a-real-model')).toThrow(/No pricing entry for model/);
+  });
+
+  it('defines valid Anthropic cacheWritePerMillionUsd and cacheReadPerMillionUsd rates', () => {
+    for (const [model, facts] of Object.entries(MODEL_FACTS)) {
+      const pricing = resolvePricing(model);
+      if (facts.provider === 'anthropic') {
+        expect(pricing.cacheWritePerMillionUsd).toBeGreaterThan(pricing.inputPerMillionUsd);
+        expect(pricing.cacheReadPerMillionUsd).toBeGreaterThan(0);
+        expect(pricing.cacheReadPerMillionUsd!).toBeLessThan(pricing.inputPerMillionUsd);
+      } else if (pricing.cacheWritePerMillionUsd !== undefined || pricing.cacheReadPerMillionUsd !== undefined) {
+        expect(pricing.cacheWritePerMillionUsd ?? pricing.inputPerMillionUsd).toBeGreaterThanOrEqual(pricing.inputPerMillionUsd);
+        expect(pricing.cacheReadPerMillionUsd ?? 0).toBeGreaterThanOrEqual(0);
+      }
+    }
+    expect(MODEL_PRICING['claude-sonnet-5-5']).toMatchObject({
+      inputPerMillionUsd: 2.0,
+      outputPerMillionUsd: 10.0,
+      cacheWritePerMillionUsd: 2.5,
+      cacheReadPerMillionUsd: 0.1,
+    });
+    expect(MODEL_PRICING['claude-opus-5-5']).toMatchObject({
+      inputPerMillionUsd: 4.0,
+      outputPerMillionUsd: 20.0,
+      cacheWritePerMillionUsd: 5.0,
+      cacheReadPerMillionUsd: 0.2,
+    });
+    expect(MODEL_PRICING['gemini-3.8-flash']).toEqual({ inputPerMillionUsd: 0.75, outputPerMillionUsd: 3.75 });
+    expect(MODEL_PRICING['gemini-3.5-flash-lite']).toEqual({ inputPerMillionUsd: 0.3, outputPerMillionUsd: 2.5 });
+    expect(MODEL_PRICING['gpt-5.4']).toEqual({ inputPerMillionUsd: 2.5, outputPerMillionUsd: 15.0 });
   });
 });

@@ -268,32 +268,41 @@ export function resolveVoice(params: { overrideVoice?: string | null; channelDef
   return params.overrideVoice ?? params.channelDefaultVoice ?? DEFAULT_TTS_VOICE;
 }
 
-export type TtsPricingEntry = { perCharacterUsd: number; perMinuteUsd?: number };
-export type TranscriptionPricingEntry = { perSecondUsd: number };
-export type SfxPricingEntry = { perSecondUsd: number };
+export type BillingBasis = 'payg_cash' | 'subscription_credit_equivalent';
 
+export type TtsPricingEntry = { perCharacterUsd: number; perMinuteUsd?: number; billingBasis?: BillingBasis };
+export type TranscriptionPricingEntry = { perSecondUsd: number; billingBasis?: BillingBasis };
+export type SfxPricingEntry = { perSecondUsd: number; billingBasis?: BillingBasis };
+
+// Note on ElevenLabs billingBasis:
+// ElevenLabs entries below reflect Creator subscription ($22/mo for 121k credits ~= $0.1818/1k credits)
+// credit-equivalent USD ($0.18/1k chars multilingual v2, $0.09/1k flash/turbo, $0.22/hr Scribe, $0.12/min SFX)
+// so budget caps conservatively track credit burn rather than under-counting against standalone PAYG rates
+// (standalone API PAYG cash rates are ~$0.08/1k multilingual v2 and ~$0.04/1k flash v2.5).
 export const TTS_PRICING: Record<string, TtsPricingEntry> = {
   // Retired from active routing in Sprint 6 Task 9 (OpenAI shutdown 2027-01-06);
   // retained for historical usage decoding and test backward compatibility.
-  'tts-1-hd': { perCharacterUsd: 30 / 1_000_000 },
-  [TTS_NEWER_MODEL]: { perCharacterUsd: 0.015 / (155 * 6), perMinuteUsd: 0.015 },
-  // ElevenLabs Creator tier (~$0.18 per 1k chars for multilingual v2, ~$0.09 per 1k chars for flash/turbo).
-  [ELEVENLABS_TTS_MODEL]: { perCharacterUsd: 0.18 / 1_000 },
-  [ELEVENLABS_TTS_FLASH_MODEL]: { perCharacterUsd: 0.09 / 1_000 },
-  'eleven_turbo_v2_5': { perCharacterUsd: 0.09 / 1_000 },
+  'tts-1-hd': { perCharacterUsd: 30 / 1_000_000, billingBasis: 'payg_cash' },
+  [TTS_NEWER_MODEL]: { perCharacterUsd: 0.015 / (155 * 6), perMinuteUsd: 0.015, billingBasis: 'payg_cash' },
+  // ElevenLabs Creator credit-equivalent (~$0.18/1k chars multilingual v2, ~$0.09/1k chars flash/turbo).
+  [ELEVENLABS_TTS_MODEL]: { perCharacterUsd: 0.18 / 1_000, billingBasis: 'subscription_credit_equivalent' },
+  [ELEVENLABS_TTS_FLASH_MODEL]: { perCharacterUsd: 0.09 / 1_000, billingBasis: 'subscription_credit_equivalent' },
+  'eleven_turbo_v2_5': { perCharacterUsd: 0.09 / 1_000, billingBasis: 'subscription_credit_equivalent' },
 };
 
 export const TRANSCRIPTION_PRICING: Record<string, TranscriptionPricingEntry> = {
-  'whisper-1': { perSecondUsd: 0.006 / 60 },
-  [OPENAI_TRANSCRIBE_MODEL]: { perSecondUsd: 0.0045 / 60 },
-  [ELEVENLABS_SCRIBE_MODEL]: { perSecondUsd: 0.22 / 3_600 },
-  scribe_v1: { perSecondUsd: 0.22 / 3_600 },
-  scribe_v3: { perSecondUsd: 0.22 / 3_600 },
+  'whisper-1': { perSecondUsd: 0.006 / 60, billingBasis: 'payg_cash' },
+  [OPENAI_TRANSCRIBE_MODEL]: { perSecondUsd: 0.0045 / 60, billingBasis: 'payg_cash' },
+  // ElevenLabs Scribe Creator credit-equivalent (~$0.22/hr).
+  [ELEVENLABS_SCRIBE_MODEL]: { perSecondUsd: 0.22 / 3_600, billingBasis: 'subscription_credit_equivalent' },
+  scribe_v1: { perSecondUsd: 0.22 / 3_600, billingBasis: 'subscription_credit_equivalent' },
+  scribe_v3: { perSecondUsd: 0.22 / 3_600, billingBasis: 'subscription_credit_equivalent' },
 };
 
 export const SFX_PRICING: Record<string, SfxPricingEntry> = {
-  [ELEVENLABS_SFX_MODEL]: { perSecondUsd: 0.12 / 60 },
-  eleven_text_to_sound_v3: { perSecondUsd: 0.12 / 60 },
+  // ElevenLabs SFX Creator credit-equivalent (~$0.12/audio min).
+  [ELEVENLABS_SFX_MODEL]: { perSecondUsd: 0.12 / 60, billingBasis: 'subscription_credit_equivalent' },
+  eleven_text_to_sound_v3: { perSecondUsd: 0.12 / 60, billingBasis: 'subscription_credit_equivalent' },
 };
 
 export function resolveTtsPricing(model: string): TtsPricingEntry {

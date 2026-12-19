@@ -83,10 +83,29 @@ function getAnthropicProvider() {
   return anthropicProvider;
 }
 
-function computeCostUsd(model: string, inputTokens: number, outputTokens: number): string {
+export function computeCostUsd(
+  model: string,
+  inputTokens: number,
+  outputTokens: number,
+  cache?: {
+    uncachedInputTokens?: number;
+    cacheCreationTokens?: number;
+    cacheReadTokens?: number;
+  },
+): string {
   const pricing = resolvePricing(model);
+  const cacheWriteTokens = Math.max(0, cache?.cacheCreationTokens ?? 0);
+  const cacheReadTokens = Math.max(0, cache?.cacheReadTokens ?? 0);
+  const uncachedInputTokens =
+    typeof cache?.uncachedInputTokens === 'number'
+      ? Math.max(0, cache.uncachedInputTokens)
+      : Math.max(0, inputTokens - cacheWriteTokens - cacheReadTokens);
+  const cacheWriteRate = pricing.cacheWritePerMillionUsd ?? pricing.inputPerMillionUsd;
+  const cacheReadRate = pricing.cacheReadPerMillionUsd ?? pricing.inputPerMillionUsd;
   const cost =
-    (inputTokens / 1_000_000) * pricing.inputPerMillionUsd +
+    (uncachedInputTokens / 1_000_000) * pricing.inputPerMillionUsd +
+    (cacheWriteTokens / 1_000_000) * cacheWriteRate +
+    (cacheReadTokens / 1_000_000) * cacheReadRate +
     (outputTokens / 1_000_000) * pricing.outputPerMillionUsd;
   return cost.toFixed(6);
 }
@@ -144,12 +163,39 @@ function buildAnthropicThinking(model: string, reasoning: Reasoning) {
   return { type: 'enabled' as const, budgetTokens: reasoning.budgetTokens };
 }
 
-function usageOf(raw: { inputTokens?: number; outputTokens?: number; outputTokenDetails?: { reasoningTokens?: number } } | undefined): LLMUsage {
+function usageOf(
+  raw:
+    | {
+        inputTokens?: number;
+        outputTokens?: number;
+        inputTokenDetails?: {
+          noCacheTokens?: number;
+          cacheReadTokens?: number;
+          cacheWriteTokens?: number;
+        };
+        outputTokenDetails?: { reasoningTokens?: number };
+      }
+    | undefined,
+): LLMUsage {
+  const inputTokens = raw?.inputTokens ?? 0;
+  const outputTokens = raw?.outputTokens ?? 0;
   const reasoningTokens = raw?.outputTokenDetails?.reasoningTokens;
+  const details = raw?.inputTokenDetails;
+  const cacheCreationTokens = details?.cacheWriteTokens;
+  const cacheReadTokens = details?.cacheReadTokens;
+  const uncachedInputTokens =
+    typeof details?.noCacheTokens === 'number'
+      ? details.noCacheTokens
+      : typeof cacheCreationTokens === 'number' || typeof cacheReadTokens === 'number'
+        ? Math.max(0, inputTokens - (cacheCreationTokens ?? 0) - (cacheReadTokens ?? 0))
+        : undefined;
   return {
-    inputTokens: raw?.inputTokens ?? 0,
-    outputTokens: raw?.outputTokens ?? 0,
+    inputTokens,
+    outputTokens,
     ...(typeof reasoningTokens === 'number' ? { reasoningTokens } : {}),
+    ...(typeof uncachedInputTokens === 'number' ? { uncachedInputTokens } : {}),
+    ...(typeof cacheCreationTokens === 'number' ? { cacheCreationTokens } : {}),
+    ...(typeof cacheReadTokens === 'number' ? { cacheReadTokens } : {}),
   };
 }
 
@@ -203,6 +249,7 @@ export async function callProviderModel(params: {
   stream?: boolean;
   outputSchema?: LLMRequest['outputSchema'];
   enableSearchGrounding?: boolean;
+  cacheSystem?: boolean;
 }): Promise<ProviderCallResult> {
   const apiKey = assertProviderApiKey(params.provider, params.model);
 
@@ -273,10 +320,18 @@ export async function callProviderModel(params: {
     typeof params.reasoning === 'object' && 'effort' in params.reasoning
       ? { output_config: { effort: params.reasoning.effort } }
       : {};
+  const systemPrompt =
+    params.cacheSystem && params.system.length > 0
+      ? {
+          role: 'system' as const,
+          content: params.system,
+          providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' as const } } },
+        }
+      : params.system;
   try {
     const request = {
       model: getAnthropicProvider()(params.model),
-      system: params.system,
+      system: systemPrompt,
       messages: toModelMessages(params.messages),
       maxOutputTokens: params.maxOutputTokens,
       maxRetries: 0, // The stage wrapper owns bounded retries and capacity stops.
@@ -300,7 +355,7 @@ export async function callProviderModel(params: {
           rawFinishReason: finalStep.rawFinishReason ?? null,
           blocks: describeBlocks(finalStep.content, { text, reasoningTokens: usage.reasoningTokens }),
           responseMeta: responseMetaOf(finalStep.response, finalStep.providerMetadata),
-          costUsd: computeCostUsd(params.model, usage.inputTokens, usage.outputTokens),
+          costUsd: computeCostUsd(params.model, usage.inputTokens, usage.outputTokens, usage),
         };
       } catch (error) {
         throw streamError ?? error;
@@ -318,7 +373,7 @@ export async function callProviderModel(params: {
       rawFinishReason: result.rawFinishReason ?? null,
       blocks: describeBlocks(result.content, { text: result.text, reasoningTokens: usage.reasoningTokens }),
       responseMeta: responseMetaOf(result.response, result.providerMetadata),
-      costUsd: computeCostUsd(params.model, usage.inputTokens, usage.outputTokens),
+      costUsd: computeCostUsd(params.model, usage.inputTokens, usage.outputTokens, usage),
     };
   } catch (error) {
     // Bugs Task 11 (R3) — with an output schema the SDK itself parses the reply and
@@ -338,7 +393,7 @@ export async function callProviderModel(params: {
         rawFinishReason: null,
         blocks: describeBlocks(undefined, { text: error.text, reasoningTokens: usage.reasoningTokens }),
         responseMeta: responseMetaOf(error.response, undefined),
-        costUsd: computeCostUsd(params.model, usage.inputTokens, usage.outputTokens),
+        costUsd: computeCostUsd(params.model, usage.inputTokens, usage.outputTokens, usage),
       };
     }
     // Attach provider/model so a caller that needs to write a UsageEvent row

@@ -67,7 +67,9 @@ export type ImagePricingEntry = {
   tokenRates?: ImageTokenRates;
 };
 
-const GPT_IMAGE_25_PRICING: ImagePricingEntry = {
+// Verified against OpenAI gpt-image-2.5 published token rates ($5 text in, $8 image in, $30 image out per MTok)
+// and logged 1536x1024 'low' landscape benchmark receipts (B2 2026-12-19: $0.01275/still; B1 2026-12-16: $0.03928 / 3 stills = $0.01309/still).
+export const GPT_IMAGE_25_PRICING: ImagePricingEntry = {
   perImageUsd: 0.005,
   perMediumImageUsd: 0.019,
   perLandscapeImageUsd: 0.013,

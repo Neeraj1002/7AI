@@ -7,7 +7,7 @@ vi.mock('../config/env', () => ({ env: { ANTHROPIC_API_KEY: 'test-key' } }));
 
 import { APICallError, NoObjectGeneratedError } from 'ai';
 import { getStageErrorContext, TransientStageError } from '../run-pipeline/retry-with-backoff';
-import { callProviderModel, rewriteThinkingBody } from './client';
+import { callProviderModel, computeCostUsd, rewriteThinkingBody } from './client';
 
 const schema = z.object({ scriptText: z.string().min(1) });
 const base = {
@@ -102,6 +102,92 @@ describe('callProviderModel: reasoning setting, reasoning tokens, streaming', ()
     expect(rewriteThinkingBody(undefined)).toBeUndefined();
     const adaptive = JSON.stringify({ model: 'claude-sonnet-5-5', thinking: { type: 'adaptive' } });
     expect(rewriteThinkingBody(adaptive)).toBe(adaptive);
+  });
+
+  it('R4: rewriteThinkingBody preserves structured system blocks with cache_control', () => {
+    const systemBlocks = [{ type: 'text', text: 'long cached prompt', cache_control: { type: 'ephemeral' } }];
+    const offBody = JSON.stringify({
+      model: 'claude-sonnet-5-5',
+      max_tokens: 100,
+      thinking: { type: 'disabled' },
+      system: systemBlocks,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    });
+    const rewritten = JSON.parse(rewriteThinkingBody(offBody) as string);
+    expect(rewritten.thinking).toEqual({ type: 'between_tools' });
+    expect(rewritten.system).toEqual(systemBlocks);
+
+    const adaptiveBody = JSON.stringify({
+      model: 'claude-sonnet-5-5',
+      max_tokens: 100,
+      thinking: { type: 'adaptive' },
+      system: systemBlocks,
+    });
+    expect(rewriteThinkingBody(adaptiveBody)).toBe(adaptiveBody);
+  });
+
+  it('R4: attaches system-level ephemeral cacheControl only when cacheSystem is true and bills cache write/read accurately', async () => {
+    mocks.generateText.mockResolvedValue({
+      text: 'ok',
+      finishReason: 'stop',
+      usage: {
+        inputTokens: 4200,
+        outputTokens: 500,
+        inputTokenDetails: {
+          noCacheTokens: 200,
+          cacheWriteTokens: 4000,
+          cacheReadTokens: 0,
+        },
+      },
+    });
+    const writeRes = await callProviderModel({
+      ...base,
+      model: 'claude-sonnet-5-5',
+      system: 'large-system-prompt',
+      reasoning: 'adaptive',
+      cacheSystem: true,
+    });
+    expect(mocks.generateText.mock.calls[0][0].system).toEqual({
+      role: 'system',
+      content: 'large-system-prompt',
+      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+    });
+    expect(mocks.generateText.mock.calls[0][0].providerOptions).toEqual({
+      anthropic: { thinking: { type: 'adaptive' } },
+    });
+    expect(writeRes.usage).toEqual({
+      inputTokens: 4200,
+      outputTokens: 500,
+      uncachedInputTokens: 200,
+      cacheCreationTokens: 4000,
+      cacheReadTokens: 0,
+    });
+    // 200*$2/M + 4000*$2.50/M + 500*$10/M = 0.0004 + 0.01 + 0.005 = 0.015400
+    expect(writeRes.costUsd).toBe('0.015400');
+
+    mocks.generateText.mockResolvedValueOnce({
+      text: 'ok',
+      finishReason: 'stop',
+      usage: {
+        inputTokens: 4200,
+        outputTokens: 500,
+        inputTokenDetails: {
+          noCacheTokens: 200,
+          cacheWriteTokens: 0,
+          cacheReadTokens: 4000,
+        },
+      },
+    });
+    const readRes = await callProviderModel({
+      ...base,
+      model: 'claude-sonnet-5-5',
+      system: 'large-system-prompt',
+      reasoning: 'adaptive',
+      cacheSystem: true,
+    });
+    // 200*$2/M + 4000*$0.10/M + 500*$10/M = 0.0004 + 0.0004 + 0.005 = 0.005800
+    expect(readRes.costUsd).toBe('0.005800');
+    expect(computeCostUsd('claude-sonnet-5-5', 4200, 500, readRes.usage)).toBe('0.005800');
   });
 
   it('reads the reasoning tokens from the usage details', async () => {
