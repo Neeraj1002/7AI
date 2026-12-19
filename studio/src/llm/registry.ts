@@ -16,6 +16,9 @@ export type RegistryEntry = {
   // Required for the same reason. 'off' is sent to the provider explicitly, never left to its default
   // (Claude Sonnet 5 reasons by default and spent a whole 4,096-token cap before writing a word).
   reasoning: Reasoning;
+  // R4: opt-in Anthropic ephemeral prompt caching ONLY for multi-call stable large system prompts
+  // that clear the model's minimum token threshold and repeat across chapters or critic rounds.
+  cacheSystem?: boolean;
 };
 
 // Purpose -> provider+model+output limit+reasoning, independently configurable per purpose. A typed
@@ -54,6 +57,7 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     label: "Script Generation",
     maxOutputTokens: 16_000,
     reasoning: "adaptive",
+    cacheSystem: true,
   },
 
   "script-review": {
@@ -62,6 +66,7 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     label: "Script Review",
     maxOutputTokens: 16_000,
     reasoning: "adaptive",
+    cacheSystem: true,
   },
 
   "video-intelligence-own-draft": {
@@ -89,6 +94,7 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     label: "Video Planning",
     maxOutputTokens: 16_000,
     reasoning: "adaptive",
+    cacheSystem: true,
   },
 
   "metadata-generation": {
@@ -237,6 +243,7 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     label: "Visual Director",
     maxOutputTokens: 16_000,
     reasoning: "adaptive",
+    cacheSystem: true,
   },
 
   // Path B Task P3-T1: Native Video+Audio Multimodal Critic (Gemini 3.8 Flash via Files API / YouTube fileUri).
@@ -308,32 +315,58 @@ export function assertPurposeConfig(purpose: Purpose, entry: RegistryEntry = LLM
 
 // Per-model pricing, sitting alongside the registry since that's already where
 // provider+model gets resolved — see docs/execution/week2/SCHEMA.md's "Where
-// costUsd comes from" note. Sourced from Anthropic's own current published
-// rates (2026-09). Add an entry here before adding a purpose that resolves to
-// a new model — resolvePricing throws rather than silently costing $0.
+// costUsd comes from" note. Reconciled against official provider docs (2026-12-19):
+//   - Anthropic: platform.claude.com/docs/en/about-claude/pricing (5m TTL cache write/read rates)
+//   - Google Gemini: ai.google.dev/gemini-api/docs/pricing
+//   - OpenAI: openai.com/api/pricing
+// Add an entry here before adding a purpose that resolves to a new model —
+// resolvePricing throws rather than silently costing $0.
 export type PricingEntry = {
   inputPerMillionUsd: number;
   outputPerMillionUsd: number;
+  cacheWritePerMillionUsd?: number;
+  cacheReadPerMillionUsd?: number;
 };
 
 export const MODEL_PRICING: Record<string, PricingEntry> = {
   // ---- Anthropic ----
-  "claude-sonnet-5": { inputPerMillionUsd: 2.0, outputPerMillionUsd: 10.0 },
-  // $2 / $10 per MTok, platform.claude.com/docs/en/models/overview, 2026-10-19.
-  "claude-sonnet-5-5": { inputPerMillionUsd: 2.0, outputPerMillionUsd: 10.0 },
-  "claude-opus-5-5": { inputPerMillionUsd: 5.0, outputPerMillionUsd: 25.0 },
-  "claude-haiku-4-5": { inputPerMillionUsd: 1.0, outputPerMillionUsd: 5.0 },
+  // 5m cache write = 1.25x input; cache read = 0.10x (Sonnet 5, Haiku 4.5) or 0.05x (Sonnet 5.5, Opus 5.5).
+  "claude-sonnet-5": {
+    inputPerMillionUsd: 2.0,
+    outputPerMillionUsd: 10.0,
+    cacheWritePerMillionUsd: 2.5,
+    cacheReadPerMillionUsd: 0.2,
+  },
+  "claude-sonnet-5-5": {
+    inputPerMillionUsd: 2.0,
+    outputPerMillionUsd: 10.0,
+    cacheWritePerMillionUsd: 2.5,
+    cacheReadPerMillionUsd: 0.1,
+  },
+  "claude-opus-5-5": {
+    inputPerMillionUsd: 4.0,
+    outputPerMillionUsd: 20.0,
+    cacheWritePerMillionUsd: 5.0,
+    cacheReadPerMillionUsd: 0.2,
+  },
+  "claude-haiku-4-5": {
+    inputPerMillionUsd: 1.0,
+    outputPerMillionUsd: 5.0,
+    cacheWritePerMillionUsd: 1.25,
+    cacheReadPerMillionUsd: 0.1,
+  },
 
   // ---- Google Gemini ----
   "gemini-2.5-pro": { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0 },
   "gemini-2.5-flash": { inputPerMillionUsd: 0.3, outputPerMillionUsd: 2.5 },
   "gemini-2.5-flash-lite": { inputPerMillionUsd: 0.1, outputPerMillionUsd: 0.4 },
-  "gemini-3.5-flash-lite": { inputPerMillionUsd: 0.1, outputPerMillionUsd: 0.4 },
-  "gemini-3.8-flash": { inputPerMillionUsd: 0.3, outputPerMillionUsd: 2.5 },
+  "gemini-3.5-flash-lite": { inputPerMillionUsd: 0.3, outputPerMillionUsd: 2.5 },
+  // Introductory rate through 2026-12-31 ($0.75 / $3.75); standard rate $1.50 / $7.50 starting 2027-01-01.
+  "gemini-3.8-flash": { inputPerMillionUsd: 0.75, outputPerMillionUsd: 3.75 },
 
   // ---- OpenAI ----
-  "gpt-5.4": { inputPerMillionUsd: 1.25, outputPerMillionUsd: 10.0 },
-  "gpt-5.4-mini": { inputPerMillionUsd: 0.25, outputPerMillionUsd: 2.0 },
+  "gpt-5.4": { inputPerMillionUsd: 2.5, outputPerMillionUsd: 15.0 },
+  "gpt-5.4-mini": { inputPerMillionUsd: 0.75, outputPerMillionUsd: 4.5 },
   "gpt-4o": { inputPerMillionUsd: 2.5, outputPerMillionUsd: 10.0 },
   "gpt-4o-mini": { inputPerMillionUsd: 0.15, outputPerMillionUsd: 0.6 },
 };

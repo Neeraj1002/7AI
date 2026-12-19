@@ -49,15 +49,17 @@ export type ModelFacts = {
   supportsReasoning: boolean;
   // Whether the provider accepts a JSON-schema output request for this model.
   supportsStructuredOutput: boolean;
+  // Minimum prompt prefix tokens required by Anthropic ephemeral caching (verified 2026-12-19).
+  minCacheTokens?: number;
 };
 
 export const MODEL_FACTS: Record<string, ModelFacts> = {
   // ---- Anthropic ----
-  'claude-sonnet-5': { provider: 'anthropic', maxOutputTokens: 128_000, thinking: 'adaptive-disableable', streamingAboveTokens: 21_333, pinnedId: 'claude-sonnet-5', supportsReasoning: true, supportsStructuredOutput: true },
+  'claude-sonnet-5': { provider: 'anthropic', maxOutputTokens: 128_000, thinking: 'adaptive-disableable', streamingAboveTokens: 21_333, pinnedId: 'claude-sonnet-5', supportsReasoning: true, supportsStructuredOutput: true, minCacheTokens: 1_024 },
   // `claude-haiku-4-5` is an alias of the pinned snapshot `claude-haiku-4-5-20251001`.
-  'claude-haiku-4-5': { provider: 'anthropic', maxOutputTokens: 64_000, thinking: 'extended', streamingAboveTokens: 21_333, pinnedId: 'claude-haiku-4-5-20251001', supportsReasoning: true, supportsStructuredOutput: true },
-  'claude-sonnet-5-5': { provider: 'anthropic', maxOutputTokens: 128_000, thinking: 'adaptive-between-tools', streamingAboveTokens: 21_333, pinnedId: 'claude-sonnet-5-5', supportsReasoning: true, supportsStructuredOutput: true },
-  'claude-opus-5-5': { provider: 'anthropic', maxOutputTokens: 128_000, thinking: 'adaptive-between-tools', streamingAboveTokens: 21_333, pinnedId: 'claude-opus-5-5', supportsReasoning: true, supportsStructuredOutput: true },
+  'claude-haiku-4-5': { provider: 'anthropic', maxOutputTokens: 64_000, thinking: 'extended', streamingAboveTokens: 21_333, pinnedId: 'claude-haiku-4-5-20251001', supportsReasoning: true, supportsStructuredOutput: true, minCacheTokens: 4_096 },
+  'claude-sonnet-5-5': { provider: 'anthropic', maxOutputTokens: 128_000, thinking: 'adaptive-between-tools', streamingAboveTokens: 21_333, pinnedId: 'claude-sonnet-5-5', supportsReasoning: true, supportsStructuredOutput: true, minCacheTokens: 512 },
+  'claude-opus-5-5': { provider: 'anthropic', maxOutputTokens: 128_000, thinking: 'adaptive-between-tools', streamingAboveTokens: 21_333, pinnedId: 'claude-opus-5-5', supportsReasoning: true, supportsStructuredOutput: true, minCacheTokens: 512 },
 
   // ---- Google Gemini ----
   'gemini-2.5-pro': { provider: 'google', maxOutputTokens: 65_536, thinking: 'gemini-thinking', streamingAboveTokens: 65_536, pinnedId: 'gemini-2.5-pro', supportsReasoning: true, supportsStructuredOutput: true },

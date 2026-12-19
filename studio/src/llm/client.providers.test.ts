@@ -139,6 +139,39 @@ describe('Anthropic adaptive reasoning', () => {
     // 100 * $2/1M + 250 * $10/1M = 0.0002 + 0.0025 = 0.002700
     expect(res.costUsd).toBe('0.002700');
   });
+
+  it('bills Anthropic cache creation and cache read tokens at cache rates instead of full input price', async () => {
+    aiMocks.generateText.mockResolvedValue({
+      text: '{"ok":true,"answer":"cached"}',
+      finishReason: 'stop',
+      rawFinishReason: 'end_turn',
+      content: [{ type: 'text', text: '{"ok":true,"answer":"cached"}' }],
+      usage: {
+        inputTokens: 4000,
+        outputTokens: 100,
+        inputTokenDetails: { noCacheTokens: 500, cacheWriteTokens: 0, cacheReadTokens: 3500 },
+      },
+    });
+
+    const res = await callProviderModel({
+      provider: 'anthropic',
+      model: 'claude-sonnet-5-5',
+      system: 'sys',
+      messages: [{ role: 'user', content: 'hi' }],
+      maxOutputTokens: 4000,
+      reasoning: 'adaptive',
+      cacheSystem: true,
+    });
+
+    // 500*$2/M + 3500*$0.10/M + 100*$10/M = 0.001 + 0.00035 + 0.001 = 0.002350 (vs 0.009000 uncached)
+    expect(res.costUsd).toBe('0.002350');
+    expect(res.usage).toMatchObject({
+      inputTokens: 4000,
+      uncachedInputTokens: 500,
+      cacheCreationTokens: 0,
+      cacheReadTokens: 3500,
+    });
+  });
 });
 
 describe('Google Gemini adapter', () => {
@@ -468,8 +501,8 @@ describe('OpenAI adapter', () => {
       }),
     );
     expect(res.usage).toEqual({ inputTokens: 1000, outputTokens: 400, reasoningTokens: 250 });
-    // 1000 * $0.25/1M + 400 * $2.00/1M = 0.00025 + 0.0008 = 0.001050
-    expect(res.costUsd).toBe('0.001050');
+    // 1000 * $0.75/1M + 400 * $4.50/1M = 0.00075 + 0.0018 = 0.002550
+    expect(res.costUsd).toBe('0.002550');
     expect(res.blocks).toBe('thinking:1,text:1');
   });
 

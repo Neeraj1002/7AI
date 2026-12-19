@@ -72,6 +72,24 @@ describe('every purpose declares model, output limit and reasoning', () => {
     expect(LLM_REGISTRY['metadata-generation'].reasoning).toBe('off');
   });
 
+  it('enables Anthropic system prompt caching only for multi-call large-system-prompt purposes', () => {
+    const cachedPurposes = Object.entries(LLM_REGISTRY)
+      .filter(([, entry]) => entry.cacheSystem)
+      .map(([purpose]) => purpose)
+      .sort();
+    expect(cachedPurposes).toEqual([
+      'script-generation',
+      'script-review',
+      'video-production-planning',
+      'visual-director',
+    ]);
+    for (const purpose of cachedPurposes) {
+      expect(LLM_REGISTRY[purpose as keyof typeof LLM_REGISTRY].provider).toBe('anthropic');
+    }
+    expect(LLM_REGISTRY['intake-parsing'].cacheSystem).toBeFalsy();
+    expect(LLM_REGISTRY['metadata-generation'].cacheSystem).toBeFalsy();
+  });
+
   it('every model a purpose uses has model facts and a pricing row', () => {
     for (const { model } of Object.values(LLM_REGISTRY)) {
       expect(MODEL_FACTS[model]).toBeDefined();

@@ -96,6 +96,8 @@ export type LLMRequest = {
   outputSchema?: ZodType;
   // Path B Task P2-T1: enable Google Search Grounding inside the Google Gemini adapter.
   enableSearchGrounding?: boolean;
+  // R4: override per-purpose Anthropic ephemeral system prompt caching (still guarded by minCacheTokens).
+  cacheSystem?: boolean;
 };
 
 export type LLMUsage = {
@@ -103,6 +105,12 @@ export type LLMUsage = {
   outputTokens: number;
   // Hidden reasoning tokens inside outputTokens, when the provider reports them.
   reasoningTokens?: number;
+  // Uncached input tokens when prompt-caching details are reported (inputTokens = uncached + cacheCreation + cacheRead).
+  uncachedInputTokens?: number;
+  // Input tokens written to the prompt cache (billed at cacheWritePerMillionUsd).
+  cacheCreationTokens?: number;
+  // Input tokens served from the prompt cache (billed at cacheReadPerMillionUsd).
+  cacheReadTokens?: number;
 };
 
 // What client.ts returns — provider/model aren't included here since the
@@ -149,6 +157,9 @@ export type LLMCallEvidence = {
   reasoning: 'off' | 'adaptive' | ReasoningEffort | number;
   // Wall-clock milliseconds of this provider call (the canary prints it).
   durationMs: number;
+  // R4: Anthropic prompt-cache token counts when reported.
+  cacheCreationTokens?: number;
+  cacheReadTokens?: number;
 };
 
 // One model call that ended at the output limit before the reply that finally came back (LLM Registry

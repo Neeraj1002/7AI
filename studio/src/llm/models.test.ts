@@ -15,6 +15,10 @@ describe('model facts table', () => {
     // The pinned id is the model's own id (a dateless id is its own snapshot) or a dated snapshot of it.
     expect(facts.pinnedId === model || /^.+-\d{8}$/.test(facts.pinnedId)).toBe(true);
     if (facts.pinnedId !== model) expect(facts.pinnedId.startsWith(`${model}-`)).toBe(true);
+    if (facts.provider === 'anthropic') {
+      expect(Number.isInteger(facts.minCacheTokens)).toBe(true);
+      expect(facts.minCacheTokens).toBeGreaterThanOrEqual(512);
+    }
   });
 
   it('every model with facts has a pricing row, and every pricing row has facts (extends the R8.6 rule, no second list)', () => {

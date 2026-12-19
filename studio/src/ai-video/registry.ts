@@ -15,6 +15,10 @@ export type VideoModelEntry = {
   supportsImageToVideo: boolean;
 };
 
+// Verified against fal.ai published per-second rates & benchmark receipts (2026-12-19):
+// - veo-lite: $0.03/s 720p silent ($0.05/s audio), $0.05/s 1080p silent ($0.08/s audio); matches B1 16s=$0.48 receipt
+// - veo-fast: $0.10/s silent ($0.15/s audio) at 720p/1080p
+// - kling-pro: $0.07/s silent ($0.14/s audio)
 export const VIDEO_MODELS_REGISTRY: Record<AiVideoModelKey, VideoModelEntry> = {
   'kling-pro': {
     key: 'kling-pro',

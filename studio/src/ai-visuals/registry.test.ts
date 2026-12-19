@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { priceStill, resolveImagePricing, resolvePlanningStillUsd } from './registry';
+import { GPT_IMAGE_25_PRICING, priceStill, resolveImagePricing, resolvePlanningStillUsd } from './registry';
 
 // Sprint 4 Task 11 (R3): usage figures below are the real response from
 // gpt-image-2.5-flare, 1024x1536 'low', measured 2026-10-11.
@@ -35,6 +35,12 @@ describe('priceStill', () => {
 
   it('prices the dated snapshot and the alias the same', () => {
     expect(resolveImagePricing('gpt-image-2.5-flare-2026-09-08')).toEqual(resolveImagePricing('gpt-image-2.5-flare'));
+    expect(GPT_IMAGE_25_PRICING.tokenRates).toEqual({
+      imageOutputPerMTokUsd: 30,
+      textInputPerMTokUsd: 5,
+      imageInputPerMTokUsd: 8,
+    });
+    expect(GPT_IMAGE_25_PRICING.perLandscapeImageUsd).toBe(0.013);
   });
 });
 

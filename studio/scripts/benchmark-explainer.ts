@@ -1561,6 +1561,15 @@ async function run(): Promise<void> {
 
       let planOut: Record<string, unknown>;
       let stageUsd = 0;
+      const planCacheCalls: Array<{
+        chapter: number;
+        inputTokens: number;
+        uncachedInputTokens: number;
+        cacheCreationTokens: number;
+        cacheReadTokens: number;
+        outputTokens: number;
+        costUsd: string;
+      }> = [];
 
       if (activeRenderer === 'remotion') {
         if (!bible.script) {
@@ -1576,10 +1585,27 @@ async function run(): Promise<void> {
           }),
           retryGuard: makeRetryGuard(),
           beforeCall: async () => assertWithinCap(0.05),
-          onCall: async (llm) => {
+          onCall: async (llm, ci) => {
             if (opts.stub) return;
-            const callUsd = Number(llm.costUsd ?? 0);
+            const priorUsd = (llm.priorAttempts ?? []).reduce((s, a) => s + Number(a.costUsd ?? 0), 0);
+            const callUsd = Number(llm.costUsd ?? 0) + priorUsd;
             costBreakdown.planUsd = roundUsd(costBreakdown.planUsd + callUsd);
+            const u = llm.usage;
+            const writeTok = u.cacheCreationTokens ?? 0;
+            const readTok = u.cacheReadTokens ?? 0;
+            const uncachedTok = u.uncachedInputTokens ?? Math.max(0, u.inputTokens - writeTok - readTok);
+            planCacheCalls.push({
+              chapter: ci + 1,
+              inputTokens: u.inputTokens,
+              uncachedInputTokens: uncachedTok,
+              cacheCreationTokens: writeTok,
+              cacheReadTokens: readTok,
+              outputTokens: u.outputTokens,
+              costUsd: llm.costUsd,
+            });
+            console.log(
+              `[benchmark] visual-director ch=${ci + 1} in=${u.inputTokens} (uncached=${uncachedTok}, cacheWrite=${writeTok}, cacheRead=${readTok}) out=${u.outputTokens} cost=$${llm.costUsd}`,
+            );
           },
         });
         bible.visualPlan = vdRes.visualPlan;
@@ -1701,6 +1727,11 @@ async function run(): Promise<void> {
                 generativeVideoBeats: (bible.visualPlan as { beats: Array<{ visualStrategy: string }> }).beats.filter(
                   (b) => b.visualStrategy === 'generative-video',
                 ).length,
+                cacheTelemetry: {
+                  totalCacheCreationTokens: planCacheCalls.reduce((s, c) => s + c.cacheCreationTokens, 0),
+                  totalCacheReadTokens: planCacheCalls.reduce((s, c) => s + c.cacheReadTokens, 0),
+                  calls: planCacheCalls,
+                },
               }
             : {}),
         },

@@ -100,6 +100,7 @@ export async function callLLM(req: {
   messages: LLMMessage[];
   outputSchema?: LLMRequest['outputSchema'];
   enableSearchGrounding?: boolean;
+  cacheSystem?: boolean;
   // R5: the extra provider calls this stage call has used so far, shared with the caller's own repair call, and the
   // stage's budget check for each of them. Without one, callLLM keeps its own and checks no budget.
   ledger?: CallLedger;
@@ -114,6 +115,11 @@ export async function callLLM(req: {
     throw new NonTransientStageError(`${entry.label}: ${model} does not support structured output, but this purpose asked for it.`);
   }
   const ledger = req.purpose === 'script-review' ? new CallLedger({ maxExtraCalls: 0 }) : (req.ledger ?? new CallLedger({ guard: req.retryGuard }));
+  const minCacheChars = facts.minCacheTokens ? Math.ceil(facts.minCacheTokens * 3.5) : Number.POSITIVE_INFINITY;
+  const cacheSystem =
+    facts.provider === 'anthropic' &&
+    (req.cacheSystem ?? entry.cacheSystem ?? false) &&
+    req.system.length >= minCacheChars;
 
   let schema = req.outputSchema;
   let limit = entry.maxOutputTokens;
@@ -156,6 +162,7 @@ export async function callLLM(req: {
         stream: callLimit > facts.streamingAboveTokens,
         outputSchema: schema,
         enableSearchGrounding: req.enableSearchGrounding,
+        ...(cacheSystem ? { cacheSystem: true } : {}),
       });
     } catch (error) {
       const failure = classifyCallError(error, Boolean(schema));
@@ -207,6 +214,12 @@ export async function callLLM(req: {
       blocks: result.blocks ?? 'n/a',
       reasoning: formatEvidenceReasoning(callReasoning),
       durationMs: Date.now() - startedAt,
+      ...(typeof result.usage.cacheCreationTokens === 'number'
+        ? { cacheCreationTokens: result.usage.cacheCreationTokens }
+        : {}),
+      ...(typeof result.usage.cacheReadTokens === 'number'
+        ? { cacheReadTokens: result.usage.cacheReadTokens }
+        : {}),
     };
     evidenceOf.push(evidence);
     const response: LLMResponse = {

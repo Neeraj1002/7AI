@@ -46,6 +46,39 @@ describe('callLLM: the registry owns the limit and the reasoning setting', () =>
     await callLLM({ ...req, outputSchema });
     expect(mocks.callProviderModel.mock.calls[0][0].outputSchema).toBe(outputSchema);
   });
+
+  it('R4: enables cacheSystem only for opted-in purposes clearing minCacheTokens, never small 1-shot prompts', async () => {
+    const largeSystem = 'x'.repeat(2500);
+    mocks.callProviderModel.mockResolvedValue({
+      text: '{"a":"b"}',
+      usage: { inputTokens: 2000, outputTokens: 200, cacheCreationTokens: 1500, cacheReadTokens: 0 },
+      stopReason: 'stop',
+      costUsd: '0.006750',
+    });
+
+    const vd = await callLLM({
+      purpose: 'visual-director',
+      system: largeSystem,
+      messages: [{ role: 'user', content: 'chapter 1' }],
+    });
+    expect(mocks.callProviderModel.mock.calls[0][0].cacheSystem).toBe(true);
+    expect(vd.evidence?.cacheCreationTokens).toBe(1500);
+    expect(vd.evidence?.cacheReadTokens).toBe(0);
+
+    await callLLM({
+      purpose: 'intake-parsing',
+      system: largeSystem,
+      messages: [{ role: 'user', content: 'brief' }],
+    });
+    expect(mocks.callProviderModel.mock.calls[1][0].cacheSystem).toBeUndefined();
+
+    await callLLM({
+      purpose: 'visual-director',
+      system: 'too short',
+      messages: [{ role: 'user', content: 'chapter 1' }],
+    });
+    expect(mocks.callProviderModel.mock.calls[2][0].cacheSystem).toBeUndefined();
+  });
 });
 
 describe('callLLM: one automatic retry on a cut-off', () => {
