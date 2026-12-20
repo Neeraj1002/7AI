@@ -19,6 +19,7 @@ import { env } from '../../config/env';
 import { execFileWithAbort } from '../../run-pipeline/abort-exec';
 import { NonTransientStageError, TransientStageError } from '../../run-pipeline/retry-with-backoff';
 import type { ScriptChapter } from '../script-generation/long-form';
+import { expandCommaGroupedNumbersForTts } from './spoken-numbers';
 
 const execFileAsync = promisify(execFile);
 
@@ -435,9 +436,10 @@ export async function synthesizeSegmentedNarration(params: {
   const primaryForPairing = params.voice ?? DEFAULT_TTS_VOICE;
   const explicitQuoteVoice =
     multiVoice && params.quoteVoice && params.quoteVoice !== primaryForPairing ? params.quoteVoice : undefined;
+  const spokenText = expandCommaGroupedNumbersForTts(params.text);
   const rawSegments = multiVoice
-    ? segmentChapterQuotes(params.text)
-    : [{ speakerRole: 'narrator' as const, text: params.text }];
+    ? segmentChapterQuotes(spokenText)
+    : [{ speakerRole: 'narrator' as const, text: spokenText }];
   const segmentVoiceFor = (seg: { speakerRole: SpeakerRole; speakerGender?: VoiceGender }): string | undefined => {
     if (seg.speakerRole !== 'quote') return params.voice;
     if (explicitQuoteVoice) return explicitQuoteVoice;
@@ -455,7 +457,7 @@ export async function synthesizeSegmentedNarration(params: {
     await fs.mkdir(params.workDir, { recursive: true });
     await fs.mkdir(path.dirname(params.outputPath), { recursive: true });
     const ttsModel = resolveMediaPurpose('tts', params.voice).model;
-    const key = chunkKey(params.voice, ttsModel, params.direction, params.text, 'narrator');
+    const key = chunkKey(params.voice, ttsModel, params.direction, spokenText, 'narrator');
     const cachedAudioPath = path.join(params.workDir, `${key}.mp3`);
     const cachedMetaPath = path.join(params.workDir, `${key}.tts.json`);
     let cachedMeta: { characterCount: number; ttsCostUsd: number } | undefined;
@@ -469,7 +471,7 @@ export async function synthesizeSegmentedNarration(params: {
       await normalizeSpeechAudio(cachedAudioPath, params.outputPath, params.signal);
       if (env.MEDIA_STUB === '1') {
         await fs.copyFile(`${cachedAudioPath}.stub-text.txt`, `${params.outputPath}.stub-text.txt`).catch(async () => {
-          await fs.writeFile(`${params.outputPath}.stub-text.txt`, params.text, 'utf-8');
+          await fs.writeFile(`${params.outputPath}.stub-text.txt`, spokenText, 'utf-8');
         });
       }
       return {
@@ -485,7 +487,7 @@ export async function synthesizeSegmentedNarration(params: {
         segments: [
           {
             speakerRole: 'narrator',
-            text: params.text,
+            text: spokenText,
             voice: params.voice,
             audioPath: params.outputPath,
             characterCount: cachedMeta.characterCount,
@@ -495,7 +497,7 @@ export async function synthesizeSegmentedNarration(params: {
       };
     }
 
-    const tts = await synthesizeSpeech(params.text, {
+    const tts = await synthesizeSpeech(spokenText, {
       voice: params.voice,
       ...(params.direction ? { direction: params.direction } : {}),
     });
@@ -511,7 +513,7 @@ export async function synthesizeSegmentedNarration(params: {
       ).catch(() => undefined);
       await normalizeSpeechAudio(tts.audioPath, params.outputPath, params.signal);
       if (env.MEDIA_STUB === '1') {
-        await fs.writeFile(`${params.outputPath}.stub-text.txt`, params.text, 'utf-8');
+        await fs.writeFile(`${params.outputPath}.stub-text.txt`, spokenText, 'utf-8');
       }
     }
     return {
@@ -527,7 +529,7 @@ export async function synthesizeSegmentedNarration(params: {
       segments: [
         {
           speakerRole: 'narrator',
-          text: params.text,
+          text: spokenText,
           voice: params.voice,
           audioPath: outPath,
           characterCount: tts.characterCount,
@@ -646,9 +648,11 @@ export async function narrateChapters(params: {
   const chapterTimings: ChapterTiming[] = [];
   const totals = { ttsCharacters: 0, ttsCostUsd: 0, transcriptionSeconds: 0, transcriptionCostUsd: 0, cachedChunks: 0 };
   let cursor = 0;
+  const spokenChapters = params.chapters.map((c) => expandCommaGroupedNumbersForTts(c.text));
 
   for (let ci = 0; ci < params.chapters.length; ci += 1) {
     const chapter = params.chapters[ci];
+    const spokenChapterText = spokenChapters[ci];
     const chOverride = params.chapterDirections?.[ci];
     if (ci > 0) {
       const gapSec =
@@ -676,8 +680,8 @@ export async function narrateChapters(params: {
       scenePurposes: params.chapterSceneRoles?.[ci]?.purposes,
     });
     const rawSegments = params.multiVoice
-      ? segmentChapterQuotes(chapter.text)
-      : [{ speakerRole: 'narrator' as const, text: chapter.text }];
+      ? segmentChapterQuotes(spokenChapterText)
+      : [{ speakerRole: 'narrator' as const, text: spokenChapterText }];
     const segmentChunks: Array<{ speakerRole: SpeakerRole; text: string; voice: string | undefined }> = [];
     for (const seg of rawSegments) {
       const segVoice =
@@ -702,14 +706,14 @@ export async function narrateChapters(params: {
         ? ki > 0
           ? segmentChunks[ki - 1].text
           : ci > 0
-            ? params.chapters[ci - 1].text.slice(-400)
+            ? spokenChapters[ci - 1].slice(-400)
             : undefined
         : undefined;
       const nextText = params.passChunkContext
         ? ki + 1 < segmentChunks.length
           ? segmentChunks[ki + 1].text
           : ci + 1 < params.chapters.length
-            ? params.chapters[ci + 1].text.slice(0, 400)
+            ? spokenChapters[ci + 1].slice(0, 400)
             : undefined
         : undefined;
       const settingsSig = chOverride?.voiceSettings ? JSON.stringify(chOverride.voiceSettings) : undefined;

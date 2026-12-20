@@ -66,6 +66,9 @@ export const ChamberZoneSchema = z
       })
       .optional(),
     polygon: z.array(PointXYSchema).min(3).max(12).optional(),
+    shape: z.enum(['rect', 'polygon', 'iso-block']).optional(),
+    highlightSweep: z.boolean().optional(),
+    stampBadge: z.string().trim().min(1).max(28).optional(),
     tone: z.enum(MOTION_DIAGRAM_SEMANTIC_TONES),
   })
   .refine((v) => Boolean(v.rect || v.polygon), {
@@ -119,6 +122,7 @@ export const ChamberFlowSchema = z.object({
   direction: z.enum(['forward', 'reverse', 'bidirectional']),
   activeFrom: z.number().finite().min(0).max(1),
   activeTo: z.number().finite().min(0).max(1),
+  sketchReveal: z.boolean().optional(),
   tone: z.enum(MOTION_DIAGRAM_SEMANTIC_TONES),
 });
 export type ChamberFlow = z.infer<typeof ChamberFlowSchema>;
@@ -141,6 +145,8 @@ export const ChamberCalloutSchema = z.object({
   y: z.number().finite().min(0).max(MOTION_DIAGRAM_WORKSPACE.height),
   targetX: z.number().finite().min(0).max(MOTION_DIAGRAM_WORKSPACE.width).optional(),
   targetY: z.number().finite().min(0).max(MOTION_DIAGRAM_WORKSPACE.height).optional(),
+  highlightBand: z.boolean().optional(),
+  stampAt: z.number().finite().min(0).max(1).optional(),
   tone: z.enum(MOTION_DIAGRAM_SEMANTIC_TONES).optional(),
 });
 export type ChamberCallout = z.infer<typeof ChamberCalloutSchema>;
@@ -165,7 +171,7 @@ export const SystemFlowNodeSchema = z.object({
   id: z.string().trim().min(1).max(32),
   label: z.string().trim().min(1).max(36),
   sublabel: z.string().trim().min(1).max(44).optional(),
-  shape: z.enum(['rect', 'tank', 'hub', 'cloud', 'endpoint']),
+  shape: z.enum(['rect', 'tank', 'hub', 'cloud', 'endpoint', 'iso-block']),
   slotIndex: z.number().int().min(0).max(7).optional(),
   position: PointXYSchema.optional(),
   stateFrom: z.enum(['normal', 'active', 'strained', 'blocked']).optional(),

@@ -23,6 +23,8 @@ import { applyAssetRouterResultToBible, resolveAssetsForVisualPlan, type AssetRo
 import { applyAudioDirectionToBible, planAudioDirection } from '../audio-director';
 import type { ScriptChapter } from '../script-generation/long-form';
 import { narrateChapters } from '../video-generation/long-narration';
+import { numberTokenToSpokenEnglish } from '../video-generation/spoken-numbers';
+export { numberTokenToSpokenEnglish };
 import { repairMotionDiagramBeat } from '../visual-director';
 import { DEFAULT_GENERATIVE_VIDEO_FRACTION } from '../visual-director/schema';
 
@@ -536,77 +538,6 @@ function estimateAudioRepairCostUsd(
   return roundUsd(total);
 }
 
-const ONES_WORDS = [
-  'zero',
-  'one',
-  'two',
-  'three',
-  'four',
-  'five',
-  'six',
-  'seven',
-  'eight',
-  'nine',
-  'ten',
-  'eleven',
-  'twelve',
-  'thirteen',
-  'fourteen',
-  'fifteen',
-  'sixteen',
-  'seventeen',
-  'eighteen',
-  'nineteen',
-] as const;
-
-const TENS_WORDS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'] as const;
-
-function underThousandToWords(n: number): string {
-  const parts: string[] = [];
-  if (n >= 100) {
-    parts.push(`${ONES_WORDS[Math.floor(n / 100)]} hundred`);
-    n %= 100;
-  }
-  if (n >= 20) {
-    const tens = TENS_WORDS[Math.floor(n / 10)];
-    const rem = n % 10;
-    parts.push(rem > 0 ? `${tens}-${ONES_WORDS[rem]}` : tens);
-  } else if (n > 0) {
-    parts.push(ONES_WORDS[n]);
-  }
-  return parts.join(' ');
-}
-
-/**
- * Deterministic cardinal-English expansion for integer tokens (e.g. `'1,836'` -> `'one thousand eight hundred thirty-six'`).
- */
-export function numberTokenToSpokenEnglish(raw: string): string | null {
-  const normalized = raw.replace(/,/g, '').trim();
-  if (!/^\d{1,12}$/.test(normalized)) return null;
-  if (normalized.length > 1 && normalized.startsWith('0')) return null;
-  const value = Number(normalized);
-  if (!Number.isSafeInteger(value) || value < 0) return null;
-  if (value === 0) return 'zero';
-
-  const scales: Array<[number, string]> = [
-    [1_000_000_000, 'billion'],
-    [1_000_000, 'million'],
-    [1_000, 'thousand'],
-  ];
-  const parts: string[] = [];
-  let rem = value;
-  for (const [divisor, label] of scales) {
-    if (rem >= divisor) {
-      parts.push(`${underThousandToWords(Math.floor(rem / divisor))} ${label}`);
-      rem %= divisor;
-    }
-  }
-  if (rem > 0) {
-    parts.push(underThousandToWords(rem));
-  }
-  return parts.join(' ');
-}
-
 function escapeRegExpLiteral(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -1084,11 +1015,32 @@ export async function runSurgicalRepairLoop(
 
       if (group.target === 'video_clip') {
         if (beat.visualStrategy === 'generative-video') {
-          if (isClipPacingIssue || (!stub && remainingBudgetUsd < estClipUsd + EST_CRITIC_REVERIFY_USD)) {
+          const alreadyRegeneratedClip = repairHistory.some(
+            (entry) =>
+              Boolean(entry.beatIds?.includes(beatId)) &&
+              typeof entry.action === 'string' &&
+              entry.action.includes(`regen video_clip:${beatId}`),
+          );
+          const wantsIllustrationStill =
+            group.defects.some((d) => d.category === 'visual_style_rupture') ||
+            /\b(?:architectural|engineering)\s+illustration\b|\b2\.5d\s+push\b|\bstatic\s+still\b/i.test(guidance);
+          if (
+            isClipPacingIssue ||
+            alreadyRegeneratedClip ||
+            wantsIllustrationStill ||
+            (!stub && remainingBudgetUsd < estClipUsd + EST_CRITIC_REVERIFY_USD)
+          ) {
             beat.visualStrategy = 'ai-still';
+            if (!beat.cameraIntent || beat.cameraIntent === 'none') beat.cameraIntent = 'push-in';
             beat.stillPrompt = appendRepairGuidance(beat.stillPrompt ?? beat.videoPrompt ?? beat.clauseText, guidance);
             projectedVideoSec = Math.max(0, projectedVideoSec - clipDur);
-            actionSummaries.push(`downgrade video->still:${beatId}`);
+            actionSummaries.push(
+              wantsIllustrationStill
+                ? `downgrade style-clash-video->still:${beatId}`
+                : alreadyRegeneratedClip
+                  ? `downgrade repeat-bad-video->still:${beatId}`
+                  : `downgrade video->still:${beatId}`,
+            );
           } else {
             beat.videoPrompt = appendRepairGuidance(beat.videoPrompt ?? beat.stillPrompt ?? beat.clauseText, guidance);
             if (beat.videoMode === 'image-to-video') {

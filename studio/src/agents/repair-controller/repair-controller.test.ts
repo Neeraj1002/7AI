@@ -858,4 +858,102 @@ describe('Surgical Self-Healing Loop (P3-T2)', () => {
     expect(generateStillsFn).toHaveBeenCalledTimes(1);
     expect(res.bible.visualPlan?.beats[15].visualStrategy).toBe('ai-still');
   });
+
+  it('downgrades repeat-failing generative-video beat to ai-still on Round 2 instead of repeating clip regen', async () => {
+    const { bible } = make20BeatBible();
+    const generateVideoClipFn = vi.fn(async (req: { durationSec?: number }) => {
+      const p = path.join(tmpDir, 'veo-repeat.mp4');
+      await fs.writeFile(p, Buffer.from('veo-repeat-mp4'));
+      return {
+        videoPath: p,
+        provider: 'fal' as const,
+        model: 'fal-ai/veo3.1/lite',
+        modelKey: 'veo-lite' as const,
+        durationSec: req.durationSec ?? 4,
+        resolution: '720p' as const,
+        audio: false,
+        costUsd: '0.120000',
+        cached: false,
+        contentHash: 'veo-repeat',
+      };
+    });
+    const generateStillsFn = vi.fn(async () => {
+      const p = path.join(tmpDir, 'downgraded-still.png');
+      await fs.writeFile(p, Buffer.from('downgraded-still-png'));
+      return {
+        imagePaths: [p],
+        provider: 'openai' as const,
+        model: 'gpt-image-2.5-flare-2026-09-08',
+        costUsd: '0.013000',
+        promptIndexes: [0],
+      };
+    });
+
+    let evalRound = 0;
+    const renderAndCritiqueFn = vi.fn(async (): Promise<RenderAndCritiqueResult> => {
+      evalRound += 1;
+      if (evalRound === 1) {
+        return {
+          mp4Path: '/tmp/out-clip-r1.mp4',
+          verdict: {
+            verdict: 'surgical_fix',
+            overallPass: false,
+            rationale: 'Clip 0:3 still shows hallucinated overlay.',
+            defects: [
+              {
+                beatId: '0:3',
+                chapterIndex: 0,
+                timestampSec: 12,
+                category: 'visual_physics_error',
+                severity: 'blocking',
+                repairTarget: 'video_clip',
+                detail: 'Veo clip still renders impossible airborne water trajectory.',
+                fixGuidance: 'Replace with a clean side-elevation architectural still.',
+              },
+            ],
+            evaluatedAt: '2026-12-20T00:01:00.000Z',
+          },
+          criticCostUsd: 0.02,
+        };
+      }
+      return {
+        mp4Path: '/tmp/out-clip-r2.mp4',
+        verdict: makePassVerdict(9),
+        criticCostUsd: 0.02,
+      };
+    });
+
+    const res = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRunCostUsd: 2.0,
+      priorSpentUsd: 0.1,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-clip-r0.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Clip 0:3 broken physics',
+          defects: [
+            {
+              beatId: '0:3',
+              chapterIndex: 0,
+              timestampSec: 12,
+              category: 'visual_physics_error',
+              severity: 'blocking',
+              repairTarget: 'video_clip',
+              detail: 'Impossible airborne arc.',
+              fixGuidance: 'Show sluice gates raised horizontally.',
+            },
+          ],
+          evaluatedAt: '2026-12-20T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn },
+    });
+
+    expect(res.status).toBe('repaired_and_passed');
+    expect(generateVideoClipFn).toHaveBeenCalledTimes(1);
+    expect(generateStillsFn).toHaveBeenCalledTimes(1);
+    expect(res.bible.visualPlan?.beats[3].visualStrategy).toBe('ai-still');
+    expect(res.bible.visualPlan?.beats[3].cameraIntent).toBe('push-in');
+  });
 });

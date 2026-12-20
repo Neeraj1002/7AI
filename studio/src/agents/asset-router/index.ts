@@ -138,6 +138,10 @@ const KEYFRAME_CLEAN_CONSTRAINT =
   'Clean T=0 initial still before physical motion begins: zero arrows, zero vector traces, zero text labels, zero tick marks, zero watermarks.';
 const KEYFRAME_NEGATIVE_ADDON =
   'arrows, vector overlays, callout lines, dimension ticks, text labels, letters, captions, watermarks';
+const SINGLE_FRAME_COMPOSITION_RULE =
+  'Single unified full-frame composition spanning the entire 16:9 canvas with zero panel dividers, gutters, or collages.';
+const SINGLE_FRAME_NEGATIVE_ADDON =
+  'no multi-panel grids, no split screens, no diptychs, no triptychs, no inset boxes, no storyboard contact sheets, no collages';
 
 function buildContinuityEnrichedPrompt(params: {
   beat: VisualPlanBeat;
@@ -170,12 +174,17 @@ function buildContinuityEnrichedPrompt(params: {
   }
   const parts = [base];
   if (refLines.length > 0) parts.push(`Continuity anchors: ${refLines.join('; ')}`);
+  parts.push(SINGLE_FRAME_COMPOSITION_RULE);
   if (isKeyframe) parts.push(KEYFRAME_CLEAN_CONSTRAINT);
   const promptWithRefs = parts.join('. ');
 
-  const mergedNegative = isKeyframe
-    ? [params.negativePrompt?.trim(), KEYFRAME_NEGATIVE_ADDON].filter(Boolean).join(', ')
-    : params.negativePrompt;
+  const mergedNegative = [
+    params.negativePrompt?.trim(),
+    SINGLE_FRAME_NEGATIVE_ADDON,
+    isKeyframe ? KEYFRAME_NEGATIVE_ADDON : undefined,
+  ]
+    .filter(Boolean)
+    .join(', ');
 
   return buildScenePromptForRequirement(promptWithRefs, {
     stylePrompt: params.stylePrompt,

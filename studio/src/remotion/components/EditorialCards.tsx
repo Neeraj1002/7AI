@@ -1332,6 +1332,11 @@ const SplitCompareView: React.FC<{
     { side: card.left, key: 'left' as const, anim: leftSpring },
     { side: card.right, key: 'right' as const, anim: rightSpring },
   ];
+  const isSparseSplit =
+    card.left.body.length <= 85 &&
+    card.right.body.length <= 85 &&
+    card.left.heading.length <= 42 &&
+    card.right.heading.length <= 42;
 
   return (
     <CardPlate palette={palette} compositeMode={compositeMode} width={width} height={height}>
@@ -1342,7 +1347,17 @@ const SplitCompareView: React.FC<{
       )}
       <AccentRule accent={palette.accent} widthPx={220} delayFrames={2} />
 
-      <div style={{ flex: 1, display: 'grid', gridTemplateColumns: '1fr 3px 1fr', gap: 22, minHeight: 0 }}>
+      <div
+        data-split-sparse={isSparseSplit ? 'true' : 'false'}
+        style={{
+          flex: 1,
+          display: 'grid',
+          gridTemplateColumns: '1fr 3px 1fr',
+          ...(isSparseSplit ? { gridTemplateRows: 'max-content', alignContent: 'center' } : {}),
+          gap: 22,
+          minHeight: 0,
+        }}
+      >
         {sides.map((entry, idx) => {
           const isAccent = entry.side.tone === 'accent' || (entry.key === 'right' && entry.side.tone !== 'muted');
           const headPx = fitFontSize({
@@ -1361,21 +1376,23 @@ const SplitCompareView: React.FC<{
           });
 
           const panel = (
-            <div
-              key={entry.key}
-              style={{
-                backgroundColor: compositeMode === 'over-still' ? hexToRgba(palette.surface, 0.88) : palette.surface,
-                border: `${isAccent ? 3 : 1.5}px solid ${isAccent ? palette.accent : palette.border}`,
-                borderRadius: 16,
-                padding: '28px 32px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 16,
-                opacity: entry.anim,
-                transform: `translateY(${interpolate(entry.anim, [0, 1], [14, 0])}px)`,
-                overflow: 'hidden',
-              }}
-            >
+              <div
+                key={entry.key}
+                style={{
+                  backgroundColor: compositeMode === 'over-still' ? hexToRgba(palette.surface, 0.88) : palette.surface,
+                  border: `${isAccent ? 3 : 1.5}px solid ${isAccent ? palette.accent : palette.border}`,
+                  borderRadius: 16,
+                  padding: isSparseSplit ? '36px 36px' : '28px 32px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: isSparseSplit ? 'center' : 'flex-start',
+                  gap: isSparseSplit ? 18 : 16,
+                  minHeight: isSparseSplit ? 240 : undefined,
+                  opacity: entry.anim,
+                  transform: `translateY(${interpolate(entry.anim, [0, 1], [14, 0])}px)`,
+                  overflow: 'hidden',
+                }}
+              >
               <div
                 style={{
                   alignSelf: 'flex-start',
@@ -1416,6 +1433,8 @@ const SplitCompareView: React.FC<{
                     backgroundColor: palette.accent,
                     borderRadius: 2,
                     margin: '12px 0',
+                    alignSelf: isSparseSplit ? 'center' : 'stretch',
+                    height: isSparseSplit ? '76%' : undefined,
                   }}
                 />
               </React.Fragment>

@@ -104,11 +104,12 @@ export const FOUR_DOMAIN_STRESS_FIXTURES: readonly DomainFixtureEntry[] = [
           direction: 'forward',
           activeFrom: 0.15,
           activeTo: 0.95,
+          sketchReveal: true,
           tone: 'fluid',
         },
       ],
       callouts: [
-        { text: 'Lower grade', x: 220, y: 245, targetX: 220, targetY: 315, tone: 'neutral' },
+        { text: 'Lower grade', x: 220, y: 245, targetX: 220, targetY: 315, highlightBand: true, stampAt: 0.4, tone: 'neutral' },
       ],
     },
   },
@@ -351,7 +352,7 @@ export const FOUR_DOMAIN_STRESS_FIXTURES: readonly DomainFixtureEntry[] = [
         { id: 'grid', label: 'Grid Feed', shape: 'cloud', slotIndex: 0, stateFrom: 'active', stateTo: 'active' },
         { id: 'xfmr', label: 'Step-Down', shape: 'rect', slotIndex: 1, stateFrom: 'active', stateTo: 'strained', switchAt: 0.6 },
         { id: 'cool', label: 'Cooling Loop', shape: 'tank', slotIndex: 2, stateFrom: 'normal', stateTo: 'strained', switchAt: 0.6 },
-        { id: 'rack', label: 'Compute Rack', shape: 'hub', slotIndex: 3, stateFrom: 'active', stateTo: 'blocked', switchAt: 0.6 },
+        { id: 'rack', label: 'Compute Rack', shape: 'iso-block', slotIndex: 3, stateFrom: 'active', stateTo: 'blocked', switchAt: 0.6 },
         { id: 'exhaust', label: 'Heat Sink', shape: 'endpoint', slotIndex: 4, stateFrom: 'normal', stateTo: 'strained', switchAt: 0.6 },
       ],
       edges: [

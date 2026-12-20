@@ -51,7 +51,7 @@ async function resolveRemotionEntryPath(): Promise<string> {
   }
 }
 
-async function getRemotionServeUrl(): Promise<string> {
+export async function getRemotionServeUrl(): Promise<string> {
   if (!cachedBundlePromise) {
     cachedBundlePromise = (async () => {
       const entryPoint = await resolveRemotionEntryPath();

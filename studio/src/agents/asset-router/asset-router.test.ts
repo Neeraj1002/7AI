@@ -339,6 +339,7 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
 
     expect(okRes.shotAssets[0].strategy).toBe('generative-video');
     expect(seenStillPrompts[0]).toContain('INITIAL T0 CLEAN STILL');
+    expect(seenStillPrompts[0]).toContain('no multi-panel grids, no split screens, no diptychs');
     expect(seenStillPrompts[0]).not.toContain('STATIC FALLBACK DIAGRAM');
     expect(seenVideoReqs[0].audio).toBe(false);
     expect(seenVideoReqs[0].resolution).toBe('720p');
@@ -362,6 +363,7 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
     expect(seenStillPrompts).toHaveLength(2);
     expect(seenStillPrompts[0]).toContain('INITIAL T0 CLEAN STILL');
     expect(seenStillPrompts[1]).toContain('STATIC FALLBACK DIAGRAM');
+    expect(seenStillPrompts[1]).toContain('no multi-panel grids, no split screens, no diptychs');
     expect(path.basename(downgradeRes.shotAssets[0].filePath!)).toMatch(/^fallback-/);
   });
 

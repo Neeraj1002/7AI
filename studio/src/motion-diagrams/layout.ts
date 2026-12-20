@@ -136,7 +136,7 @@ export function countMotionDiagramWords(diagram: MotionDiagramSpec): number {
 
   switch (diagram.kind) {
     case 'chamber-and-barrier':
-      for (const z of diagram.zones) count += countWordsInText(z.label);
+      for (const z of diagram.zones) count += countWordsInText(z.label) + countWordsInText(z.stampBadge);
       for (const lv of diagram.levels ?? []) count += countWordsInText(lv.threshold?.label);
       for (const b of diagram.barriers ?? []) count += countWordsInText(b.label);
       for (const r of diagram.rotors ?? []) count += countWordsInText(r.label);

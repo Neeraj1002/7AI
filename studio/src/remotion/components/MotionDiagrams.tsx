@@ -1,3 +1,10 @@
+/*
+ * Domain-Agnostic Animated Motion Diagrams (Remotion 30fps React/SVG).
+ * Tactile vector & sketch SVG primitives (seeded paper grain, radial vignette,
+ * progressive highlighter band sweep, sketch polyline reveal, spring stamp badge,
+ * and 2.5D 'iso-block' prism) adapted from MIT-licensed `doorlessai/explainer-video`
+ * (`core/runtime/primitives.js` & `sketch-fx.js`; pure React/SVG, zero Canvas/Three.js).
+ */
 import React from 'react';
 import { useCurrentFrame, useVideoConfig } from 'remotion';
 import type { EditorialCardPalette } from '../../editorial-cards/types';
@@ -99,6 +106,117 @@ function interpolateBlockerClosed(blocker: CorridorBlocker, progress: number): {
   return { closed: kfs[0].closed, stateLabel: kfs[0].stateLabel };
 }
 
+function polylineTotalLength(points: ReadonlyArray<readonly [number, number]>): number {
+  let total = 0;
+  for (let i = 1; i < points.length; i += 1) {
+    total += Math.hypot(points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]);
+  }
+  return Math.max(1, total);
+}
+
+function springStampMetrics(progress: number, triggerAt: number): { scale: number; opacity: number } {
+  if (progress < triggerAt) {
+    return { scale: 1.28, opacity: 0 };
+  }
+  const dt = clamp((progress - triggerAt) / 0.16, 0, 1);
+  const damped = 1 + Math.exp(-5.5 * dt) * Math.cos(dt * Math.PI * 1.4) * 0.24;
+  return {
+    scale: clamp(damped, 0.95, 1.28),
+    opacity: clamp(dt * 3, 0, 1),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Tactile Vector Backdrop + Pure-SVG 2.5D Isometric Prism Helpers (MIT-adapted)
+// ---------------------------------------------------------------------------
+
+const TactilePlateBackdrop: React.FC<{ isDark: boolean }> = ({ isDark }) => {
+  const vigId = isDark ? 'md-vignette-dark' : 'md-vignette-light';
+  const grainId = 'md-paper-grain-light';
+  return (
+    <g pointerEvents="none" data-tactile-vignette={isDark ? 'dark' : 'light'} data-tactile-paper={isDark ? 'none' : 'grain'}>
+      <defs>
+        <radialGradient id={vigId} cx="50%" cy="46%" r="68%">
+          {isDark ? (
+            <>
+              <stop offset="0%" stopColor="#1E293B" stopOpacity={0.35} />
+              <stop offset="72%" stopColor="#0F172A" stopOpacity={0.12} />
+              <stop offset="100%" stopColor="#020617" stopOpacity={0.42} />
+            </>
+          ) : (
+            <>
+              <stop offset="0%" stopColor="#FFFFFF" stopOpacity={0.22} />
+              <stop offset="75%" stopColor="#F6F2E9" stopOpacity={0} />
+              <stop offset="100%" stopColor="#142030" stopOpacity={0.055} />
+            </>
+          )}
+        </radialGradient>
+        {!isDark && (
+          <filter id={grainId} x="0%" y="0%" width="100%" height="100%">
+            <feTurbulence type="fractalNoise" baseFrequency="0.82" numOctaves={2} seed={42} result="noise" />
+            <feColorMatrix type="saturate" values="0" in="noise" result="gray" />
+          </filter>
+        )}
+      </defs>
+      <rect x={0} y={0} width={W} height={H} fill={`url(#${vigId})`} />
+      {!isDark && (
+        <rect x={0} y={0} width={W} height={H} filter={`url(#${grainId})`} opacity={0.04} />
+      )}
+    </g>
+  );
+};
+
+const IsoBlockSvg: React.FC<{
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  depth?: number;
+  fillHex: string;
+  strokeHex: string;
+  fillAlpha: number;
+  strokeWidth?: number;
+}> = ({ x, y, width, height, depth = 16, fillHex, strokeHex, fillAlpha, strokeWidth = 2 }) => {
+  const dx = depth;
+  const dy = Math.round(depth * 0.65);
+  const clampedX = clamp(x, 0, W);
+  const clampedY = clamp(y, dy, H);
+  const clampedW = clamp(width, 4, W - clampedX - dx);
+  const clampedH = clamp(height, 4, H - clampedY);
+
+  const topPts = `${clampedX},${clampedY} ${clampedX + dx},${clampedY - dy} ${clampedX + clampedW + dx},${clampedY - dy} ${clampedX + clampedW},${clampedY}`;
+  const sidePts = `${clampedX + clampedW},${clampedY} ${clampedX + clampedW + dx},${clampedY - dy} ${clampedX + clampedW + dx},${clampedY + clampedH - dy} ${clampedX + clampedW},${clampedY + clampedH}`;
+
+  return (
+    <g data-shape="iso-block">
+      <polygon
+        points={topPts}
+        fill={hexToRgba(fillHex, clamp(fillAlpha * 0.72, 0.12, 0.9))}
+        stroke={strokeHex}
+        strokeWidth={strokeWidth}
+        strokeLinejoin="round"
+      />
+      <polygon
+        points={sidePts}
+        fill={hexToRgba(fillHex, clamp(fillAlpha * 1.15, 0.2, 0.98))}
+        stroke={strokeHex}
+        strokeWidth={strokeWidth}
+        strokeLinejoin="round"
+      />
+      <rect
+        x={clampedX}
+        y={clampedY}
+        width={clampedW}
+        height={clampedH}
+        rx={4}
+        fill={hexToRgba(fillHex, fillAlpha)}
+        stroke={strokeHex}
+        strokeWidth={strokeWidth}
+      />
+    </g>
+  );
+};
+
 // ---------------------------------------------------------------------------
 // Architectural Grid Background (opacity <= 0.14)
 // ---------------------------------------------------------------------------
@@ -140,18 +258,46 @@ const ChamberAndBarrierSvg: React.FC<{
     if (z.rect) {
       const cx = z.rect.x + z.rect.w / 2;
       const cy = z.rect.y + Math.min(z.rect.h / 2, 34);
+      const isIso = z.shape === 'iso-block';
+      const hlT = z.highlightSweep ? windowProgress(progress, 0.18, 0.56) : 0;
+      const hlW = z.label ? Math.min(z.rect.w - 24, z.label.length * 13 + 22) : 0;
+      const stamp = z.stampBadge ? springStampMetrics(progress, 0.62) : null;
       return (
         <g key={`zone-${z.id}`}>
-          <rect
-            x={clamp(z.rect.x, 0, W)}
-            y={clamp(z.rect.y, 0, H)}
-            width={clamp(z.rect.w, 1, W - z.rect.x)}
-            height={clamp(z.rect.h, 1, H - z.rect.y)}
-            rx={6}
-            fill={hexToRgba(color, fillAlpha)}
-            stroke={color}
-            strokeWidth={2}
-          />
+          {isIso ? (
+            <IsoBlockSvg
+              x={z.rect.x}
+              y={z.rect.y}
+              width={z.rect.w}
+              height={z.rect.h}
+              depth={16}
+              fillHex={color}
+              strokeHex={color}
+              fillAlpha={fillAlpha}
+            />
+          ) : (
+            <rect
+              x={clamp(z.rect.x, 0, W)}
+              y={clamp(z.rect.y, 0, H)}
+              width={clamp(z.rect.w, 1, W - z.rect.x)}
+              height={clamp(z.rect.h, 1, H - z.rect.y)}
+              rx={6}
+              fill={hexToRgba(color, fillAlpha)}
+              stroke={color}
+              strokeWidth={2}
+            />
+          )}
+          {z.highlightSweep && hlW > 0 && (
+            <rect
+              x={cx - hlW / 2}
+              y={cy - 13}
+              width={hlW * hlT}
+              height={26}
+              rx={6}
+              fill={hexToRgba('#F59E0B', 0.34)}
+              data-highlight-sweep={hlT.toFixed(2)}
+            />
+          )}
           {z.label && (
             <text
               x={cx}
@@ -165,6 +311,37 @@ const ChamberAndBarrierSvg: React.FC<{
             >
               {z.label}
             </text>
+          )}
+          {z.stampBadge && stamp && stamp.opacity > 0.01 && (
+            <g
+              transform={`translate(${(z.rect.x + z.rect.w - 18).toFixed(1)}, ${(z.rect.y + 24).toFixed(1)}) scale(${stamp.scale.toFixed(3)})`}
+              opacity={stamp.opacity}
+              data-stamp-badge={z.stampBadge}
+              data-stamp-scale={stamp.scale.toFixed(2)}
+            >
+              <rect
+                x={-110}
+                y={-15}
+                width={108}
+                height={30}
+                rx={6}
+                fill={hexToRgba(theme.palette.accent, 0.16)}
+                stroke={theme.palette.accent}
+                strokeWidth={2}
+              />
+              <text
+                x={-56}
+                y={1}
+                textAnchor="middle"
+                dominantBaseline="middle"
+                fill={theme.palette.accent}
+                fontSize={13}
+                fontWeight={800}
+                fontFamily={MONO_FONT}
+              >
+                {z.stampBadge}
+              </text>
+            </g>
           )}
         </g>
       );
@@ -187,19 +364,26 @@ const ChamberAndBarrierSvg: React.FC<{
     const adjDx = adj ? adj.dxPx / Math.max(0.2, scaleX) : 0;
     const adjDy = adj ? adj.dyPx / Math.max(0.2, scaleY) : 0;
 
-    const waveAmp = lv.wave ? 5 : 0;
+    const isSteadyWave = Boolean(lv.wave && Math.abs(lv.fillToFraction - lv.fillFromFraction) < 0.02);
+    const waveAmp = lv.wave ? (isSteadyWave ? 7.5 : 5) : 0;
+    const steadyPulse = isSteadyWave ? Math.sin(progress * Math.PI * 4) * 3 : 0;
     const waveOffset = progress * Math.PI * 6;
     const wavePoints: string[] = [];
     if (lv.wave) {
       for (let i = 0; i <= 12; i += 1) {
         const px = lv.x + (lv.width * i) / 12;
-        const py = topY + Math.sin(waveOffset + i * 0.9) * waveAmp;
+        const py = topY + steadyPulse + Math.sin(waveOffset + i * 0.9) * waveAmp;
         wavePoints.push(`${px.toFixed(1)},${clamp(py, 0, H).toFixed(1)}`);
       }
     }
 
     return (
-      <g key={`level-${lv.id}`} data-level-id={lv.id} data-fill-height={h.toFixed(1)}>
+      <g
+        key={`level-${lv.id}`}
+        data-level-id={lv.id}
+        data-fill-height={h.toFixed(1)}
+        data-wave-offset={lv.wave ? waveOffset.toFixed(2) : undefined}
+      >
         {lv.wave ? (
           <polygon
             points={`${lv.x},${lv.yBase} ${wavePoints.join(' ')} ${lv.x + lv.width},${lv.yBase}`}
@@ -385,6 +569,8 @@ const ChamberAndBarrierSvg: React.FC<{
     const span = Math.max(0.01, f.activeTo - f.activeFrom);
     const localT = clamp((progress - f.activeFrom) / span, 0, 1);
 
+    const totalLen = f.sketchReveal ? polylineTotalLength(f.points) : 0;
+    const sketchT = f.sketchReveal ? windowProgress(progress, f.activeFrom, Math.min(1, f.activeFrom + 0.35)) : 1;
     const particleOffsets = [0, 0.25, 0.5, 0.75];
     return (
       <g key={`flow-${f.id ?? idx}`} opacity={isActive ? 1 : 0.35}>
@@ -395,7 +581,15 @@ const ChamberAndBarrierSvg: React.FC<{
           strokeWidth={5}
           strokeLinecap="round"
           strokeLinejoin="round"
-          strokeDasharray={f.particleStyle === 'pulse' ? '10 8' : undefined}
+          strokeDasharray={
+            f.sketchReveal
+              ? `${totalLen.toFixed(1)} ${totalLen.toFixed(1)}`
+              : f.particleStyle === 'pulse'
+                ? '10 8'
+                : undefined
+          }
+          strokeDashoffset={f.sketchReveal ? (totalLen * (1 - sketchT)).toFixed(1) : undefined}
+          data-sketch-reveal={f.sketchReveal ? sketchT.toFixed(2) : undefined}
         />
         {isActive &&
           particleOffsets.map((off, pi) => {
@@ -451,8 +645,20 @@ const ChamberAndBarrierSvg: React.FC<{
         const boxW = Math.min(260, Math.max(96, c.text.length * 11 + 26));
         const boxX = clamp(c.x - boxW / 2, 12, W - boxW - 12);
         const boxY = clamp(c.y - 18, 12, H - 48);
+        const stamp = c.stampAt !== undefined ? springStampMetrics(progress, c.stampAt) : null;
+        const hlT = c.highlightBand ? windowProgress(progress, 0.2, 0.58) : 0;
+        const pivotX = boxX + boxW / 2;
+        const pivotY = boxY + 18;
+        const stampTransform = stamp
+          ? `translate(${pivotX.toFixed(1)}, ${pivotY.toFixed(1)}) scale(${stamp.scale.toFixed(3)}) translate(${(-pivotX).toFixed(1)}, ${(-pivotY).toFixed(1)})`
+          : undefined;
+
         return (
-          <g key={`callout-${idx}`}>
+          <g
+            key={`callout-${idx}`}
+            opacity={stamp ? stamp.opacity : 1}
+            data-callout-stamp={stamp ? stamp.scale.toFixed(2) : undefined}
+          >
             {c.targetX !== undefined && c.targetY !== undefined && (
               <line
                 x1={boxX + boxW / 2}
@@ -464,28 +670,41 @@ const ChamberAndBarrierSvg: React.FC<{
                 strokeDasharray="4 4"
               />
             )}
-            <rect
-              x={boxX}
-              y={boxY}
-              width={boxW}
-              height={36}
-              rx={8}
-              fill={theme.palette.bg}
-              stroke={cColor}
-              strokeWidth={2}
-            />
-            <text
-              x={boxX + boxW / 2}
-              y={boxY + 19}
-              textAnchor="middle"
-              dominantBaseline="middle"
-              fill={theme.palette.text}
-              fontSize={16}
-              fontWeight={800}
-              fontFamily={SANS_FONT}
-            >
-              {c.text}
-            </text>
+            <g transform={stampTransform}>
+              <rect
+                x={boxX}
+                y={boxY}
+                width={boxW}
+                height={36}
+                rx={8}
+                fill={theme.palette.bg}
+                stroke={cColor}
+                strokeWidth={2}
+              />
+              {c.highlightBand && (
+                <rect
+                  x={boxX + 6}
+                  y={boxY + 6}
+                  width={(boxW - 12) * hlT}
+                  height={24}
+                  rx={5}
+                  fill={hexToRgba('#F59E0B', 0.28)}
+                  data-highlight-band={hlT.toFixed(2)}
+                />
+              )}
+              <text
+                x={boxX + boxW / 2}
+                y={boxY + 19}
+                textAnchor="middle"
+                dominantBaseline="middle"
+                fill={theme.palette.text}
+                fontSize={16}
+                fontWeight={800}
+                fontFamily={SANS_FONT}
+              >
+                {c.text}
+              </text>
+            </g>
           </g>
         );
       })}
@@ -597,16 +816,30 @@ const SystemFlowSvg: React.FC<{
 
         return (
           <g key={`node-${node.id}`} data-node-id={node.id} data-node-state={activeState ?? 'normal'}>
-            <rect
-              x={c.x - w / 2}
-              y={c.y - h / 2}
-              width={w}
-              height={h}
-              rx={rx}
-              fill={theme.palette.surface}
-              stroke={borderColor}
-              strokeWidth={activeState && activeState !== 'normal' ? 3.5 : 2}
-            />
+            {node.shape === 'iso-block' ? (
+              <IsoBlockSvg
+                x={c.x - w / 2}
+                y={c.y - h / 2}
+                width={w}
+                height={h}
+                depth={14}
+                fillHex={borderColor === theme.palette.border ? theme.palette.surface : borderColor}
+                strokeHex={borderColor}
+                fillAlpha={activeState && activeState !== 'normal' ? 0.24 : 0.92}
+                strokeWidth={activeState && activeState !== 'normal' ? 3.5 : 2}
+              />
+            ) : (
+              <rect
+                x={c.x - w / 2}
+                y={c.y - h / 2}
+                width={w}
+                height={h}
+                rx={rx}
+                fill={theme.palette.surface}
+                stroke={borderColor}
+                strokeWidth={activeState && activeState !== 'normal' ? 3.5 : 2}
+              />
+            )}
             {node.shape === 'tank' && (
               <rect
                 x={c.x - w / 2 + 6}
@@ -1053,6 +1286,8 @@ const CorridorMotionSvg: React.FC<{
                 );
               }
 
+              const defaultBlockerLabel =
+                bl.kind === 'valve' ? 'Valve' : bl.kind === 'lock-chamber' ? 'Lock' : 'Barrier';
               // sliding-gate / lock-chamber / valve
               const gateSpan = (isHoriz ? laneH : laneW) * clamp(closed, 0.08, 1);
               return (
@@ -1075,75 +1310,102 @@ const CorridorMotionSvg: React.FC<{
                       fontWeight={800}
                       fontFamily={SANS_FONT}
                     >
-                      {stateLabel ? `${bl.label ?? 'Valve'}: ${stateLabel}` : bl.label}
+                      {stateLabel ? `${bl.label ?? defaultBlockerLabel}: ${stateLabel}` : bl.label}
                     </text>
                   )}
                 </g>
               );
             })}
 
-            {laneBodies.map((body) => {
-              const t = smoothEase(progress);
-              let pos = body.startProgress + (body.endProgress - body.startProgress) * t;
-              if (body.stopsAtBlocker && laneBlockers.length > 0) {
-                const nearest = laneBlockers[0];
-                const { closed } = interpolateBlockerClosed(nearest, progress);
-                if (closed > 0.45) {
-                  pos = body.direction === 'forward'
-                    ? Math.min(pos, nearest.positionProgress - 0.06)
-                    : Math.max(pos, nearest.positionProgress + 0.06);
-                }
-              }
-              const bx = isHoriz ? laneX + pos * laneW : laneX + laneW / 2;
-              const by = isHoriz ? laneY + laneH / 2 : laneY + pos * laneH;
-              const color = theme.semantic[body.tone];
-              const dirRot = isHoriz
-                ? body.direction === 'reverse'
-                  ? 180
-                  : 0
-                : body.direction === 'reverse'
-                  ? -90
-                  : 90;
+            {(() => {
+              const hasForward = laneBodies.some((b) => b.direction === 'forward');
+              const hasReverse = laneBodies.some((b) => b.direction === 'reverse');
+              const splitTwoWay = hasForward && hasReverse;
+              const crossSpan = isHoriz ? laneH : laneW;
               return (
-                <g key={`body-${body.id}`} data-body-pos={pos.toFixed(3)}>
-                  {body.glyph === 'orb' ? (
-                    <circle cx={bx} cy={by} r={16} fill={color} stroke={theme.palette.bg} strokeWidth={2.5} />
-                  ) : body.glyph === 'vessel' ? (
-                    <polygon
-                      points="-28,-12 20,-12 34,0 20,12 -28,12"
-                      fill={color}
-                      stroke={theme.palette.bg}
-                      strokeWidth={2}
-                      transform={`translate(${bx.toFixed(1)}, ${by.toFixed(1)}) rotate(${dirRot})`}
-                    />
-                  ) : (
-                    <rect
-                      x={bx - 20}
-                      y={by - 12}
-                      width={40}
-                      height={24}
-                      rx={6}
-                      fill={color}
-                      stroke={theme.palette.bg}
-                      strokeWidth={2}
+                <>
+                  {splitTwoWay && (
+                    <line
+                      x1={isHoriz ? laneX + 12 : laneX + laneW / 2}
+                      y1={isHoriz ? laneY + laneH / 2 : laneY + 12}
+                      x2={isHoriz ? laneX + laneW - 12 : laneX + laneW / 2}
+                      y2={isHoriz ? laneY + laneH / 2 : laneY + laneH - 12}
+                      stroke={theme.palette.border}
+                      strokeWidth={1.5}
+                      strokeDasharray="10 8"
+                      opacity={0.7}
                     />
                   )}
-                  {body.label && (
-                    <text
-                      x={bx}
-                      y={by - 22}
-                      textAnchor="middle"
-                      fill={theme.palette.text}
-                      fontSize={14}
-                      fontWeight={800}
-                      fontFamily={SANS_FONT}
-                    >
-                      {body.label}
-                    </text>
-                  )}
-                </g>
+                  {laneBodies.map((body) => {
+                    const t = smoothEase(progress);
+                    let pos = body.startProgress + (body.endProgress - body.startProgress) * t;
+                    if (body.stopsAtBlocker && laneBlockers.length > 0) {
+                      const nearest = laneBlockers[0];
+                      const { closed } = interpolateBlockerClosed(nearest, progress);
+                      if (closed > 0.45) {
+                        pos = body.direction === 'forward'
+                          ? Math.min(pos, nearest.positionProgress - 0.06)
+                          : Math.max(pos, nearest.positionProgress + 0.06);
+                      }
+                    }
+                    const trackOffset = splitTwoWay
+                      ? body.direction === 'forward'
+                        ? -crossSpan * 0.23
+                        : crossSpan * 0.23
+                      : 0;
+                    const bx = isHoriz ? laneX + pos * laneW : laneX + laneW / 2 + trackOffset;
+                    const by = isHoriz ? laneY + laneH / 2 + trackOffset : laneY + pos * laneH;
+                    const color = theme.semantic[body.tone];
+                    const dirRot = isHoriz
+                      ? body.direction === 'reverse'
+                        ? 180
+                        : 0
+                      : body.direction === 'reverse'
+                        ? -90
+                        : 90;
+                    return (
+                      <g key={`body-${body.id}`} data-body-pos={pos.toFixed(3)} data-track-offset={trackOffset.toFixed(1)}>
+                        {body.glyph === 'orb' ? (
+                          <circle cx={bx} cy={by} r={16} fill={color} stroke={theme.palette.bg} strokeWidth={2.5} />
+                        ) : body.glyph === 'vessel' ? (
+                          <polygon
+                            points="-28,-12 20,-12 34,0 20,12 -28,12"
+                            fill={color}
+                            stroke={theme.palette.bg}
+                            strokeWidth={2}
+                            transform={`translate(${bx.toFixed(1)}, ${by.toFixed(1)}) rotate(${dirRot})`}
+                          />
+                        ) : (
+                          <rect
+                            x={bx - 20}
+                            y={by - 12}
+                            width={40}
+                            height={24}
+                            rx={6}
+                            fill={color}
+                            stroke={theme.palette.bg}
+                            strokeWidth={2}
+                          />
+                        )}
+                        {body.label && (
+                          <text
+                            x={bx}
+                            y={by - 22}
+                            textAnchor="middle"
+                            fill={theme.palette.text}
+                            fontSize={14}
+                            fontWeight={800}
+                            fontFamily={SANS_FONT}
+                          >
+                            {body.label}
+                          </text>
+                        )}
+                      </g>
+                    );
+                  })}
+                </>
               );
-            })}
+            })()}
           </g>
         );
       })}
@@ -1204,13 +1466,16 @@ const SequencedMatrixView: React.FC<{
     }
   };
 
+  const isSparseRows = diagram.rows.length <= 3;
+
   return (
     <div
+      data-matrix-centered={isSparseRows ? 'true' : undefined}
       style={{
         flex: 1,
         display: 'flex',
         flexDirection: 'column',
-        gap: 12,
+        gap: isSparseRows ? 18 : 12,
         justifyContent: 'center',
         minHeight: 0,
       }}
@@ -1264,7 +1529,7 @@ const SequencedMatrixView: React.FC<{
               gridTemplateColumns: `1.25fr repeat(${diagram.columns.length}, 1fr)`,
               gap: 14,
               alignItems: 'center',
-              padding: '14px 16px',
+              padding: isSparseRows ? '18px 20px' : '14px 16px',
               borderRadius: 12,
               backgroundColor: row.highlight ? hexToRgba(theme.palette.accent, 0.12) : theme.palette.surface,
               border: `${row.highlight ? 2.5 : 1.5}px solid ${row.highlight ? theme.palette.accent : theme.palette.border}`,
@@ -1416,6 +1681,7 @@ export const MotionDiagramView: React.FC<{
               preserveAspectRatio="xMidYMid meet"
               style={{ width: '100%', height: '100%', display: 'block' }}
             >
+              <TactilePlateBackdrop isDark={theme.tone === 'dark'} />
               <ArchitecturalGrid color={theme.palette.muted} />
               {diagram.kind === 'chamber-and-barrier' && (
                 <ChamberAndBarrierSvg

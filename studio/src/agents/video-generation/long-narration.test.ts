@@ -20,6 +20,7 @@ import {
   chunkKey,
   splitIntoChunks,
 } from './long-narration';
+import { expandCommaGroupedNumbersForTts } from './spoken-numbers';
 import { measureIntegratedLufs } from './audio-mix';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -245,4 +246,25 @@ describe('narrateChapters (Sprint 4 Task 9, R3)', () => {
     expect(trimmedKey).not.toBe(baseKey);
     expect(repairedKey).not.toBe(trimmedKey);
   }, 30_000);
+
+  it('expands comma-grouped 4+ digit counts before initial TTS while preserving calendar years', async () => {
+    const sample =
+      'Between 1953 and 1986, engineers moved from 1,836 casualties to over 2,000 sensors by 1997.';
+    const expanded = expandCommaGroupedNumbersForTts(sample);
+    expect(expanded).toBe(
+      'Between 1953 and 1986, engineers moved from one thousand eight hundred thirty-six casualties to over two thousand sensors by 1997.',
+    );
+    expect(expandCommaGroupedNumbersForTts('Scale factor 1,234.5 holds.')).toBe('Scale factor 1,234.5 holds.');
+
+    const n = await narrateChapters({
+      chapters: [{ title: 'Counts and years', text: sample }],
+      workDir: path.join(dir, 'num-expand-work'),
+      outputPath: path.join(dir, 'num-expand.mp3'),
+    });
+    expect(n.chunks[0]?.text).toContain('one thousand eight hundred thirty-six');
+    expect(n.chunks[0]?.text).toContain('two thousand');
+    expect(n.chunks[0]?.text).toContain('1953');
+    expect(n.chunks[0]?.text).toContain('1986');
+    expect(n.chunks[0]?.text).toContain('1997');
+  }, 60_000);
 });
