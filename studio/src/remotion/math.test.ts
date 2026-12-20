@@ -17,6 +17,7 @@ import {
   layoutMapLabels,
   projectToMapViewport,
   resolveSceneSequenceFrames,
+  resolveMotionDiagramPhaseTimes,
   resolveSfxCueFrames,
   resolveStatChartMaxValue,
   resolveVideoClipTiming,
@@ -388,5 +389,33 @@ describe('remotion math & layout', () => {
         { sceneIndex: 5, visualKind: 'ai-still' },
       ),
     ).toBe(true);
+    expect(
+      shouldCrossfadeSceneTransition(
+        { visualKind: 'motion-diagram', transitionOut: 'cross-dissolve' },
+        { sceneIndex: 6, visualKind: 'ai-still' },
+      ),
+    ).toBe(false);
+    expect(
+      shouldCrossfadeSceneTransition(
+        { visualKind: 'ai-still', transitionOut: 'cross-dissolve' },
+        { sceneIndex: 7, visualKind: 'motion-diagram' },
+      ),
+    ).toBe(false);
+
+    const lockedPhases = resolveMotionDiagramPhaseTimes({
+      phases: [
+        { id: 'a', label: 'Start', atFraction: 0.2, triggerPhrase: 'valve opens' },
+        { id: 'b', label: 'End', atFraction: 0.8, triggerPhrase: 'unmatched phrase' },
+      ],
+      startSec: 10,
+      endSec: 20,
+      words: [
+        { text: 'The', startMs: 10200, endMs: 10400 },
+        { text: 'valve', startMs: 13500, endMs: 13800 },
+        { text: 'opens', startMs: 13850, endMs: 14200 },
+      ],
+    });
+    expect(lockedPhases[0].resolvedAtFraction).toBeCloseTo(0.35, 3);
+    expect(lockedPhases[1].resolvedAtFraction).toBeCloseTo(0.8, 3);
   });
 });

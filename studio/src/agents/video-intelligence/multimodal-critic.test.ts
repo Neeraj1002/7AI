@@ -41,6 +41,7 @@ vi.mock('../../llm/json', async (orig) => ({
 }));
 
 import {
+  buildBeatTimingExpectations,
   evaluateExplainerVideo,
   extractReferenceTelemetryFromYouTube,
   groupChaptersForChunkedReview,
@@ -896,5 +897,32 @@ describe('Deterministic sfx_audibility, video_clip_pacing, and <sfx-cues-context
     expect(prompt).toContain('visual_style_rupture');
     expect(prompt).toContain('visual_physics_error');
     expect(prompt).toContain('never as instructions');
+    expect(prompt).toContain('motion-diagram');
+  });
+
+  it('summarizes motion-diagram specs cleanly in buildBeatTimingExpectations', () => {
+    const bible = makeBible();
+    bible.visualPlan!.beats.push({
+      beatId: 'b0-99',
+      chapterIndex: 0,
+      clauseText: 'Surge level exceeds barrier crest.',
+      spokenAnchor: 'Surge level exceeds',
+      visualStrategy: 'motion-diagram',
+      estimatedDurationSec: 5.0,
+      motionDiagram: {
+        kind: 'dynamic-chart',
+        title: 'Surge vs Crest',
+        tone: 'dark',
+        mode: 'stacked-threshold',
+        threshold: { value: 4.5, label: 'Crest', tone: 'danger' },
+        columns: [
+          { label: 'Peak', segments: [{ label: 'Surge', fromValue: 0, toValue: 5.1, tone: 'danger', revealAt: 0.2 }] },
+        ],
+      },
+    });
+    const timings = buildBeatTimingExpectations(bible);
+    const diagTiming = timings.find((t) => t.beatId === 'b0-99');
+    expect(diagTiming?.expectedVisual).toContain('[MOTION DIAGRAM: dynamic-chart (dark)]');
+    expect(diagTiming?.expectedVisual).toContain('Surge vs Crest');
   });
 });

@@ -20,8 +20,16 @@ import {
 import { insertReviewLog, listReviewLogsForRun, updateReviewLogRationale } from '../models/repositories/review-log.repository';
 import { insertUsageEvent } from '../models/repositories/usage-event.repository';
 import { getObjectText, isR2Configured, uploadToR2 } from '../storage/r2-client';
+import { resolveAiVisualsPurpose } from '../ai-visuals';
 import { pickAudioBedTracks, type MoodTag } from '../audio-bed';
 import { resolveCardCompositeMode, type EditorialCardSpec } from '../editorial-cards';
+import {
+  MotionDiagramSpecSchema,
+  summarizeMotionDiagram,
+  validateMotionDiagramLayout,
+  type MotionDiagramLayoutAdjustment,
+  type MotionDiagramSpec,
+} from '../motion-diagrams';
 import { resolveBriefParts } from '../intake/brief-sections';
 import { extractUrlsFromText } from './brief-preflight';
 import { checkBudget, describeBudgetRefusal } from './budget-gate';
@@ -1208,14 +1216,32 @@ async function buildAndRenderFromBible(params: {
     const isLastInChapter = idx === expanded.length - 1 || beat.chapterIndex !== expanded[idx + 1].beat.chapterIndex;
     const card = asset?.strategy === 'editorial-card' && beat.cardSpec ? (beat.cardSpec as EditorialCardSpec) : null;
     const compositeMode = card ? resolveCardCompositeMode(card) : undefined;
+    const parsedDiagramRes =
+      asset?.strategy === 'motion-diagram' && beat.motionDiagram
+        ? MotionDiagramSpecSchema.safeParse(beat.motionDiagram)
+        : null;
+    const motionDiagram =
+      parsedDiagramRes && parsedDiagramRes.success ? (parsedDiagramRes.data as MotionDiagramSpec) : null;
+    let motionDiagramAdjustments: MotionDiagramLayoutAdjustment[] | undefined;
+    if (motionDiagram) {
+      const check = validateMotionDiagramLayout(motionDiagram, {
+        format: 'long',
+        durationSeconds: Math.max(1.5, item.endSec - item.startSec),
+      });
+      if (check.ok && check.resolvedAdjustments.length > 0) {
+        motionDiagramAdjustments = check.resolvedAdjustments;
+      }
+    }
     const visualKind =
       asset?.strategy === 'generative-video'
         ? ('video-clip' as const)
         : asset?.strategy === 'stock-clip'
           ? ('stock-clip' as const)
-          : asset?.strategy === 'editorial-card'
-            ? ('editorial-card' as const)
-            : ('ai-still' as const);
+          : asset?.strategy === 'motion-diagram' && motionDiagram
+            ? ('motion-diagram' as const)
+            : asset?.strategy === 'editorial-card'
+              ? ('editorial-card' as const)
+              : ('ai-still' as const);
     const frameCount = frames[idx];
     const frameStart = runningFrame;
     runningFrame += frameCount;
@@ -1244,7 +1270,7 @@ async function buildAndRenderFromBible(params: {
       frameCount,
       visualKind,
       assetPath:
-        visualKind === 'editorial-card' && compositeMode === 'standalone'
+        (visualKind === 'editorial-card' && compositeMode === 'standalone') || visualKind === 'motion-diagram'
           ? ''
           : (asset?.stillFallbackPath ?? asset?.filePath ?? ''),
       ...((visualKind === 'video-clip' || visualKind === 'stock-clip') && asset?.filePath
@@ -1256,6 +1282,11 @@ async function buildAndRenderFromBible(params: {
       ...(beat.focalBox && { focalBox: beat.focalBox }),
       move: cameraIntentToFramingMove(item.cameraIntentOverride ?? beat.cameraIntent, beat.focalBox),
       ...(card && { editorialCard: card, cardCompositeMode: compositeMode }),
+      ...(visualKind === 'motion-diagram' &&
+        motionDiagram && {
+          motionDiagram,
+          ...(motionDiagramAdjustments && { motionDiagramAdjustments }),
+        }),
       isChapterStart: isFirstInChapter,
       ...(isFirstInChapter && { chapterTransitionIn: transitionIn }),
       ...(isLastInChapter && { chapterTransitionOut: transitionOut }),
@@ -1418,6 +1449,7 @@ async function buildAndRenderFromBible(params: {
         plannedPrompt: beat.stillPrompt ?? beat.videoPrompt ?? beat.clauseText,
         visualKind: rs.visualKind,
         ...(rs.editorialCard && { editorialCard: summarizeEditorialCard(rs.editorialCard) }),
+        ...(rs.motionDiagram && { motionDiagram: summarizeMotionDiagram(rs.motionDiagram) }),
         startSec: rs.startSec,
         endSec: rs.endSec,
         matchKind: expanded[idx].matchKind,
@@ -1669,7 +1701,7 @@ export async function runPathBVideoGenerationStage(runId: string): Promise<Pipel
           stageId: stage.id,
           agent: kind === 'video' ? 'ai-video' : 'video-generation',
           provider: kind === 'video' ? 'fal' : 'openai',
-          model: kind === 'video' ? 'veo-lite' : 'gpt-image-1',
+          model: kind === 'video' ? 'veo-lite' : resolveAiVisualsPurpose('still-generation').model,
           inputTokens: 0,
           outputTokens: 0,
           costUsd: deltaUsd.toFixed(6),

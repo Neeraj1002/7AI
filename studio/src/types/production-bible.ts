@@ -81,7 +81,7 @@ export const VisualPlanBeatSchema = z.object({
   chapterIndex: z.number().int().min(0),
   clauseText: z.string().min(1),
   spokenAnchor: z.string().min(1),
-  visualStrategy: z.enum(['generative-video', 'editorial-card', 'ai-still', 'stock-clip']),
+  visualStrategy: z.enum(['generative-video', 'editorial-card', 'motion-diagram', 'ai-still', 'stock-clip']),
   cameraIntent: z.string().optional(),
   transitionOut: z.string().optional(),
   pacingIntent: z.string().optional(),
@@ -96,6 +96,7 @@ export const VisualPlanBeatSchema = z.object({
     .optional(),
   continuityRefs: z.array(z.string()).optional(),
   cardSpec: z.record(z.string(), z.unknown()).optional(),
+  motionDiagram: z.record(z.string(), z.unknown()).optional(),
   videoPrompt: z.string().optional(),
   videoMode: z.enum(['text-to-video', 'image-to-video']).optional(),
   videoDurationSec: z.number().positive().optional(),
@@ -119,8 +120,8 @@ export type VisualPlan = z.infer<typeof VisualPlanSchema>;
 
 export const ShotAssetManifestSchema = z.object({
   beatId: z.string().min(1),
-  strategy: z.enum(['generative-video', 'editorial-card', 'ai-still', 'stock-clip']),
-  plannedStrategy: z.enum(['generative-video', 'editorial-card', 'ai-still', 'stock-clip']).optional(),
+  strategy: z.enum(['generative-video', 'editorial-card', 'motion-diagram', 'ai-still', 'stock-clip']),
+  plannedStrategy: z.enum(['generative-video', 'editorial-card', 'motion-diagram', 'ai-still', 'stock-clip']).optional(),
   filePath: z.string().optional(),
   stillFallbackPath: z.string().optional(),
   contentHash: z.string().optional(),

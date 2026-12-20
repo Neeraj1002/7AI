@@ -339,6 +339,7 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
 
     expect(okRes.shotAssets[0].strategy).toBe('generative-video');
     expect(seenStillPrompts[0]).toContain('INITIAL T0 CLEAN STILL');
+    expect(seenStillPrompts[0]).toContain('no multi-panel grids, no split screens, no diptychs');
     expect(seenStillPrompts[0]).not.toContain('STATIC FALLBACK DIAGRAM');
     expect(seenVideoReqs[0].audio).toBe(false);
     expect(seenVideoReqs[0].resolution).toBe('720p');
@@ -362,6 +363,7 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
     expect(seenStillPrompts).toHaveLength(2);
     expect(seenStillPrompts[0]).toContain('INITIAL T0 CLEAN STILL');
     expect(seenStillPrompts[1]).toContain('STATIC FALLBACK DIAGRAM');
+    expect(seenStillPrompts[1]).toContain('no multi-panel grids, no split screens, no diptychs');
     expect(path.basename(downgradeRes.shotAssets[0].filePath!)).toMatch(/^fallback-/);
   });
 
@@ -469,5 +471,84 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
     );
     expect(res.shotAssets[0].strategy).toBe('ai-still');
     expect(res.shotAssets[0].downgradeReason).toBe('illustrated_style_stock_clip_guard');
+  });
+
+  it('routes valid motion-diagram beats at $0.00 and downgrades colliding/invalid diagrams to ai-still', async () => {
+    const dir = await makeTempDir('ar-motion-diagram-');
+    const bible = makeBibleWithVisualPlan();
+    bible.visualPlan!.beats = [
+      {
+        beatId: '0:0',
+        chapterIndex: 0,
+        clauseText: 'Pressure rises across the containment wall.',
+        spokenAnchor: 'Pressure rises across',
+        visualStrategy: 'motion-diagram',
+        cameraIntent: 'static-diagram',
+        transitionOut: 'cut',
+        estimatedDurationSec: 5,
+        motionDiagram: {
+          kind: 'chamber-and-barrier',
+          title: 'Containment Pressure',
+          zones: [{ id: 'z1', rect: { x: 40, y: 120, w: 900, h: 360 }, tone: 'ambient' }],
+          levels: [
+            {
+              id: 'lv1',
+              x: 120,
+              width: 320,
+              yBase: 420,
+              fillFromFraction: 0.3,
+              fillToFraction: 0.8,
+              maxHeight: 240,
+              tone: 'fluid',
+            },
+          ],
+        },
+        stillPrompt: 'Fallback pressure containment schematic',
+      },
+      {
+        beatId: '0:1',
+        chapterIndex: 0,
+        clauseText: 'Broken diagram falls back cleanly.',
+        spokenAnchor: 'Broken diagram falls',
+        visualStrategy: 'motion-diagram',
+        cameraIntent: 'static-diagram',
+        transitionOut: 'cut',
+        estimatedDurationSec: 4,
+        motionDiagram: {
+          kind: 'chamber-and-barrier',
+          zones: [{ id: 'z1', rect: { x: 40, y: 120, w: 900, h: 360 }, tone: 'ambient' }],
+          callouts: [
+            { text: 'Overlap A', x: 400, y: 260 },
+            { text: 'Overlap B', x: 405, y: 262 },
+          ],
+        },
+        stillPrompt: 'Safe fallback schematic still',
+      },
+    ];
+
+    const generateStillsFn = vi.fn(async (_params: { scenePrompts: string[] }) => {
+      const p = path.join(dir, 'fallback.png');
+      await fs.writeFile(p, Buffer.from('PNG_FALLBACK'));
+      return {
+        imagePaths: [p],
+        promptIndexes: [0],
+        provider: 'openai' as const,
+        model: 'gpt-image-2.5-flare-2026-09-08',
+        costUsd: '0.013000',
+      };
+    });
+
+    const res = await resolveAssetsForVisualPlan(bible, {
+      videoCacheDir: path.join(dir, 'vcache'),
+      stillsCacheDir: path.join(dir, 'scache'),
+      generateStillsFn,
+    });
+
+    expect(generateStillsFn).toHaveBeenCalledTimes(1);
+    expect(res.shotAssets[0].strategy).toBe('motion-diagram');
+    expect(res.shotAssets[0].costUsd).toBe(0);
+    expect(res.shotAssets[0].contentHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(res.shotAssets[1].strategy).toBe('ai-still');
+    expect(res.shotAssets[1].downgradeReason).toContain('motion_diagram_layout_invalid');
   });
 });

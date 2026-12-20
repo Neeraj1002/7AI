@@ -737,6 +737,7 @@ async function run(): Promise<void> {
     { qualityProfileFor },
     { AUDIO_LAYERS, ProductionPlanSchema },
     { parseBriefVisualDirectives, resolveCardCompositeMode },
+    { MotionDiagramSpecSchema, summarizeMotionDiagram, validateMotionDiagramLayout },
     { evaluateExplainerVideo, reviewVideo, runDeterministicChecks, runTechnicalEvidenceChecks },
     { runSurgicalRepairLoop },
     {
@@ -781,6 +782,7 @@ async function run(): Promise<void> {
     import('../src/agents/video-generation/quality-spec'),
     import('../src/agents/video-generation/plan'),
     import('../src/editorial-cards'),
+    import('../src/motion-diagrams'),
     import('../src/agents/video-intelligence'),
     import('../src/agents/repair-controller'),
     import('../src/channel-memory'),
@@ -1630,6 +1632,7 @@ async function run(): Promise<void> {
             ...(b.stockQuery && { stockQuery: b.stockQuery }),
           })),
           editorialCards: beats.map((b) => b.cardSpec ?? null),
+          motionDiagrams: beats.map((b) => b.motionDiagram ?? null),
           focalBoxes: beats.map((b) => b.focalBox ?? null),
           visualPlan: vdRes.visualPlan,
         };
@@ -1727,6 +1730,9 @@ async function run(): Promise<void> {
                 generativeVideoBeats: (bible.visualPlan as { beats: Array<{ visualStrategy: string }> }).beats.filter(
                   (b) => b.visualStrategy === 'generative-video',
                 ).length,
+                motionDiagramBeats: (bible.visualPlan as { beats: Array<{ visualStrategy: string }> }).beats.filter(
+                  (b) => b.visualStrategy === 'motion-diagram',
+                ).length,
                 cacheTelemetry: {
                   totalCacheCreationTokens: planCacheCalls.reduce((s, c) => s + c.cacheCreationTokens, 0),
                   totalCacheReadTokens: planCacheCalls.reduce((s, c) => s + c.cacheReadTokens, 0),
@@ -1749,11 +1755,12 @@ async function run(): Promise<void> {
       chapterIndex: number;
       clauseText: string;
       spokenAnchor: string;
-      visualStrategy: 'generative-video' | 'editorial-card' | 'ai-still' | 'stock-clip';
+      visualStrategy: 'generative-video' | 'editorial-card' | 'motion-diagram' | 'ai-still' | 'stock-clip';
       cameraIntent?: string;
       transitionOut?: string;
       focalBox?: { x0: number; y0: number; x1: number; y1: number };
       cardSpec?: Record<string, unknown>;
+      motionDiagram?: Record<string, unknown>;
       videoPrompt?: string;
       stillPrompt?: string;
       pacingIntent?: string;
@@ -1763,7 +1770,7 @@ async function run(): Promise<void> {
     };
     type PathBShotAsset = {
       beatId: string;
-      strategy: 'generative-video' | 'editorial-card' | 'ai-still' | 'stock-clip';
+      strategy: 'generative-video' | 'editorial-card' | 'motion-diagram' | 'ai-still' | 'stock-clip';
       filePath?: string;
       stillFallbackPath?: string;
       contentHash?: string;
@@ -2027,6 +2034,17 @@ async function run(): Promise<void> {
             asset.strategy === 'editorial-card' && beat.cardSpec
               ? (beat.cardSpec as EditorialCardSpec)
               : null;
+          const parsedDiagram =
+            asset.strategy === 'motion-diagram' && beat.motionDiagram
+              ? MotionDiagramSpecSchema.safeParse(beat.motionDiagram)
+              : null;
+          const diagram = parsedDiagram?.success ? parsedDiagram.data : null;
+          const diagramLayout = diagram
+            ? validateMotionDiagramLayout(diagram, {
+                format: 'long',
+                durationSeconds: item.endSec - item.startSec,
+              })
+            : null;
           const compositeMode = card ? resolveCardCompositeMode(card) : undefined;
           const visualKind =
             asset.strategy === 'generative-video'
@@ -2035,7 +2053,12 @@ async function run(): Promise<void> {
                 ? ('stock-clip' as const)
                 : asset.strategy === 'editorial-card'
                   ? ('editorial-card' as const)
-                  : ('ai-still' as const);
+                  : asset.strategy === 'motion-diagram' && diagram
+                    ? ('motion-diagram' as const)
+                    : ('ai-still' as const);
+          const sceneWords = input.validatedWords.filter(
+            (w) => w.endMs / 1000 >= item.startSec - 0.1 && w.startMs / 1000 <= item.endSec + 0.1,
+          );
           const frameCount = frames[idx];
           const frameStart = runningFrame;
           runningFrame += frameCount;
@@ -2073,7 +2096,8 @@ async function run(): Promise<void> {
             frameCount,
             visualKind,
             assetPath:
-              visualKind === 'editorial-card' && compositeMode === 'standalone'
+              (visualKind === 'editorial-card' && compositeMode === 'standalone') ||
+              visualKind === 'motion-diagram'
                 ? ''
                 : (asset.stillFallbackPath ?? asset.filePath ?? ''),
             ...((visualKind === 'video-clip' || visualKind === 'stock-clip') && asset.filePath
@@ -2085,6 +2109,14 @@ async function run(): Promise<void> {
             ...(beat.focalBox && { focalBox: beat.focalBox }),
             move: cameraIntentToFramingMove(item.cameraIntentOverride ?? beat.cameraIntent, beat.focalBox),
             ...(card && { editorialCard: card, cardCompositeMode: compositeMode }),
+            ...(diagram && {
+              motionDiagram: diagram,
+              ...(diagramLayout?.ok &&
+                diagramLayout.resolvedAdjustments.length > 0 && {
+                  motionDiagramAdjustments: diagramLayout.resolvedAdjustments,
+                }),
+            }),
+            ...(sceneWords.length > 0 && { words: sceneWords }),
             ...(sceneTransitionOut && { transitionOut: sceneTransitionOut }),
             isChapterStart: isFirstInChapter,
             ...(isFirstInChapter && { chapterTransitionIn: transitionIn }),
@@ -2106,6 +2138,7 @@ async function run(): Promise<void> {
           beats: remotionScenes.map((rs, idx) => {
             const beat = expandedTimeline[idx]?.beat;
             const cardSpec = beat?.cardSpec as { kind?: unknown } | undefined;
+            const diagramSpec = rs.motionDiagram;
             return {
               beatId: rs.sceneId,
               chapterIndex: rs.chapterIndex,
@@ -2117,6 +2150,7 @@ async function run(): Promise<void> {
               spokenAnchor: beat?.spokenAnchor,
               sfxHint: beat?.sfxHint,
               ...(typeof cardSpec?.kind === 'string' && { cardKind: cardSpec.kind }),
+              ...(diagramSpec && { motionDiagramKind: diagramSpec.kind }),
             };
           }),
           chapterTransitions,
@@ -2250,6 +2284,10 @@ async function run(): Promise<void> {
               plannedPrompt: beat.stillPrompt ?? beat.videoPrompt ?? beat.clauseText,
               visualKind: rs.visualKind,
               ...(rs.editorialCard && { editorialCard: summarizeEditorialCard(rs.editorialCard) }),
+              ...(rs.motionDiagram && {
+                motionDiagram: summarizeMotionDiagram(rs.motionDiagram),
+                motionDiagramSpec: rs.motionDiagram,
+              }),
               startSec: rs.startSec,
               endSec: rs.endSec,
               matchKind: item.matchKind,
@@ -2316,13 +2354,14 @@ async function run(): Promise<void> {
               frameCount: remotionRes.frameCount,
               sceneCount: remotionScenes.length,
               generativeVideoSecondsUsed: input.generativeVideoSecondsUsed,
+              motionDiagramCount: remotionScenes.filter((s) => s.visualKind === 'motion-diagram').length,
               downgradesCount: input.downgradesCount,
             },
           };
           console.log(
             input.renderOnlyMode
-              ? `[benchmark] video (--render-only, remotion + visualPlan) ok duration=${remotionRes.durationSeconds.toFixed(1)}s beats=${remotionScenes.length} sfxCues=${resolvedSfxCues.length} renderWallMs=${remotionRes.renderDurationMs}ms ($0.0000)`
-              : `[benchmark] video (remotion + VisualDirector/AssetRouter) ok duration=${remotionRes.durationSeconds.toFixed(1)}s beats=${remotionScenes.length} genVideoSec=${input.generativeVideoSecondsUsed}s (${stages.video.durationMs}ms, $${stageUsd.toFixed(4)})`,
+              ? `[benchmark] video (--render-only, remotion + visualPlan) ok duration=${remotionRes.durationSeconds.toFixed(1)}s beats=${remotionScenes.length} diagrams=${remotionScenes.filter((s) => s.visualKind === 'motion-diagram').length} sfxCues=${resolvedSfxCues.length} renderWallMs=${remotionRes.renderDurationMs}ms ($0.0000)`
+              : `[benchmark] video (remotion + VisualDirector/AssetRouter) ok duration=${remotionRes.durationSeconds.toFixed(1)}s beats=${remotionScenes.length} diagrams=${remotionScenes.filter((s) => s.visualKind === 'motion-diagram').length} genVideoSec=${input.generativeVideoSecondsUsed}s (${stages.video.durationMs}ms, $${stageUsd.toFixed(4)})`,
           );
           await persistState();
         }
@@ -2351,7 +2390,15 @@ async function run(): Promise<void> {
           transcriptJsonPath?: string;
           plan?: Record<string, unknown>;
         } | undefined;
-        if (!savedVideo?.sceneMappingPath || !savedVideo?.transcriptJsonPath) {
+        const manifestDir = opts.manifest
+          ? path.dirname(path.isAbsolute(opts.manifest) ? opts.manifest : path.resolve(process.cwd(), opts.manifest))
+          : undefined;
+        const hasBibleRenderedAssets = Boolean(
+          bible.visualPlan &&
+            Array.isArray((bible.renderedAssets as { shotAssets?: unknown[] } | undefined)?.shotAssets) &&
+            manifestDir,
+        );
+        if ((!savedVideo?.sceneMappingPath || !savedVideo?.transcriptJsonPath) && !(opts.renderOnly && hasBibleRenderedAssets)) {
           throw new Error('Checkpoint is missing saved video.sceneMappingPath or video.transcriptJsonPath for --render-only replay');
         }
 
@@ -2372,37 +2419,45 @@ async function run(): Promise<void> {
           }
         };
 
-        const savedMappingPath = await resolveAsset(savedVideo.sceneMappingPath);
-        const savedTranscriptPath = await resolveAsset(savedVideo.transcriptJsonPath);
-        const savedVideoDir = path.dirname(savedMappingPath);
+        const savedMappingPath = savedVideo?.sceneMappingPath ? await resolveAsset(savedVideo.sceneMappingPath) : undefined;
+        const savedVideoDir = savedMappingPath ? path.dirname(savedMappingPath) : manifestDir!;
+        const savedTranscriptPath = savedVideo?.transcriptJsonPath
+          ? await resolveAsset(savedVideo.transcriptJsonPath)
+          : await resolveAsset(path.join(savedVideoDir, '1.transcript.json'));
         const narrationAudioPath = await resolveAsset(path.join(savedVideoDir, 'work', 'narration-repair.mp3')).catch(
           () => resolveAsset(path.join(savedVideoDir, 'work', 'narration-1.mp3')),
         );
 
-        const savedMapping = JSON.parse(await fs.readFile(savedMappingPath, 'utf8')) as {
-          fps?: number;
-          silenceWindows?: Array<{ startSec: number; endSec: number }>;
-          scenes: Array<{
-            sceneId: string;
-            chapterIndex: number;
-            startSec: number;
-            endSec: number;
-            frameStart: number;
-            frameEndExclusive: number;
-            visualKind?: 'ai-still' | 'stock-clip' | 'editorial-card' | 'video-clip';
-            imagePath: string;
-            videoClipPath?: string;
-            [key: string]: unknown;
-          }>;
-        };
+        const savedMapping = savedMappingPath
+          ? (JSON.parse(await fs.readFile(savedMappingPath, 'utf8')) as {
+              fps?: number;
+              silenceWindows?: Array<{ startSec: number; endSec: number }>;
+              scenes: Array<{
+                sceneId: string;
+                chapterIndex: number;
+                startSec: number;
+                endSec: number;
+                frameStart: number;
+                frameEndExclusive: number;
+                visualKind?: 'ai-still' | 'stock-clip' | 'editorial-card' | 'motion-diagram' | 'video-clip';
+                motionDiagramSpec?: Record<string, unknown>;
+                imagePath: string;
+                videoClipPath?: string;
+                [key: string]: unknown;
+              }>;
+            })
+          : { scenes: [] };
         const transcriptRaw = JSON.parse(await fs.readFile(savedTranscriptPath, 'utf8')) as {
           audioDurationSeconds?: number;
           segments?: Array<{ text: string; startMs: number; endMs: number }>;
         };
         const words = transcriptRaw.segments ?? [];
+        const rawSegmentsMeta = (bible.renderedAssets as { narrationSegments?: Array<{ chapterIndex?: number; title?: string; startSec: number; endSec: number }> } | undefined)?.narrationSegments;
         const narrationDurationSeconds =
-          Number(savedVideo.narrationSeconds ?? transcriptRaw.audioDurationSeconds ?? 0) ||
-          (savedVideo.chapterTimings?.[savedVideo.chapterTimings.length - 1]?.endSec ?? targetSeconds);
+          Number(savedVideo?.narrationSeconds ?? transcriptRaw.audioDurationSeconds ?? 0) ||
+          (savedVideo?.chapterTimings?.[savedVideo.chapterTimings.length - 1]?.endSec ??
+            rawSegmentsMeta?.[rawSegmentsMeta.length - 1]?.endSec ??
+            targetSeconds);
         const totalDurationSec = narrationDurationSeconds + END_TAIL_SECONDS;
 
         const { srt, cues: srtCues } = buildSrtFromScript(scriptOutput.scriptText, words);
@@ -2411,11 +2466,13 @@ async function run(): Promise<void> {
 
         const basePlan = activePlan as {
           editorialCards?: Array<Record<string, unknown> | null>;
+          motionDiagrams?: Array<Record<string, unknown> | null>;
         };
-        const replayPlanRaw = (savedVideo.plan ?? activePlan) as {
+        const replayPlanRaw = (savedVideo?.plan ?? activePlan) as {
           audioLayer?: string;
           chapterTransitions?: Array<'hard-cut' | 'dip-to-black' | 'cross-dissolve'>;
           editorialCards?: Array<Record<string, unknown> | null>;
+          motionDiagrams?: Array<Record<string, unknown> | null>;
           focalBoxes?: Array<{ x0: number; y0: number; x1: number; y1: number } | null>;
           sceneMeanings?: { scenes?: Array<{ purpose?: string; narrationSpan?: { chapterIndex: number } }> };
           sceneRequirements?: Array<{ editorialRole?: string; textMode?: 'none' | 'generated' | 'overlay'; exactText?: string; disclosureOffsetMs?: number }>;
@@ -2431,6 +2488,12 @@ async function run(): Promise<void> {
             basePlan.editorialCards.length === replayPlanRaw.editorialCards.length
               ? basePlan.editorialCards
               : replayPlanRaw.editorialCards,
+          motionDiagrams:
+            basePlan.motionDiagrams &&
+            replayPlanRaw.motionDiagrams &&
+            basePlan.motionDiagrams.length === replayPlanRaw.motionDiagrams.length
+              ? basePlan.motionDiagrams
+              : replayPlanRaw.motionDiagrams,
         };
 
         const renderedAssetsRaw = bible.renderedAssets as
@@ -2480,10 +2543,20 @@ async function run(): Promise<void> {
           );
           const resolvedChunks = (
             await Promise.all(
-              (savedVideo.chunkPaths ?? []).map(async (p) => resolveAsset(p).catch(() => null)),
+              (savedVideo?.chunkPaths ?? []).map(async (p) => resolveAsset(p).catch(() => null)),
             )
           ).filter((p): p is string => Boolean(p));
-          const normalizedChapters = (savedVideo.chapterTimings ?? []).map((ct, ci) => ({
+          const fallbackChaptersMeta = (renderedAssetsRaw.narrationSegments ?? []) as Array<{
+            chapterIndex?: number;
+            title?: string;
+            startSec: number;
+            endSec: number;
+          }>;
+          const rawChapters =
+            savedVideo?.chapterTimings && savedVideo.chapterTimings.length > 0
+              ? savedVideo.chapterTimings
+              : fallbackChaptersMeta;
+          const normalizedChapters = rawChapters.map((ct, ci) => ({
             chapterIndex: ct.chapterIndex ?? ci,
             title: ct.title ?? scriptOutput.chapters[ci]?.title ?? `Chapter ${ci + 1}`,
             startSec: ct.startSec,
@@ -2521,7 +2594,7 @@ async function run(): Promise<void> {
           };
 
           if (opts.repairExisting) {
-            const existingMp4Path = savedVideo.videoPath ? await resolveAsset(savedVideo.videoPath) : path.join(savedVideoDir, 'output.mp4');
+            const existingMp4Path = savedVideo?.videoPath ? await resolveAsset(savedVideo.videoPath) : path.join(savedVideoDir, 'output.mp4');
             const selectedTtsProvider: 'openai' | 'elevenlabs' =
               opts.ttsProvider ?? (env.ELEVENLABS_API_KEY && !opts.stub ? 'elevenlabs' : 'openai');
             const selectedTranscriptionProvider: 'openai' | 'elevenlabs' =
@@ -2544,12 +2617,12 @@ async function run(): Promise<void> {
               subtitlesPath,
               durationSeconds: totalDurationSec,
               narrationSeconds: narrationDurationSeconds,
-              ...(savedVideo.measuredWordsPerMinute !== undefined && {
+              ...(savedVideo?.measuredWordsPerMinute !== undefined && {
                 measuredWordsPerMinute: savedVideo.measuredWordsPerMinute,
               }),
               chapterTimings: normalizedChapters,
               ...(resolvedChunkPaths.length > 0 && { chunkPaths: resolvedChunkPaths }),
-              sceneMappingPath: savedMappingPath,
+              ...(savedMappingPath && { sceneMappingPath: savedMappingPath }),
               transcriptJsonPath: savedTranscriptPath,
               plan: replayPlan,
             };
@@ -2583,7 +2656,7 @@ async function run(): Promise<void> {
               stageCostUsd: 0,
               generativeVideoSecondsUsed: genSecUsed,
               downgradesCount: 0,
-              measuredWordsPerMinute: savedVideo.measuredWordsPerMinute,
+              measuredWordsPerMinute: savedVideo?.measuredWordsPerMinute,
             });
           }
         } else {
@@ -2594,7 +2667,7 @@ async function run(): Promise<void> {
         );
         const frames = allocateSceneFrames(endSecs, fps);
 
-        const chapterTimings = savedVideo.chapterTimings ?? [];
+        const chapterTimings = savedVideo?.chapterTimings ?? [];
         const silenceWindows = savedMapping.silenceWindows?.map((w) => ({ ...w, fadeSec: 0.35 })) ?? [];
         if (silenceWindows.length === 0 && chapterTimings.length > 1) {
           for (let ci = 1; ci < chapterTimings.length; ci += 1) {
@@ -2618,7 +2691,9 @@ async function run(): Promise<void> {
             const card = (replayPlan.editorialCards?.[idx] ?? null) as EditorialCardSpec | null;
             const compositeMode = card ? resolveCardCompositeMode(card) : undefined;
             const isStandalone = Boolean(card && compositeMode === 'standalone');
-            if (isStandalone) return '';
+            const rawDiag = ms.motionDiagramSpec ?? replayPlan.motionDiagrams?.[idx] ?? null;
+            const hasDiagram = Boolean(rawDiag && MotionDiagramSpecSchema.safeParse(rawDiag).success);
+            if (isStandalone || hasDiagram) return '';
             const primary =
               typeof ms.videoClipPath === 'string' && ms.videoClipPath && !ms.imagePath
                 ? ms.videoClipPath
@@ -2654,9 +2729,12 @@ async function run(): Promise<void> {
               ? (replayPlan.chapterTransitions?.[ms.chapterIndex + 1] ?? 'dip-to-black')
               : 'hard-cut';
 
-          const isStandalone = Boolean(card && compositeMode === 'standalone');
+          const rawDiag = ms.motionDiagramSpec ?? replayPlan.motionDiagrams?.[idx] ?? null;
+          const parsedDiag = rawDiag ? MotionDiagramSpecSchema.safeParse(rawDiag) : null;
+          const diagram = parsedDiag?.success ? parsedDiag.data : null;
+          const isStandalone = Boolean(card && compositeMode === 'standalone') || Boolean(diagram);
           const resolvedAssetPath = resolvedAssetPaths[idx];
-          const visualKind = ms.visualKind ?? (isStandalone ? 'editorial-card' : 'ai-still');
+          const visualKind = ms.visualKind ?? (diagram ? 'motion-diagram' : isStandalone ? 'editorial-card' : 'ai-still');
           const frameCount = frames[idx];
           const frameStart = runningFrame;
           runningFrame += frameCount;
@@ -2679,6 +2757,7 @@ async function run(): Promise<void> {
             move,
             ...(framingHint?.disclosureOffsetMs !== undefined && { disclosureOffsetMs: framingHint.disclosureOffsetMs }),
             ...(card && { editorialCard: card, cardCompositeMode: compositeMode }),
+            ...(diagram && { motionDiagram: diagram }),
             isChapterStart: isFirstInChapter,
             ...(isFirstInChapter && { chapterTransitionIn: transitionIn }),
             ...(isLastInChapter && { chapterTransitionOut: transitionOut }),
@@ -2766,7 +2845,7 @@ async function run(): Promise<void> {
           subtitlesPath,
           durationSeconds: remotionRes.durationSeconds,
           narrationSeconds: narrationDurationSeconds,
-          measuredWordsPerMinute: savedVideo.measuredWordsPerMinute,
+          measuredWordsPerMinute: savedVideo?.measuredWordsPerMinute,
           chapterTimings,
           sceneMappingPath: replayMappingPath,
           transcriptJsonPath: savedTranscriptPath,
@@ -3080,7 +3159,7 @@ async function run(): Promise<void> {
 
       if (bible.visualPlan) {
         if (!opts.stub && !opts.renderOnly) {
-          assertWithinCap(0.30);
+          assertWithinCap(0.05);
         }
         let criticRes: Awaited<ReturnType<typeof evaluateExplainerVideo>>;
         if (opts.repairExisting && opts.verdictFrom) {

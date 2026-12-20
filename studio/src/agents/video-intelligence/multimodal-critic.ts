@@ -11,6 +11,7 @@ import { MAX_GEMINI_FILE_BYTES, type LLMResponse, type RetryGuard } from '../../
 import type { TranscriptSegment } from '../../media';
 import { buildMultimodalVideoCriticPrompt, buildReferenceTelemetryPrompt } from '../../prompts/system-prompts';
 import { summarizeEditorialCard } from '../video-generation/scene-mapping';
+import { MotionDiagramSpecSchema, summarizeMotionDiagram } from '../../motion-diagrams';
 import { audioTimelineProblem, probeAudioTimeline } from '../video-generation/audio-guards';
 import { measureIntegratedLufs } from '../video-generation/audio-mix';
 import { qualityProfileFor } from '../video-generation/quality-spec';
@@ -137,6 +138,14 @@ function summarizeBeatExpectedVisual(beat: VisualPlanBeat): string {
     } catch {
       return `[EDITORIAL CARD] ${JSON.stringify(beat.cardSpec).slice(0, 180)}`;
     }
+  }
+  if (beat.visualStrategy === 'motion-diagram' && beat.motionDiagram) {
+    const parsed = MotionDiagramSpecSchema.safeParse(beat.motionDiagram);
+    if (parsed.success) {
+      const summary = summarizeMotionDiagram(parsed.data);
+      return `[MOTION DIAGRAM: ${summary.kind} (${summary.tone})] ${summary.summary}`;
+    }
+    return `[MOTION DIAGRAM] ${JSON.stringify(beat.motionDiagram).slice(0, 180)}`;
   }
   if (beat.visualStrategy === 'generative-video') {
     return `[GENERATIVE VIDEO: ${beat.videoMode ?? 'text-to-video'}] ${beat.videoPrompt ?? beat.stillPrompt ?? beat.clauseText}`;

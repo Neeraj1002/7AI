@@ -750,4 +750,210 @@ describe('Surgical Self-Healing Loop (P3-T2)', () => {
     expect(seenPrompts[0]).toContain('clean crisp dashed reference lines');
     expect(res.bible.visualPlan?.beats[12].transitionOut).toBe('cut');
   });
+
+  it('repairs motion-diagram beats via targeted VisualDirector redirection and falls back to ai-still if defect repeats', async () => {
+    const { bible } = make20BeatBible();
+    bible.visualPlan!.beats[15] = {
+      beatId: '0:15',
+      chapterIndex: 1,
+      clauseText: 'Gate closes against surge.',
+      spokenAnchor: 'Gate closes against',
+      visualStrategy: 'motion-diagram',
+      motionDiagram: {
+        kind: 'chamber-and-barrier',
+        zones: [{ id: 'z1', rect: { x: 40, y: 120, w: 900, h: 360 }, tone: 'ambient' }],
+      },
+      stillPrompt: 'Fallback gate diagram',
+      estimatedDurationSec: 4.5,
+    };
+
+    const generateStillsFn = vi.fn(async (): Promise<GeneratedStillsResult> => {
+      const p = path.join(tmpDir, 'diag-fallback-still.png');
+      await fs.writeFile(p, Buffer.from('fallback-png'));
+      return {
+        imagePaths: [p],
+        provider: 'openai',
+        model: 'gpt-image-1',
+        costUsd: '0.013000',
+        promptIndexes: [0],
+      };
+    });
+
+    const repairMotionDiagramFn = vi.fn(async () => ({
+      ok: true as const,
+      motionDiagram: {
+        kind: 'chamber-and-barrier',
+        title: 'Fixed Gate Direction',
+        zones: [{ id: 'z1', rect: { x: 40, y: 120, w: 900, h: 360 }, tone: 'ambient' }],
+      },
+      costUsd: 0.005,
+      summary: 're-directed chamber-and-barrier',
+    }));
+
+    let evalRound = 0;
+    const renderAndCritiqueFn = vi.fn(async (): Promise<RenderAndCritiqueResult> => {
+      evalRound += 1;
+      if (evalRound === 1) {
+        // Defect repeats on round 1 -> round 2 must downgrade to ai-still!
+        return {
+          mp4Path: '/tmp/out-diag-r1.mp4',
+          verdict: {
+            verdict: 'surgical_fix',
+            overallPass: false,
+            rationale: 'Still wrong direction',
+            defects: [
+              {
+                beatId: '0:15',
+                chapterIndex: 1,
+                timestampSec: 60,
+                category: 'diagram_direction',
+                severity: 'blocking',
+                repairTarget: 'card',
+                detail: 'Gate still moves wrong direction.',
+                fixGuidance: 'Reverse barrier closing angle.',
+              },
+            ],
+            evaluatedAt: '2026-12-20T00:01:00.000Z',
+          },
+          criticCostUsd: 0.02,
+        };
+      }
+      return {
+        mp4Path: '/tmp/out-diag-r2.mp4',
+        verdict: makePassVerdict(9),
+        criticCostUsd: 0.02,
+      };
+    });
+
+    const res = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRunCostUsd: 1.5,
+      priorSpentUsd: 0.1,
+      repairMotionDiagramFn,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-diag-r0.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Diagram defect on beat 0:15',
+          defects: [
+            {
+              beatId: '0:15',
+              chapterIndex: 1,
+              timestampSec: 60,
+              category: 'diagram_direction',
+              severity: 'blocking',
+              repairTarget: 'card',
+              detail: 'Barrier opens instead of closing.',
+              fixGuidance: 'Close barrier from 0 to 1.',
+            },
+          ],
+          evaluatedAt: '2026-12-20T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn: vi.fn() },
+    });
+
+    expect(res.status).toBe('repaired_and_passed');
+    expect(repairMotionDiagramFn).toHaveBeenCalledTimes(1);
+    expect(generateStillsFn).toHaveBeenCalledTimes(1);
+    expect(res.bible.visualPlan?.beats[15].visualStrategy).toBe('ai-still');
+  });
+
+  it('downgrades repeat-failing generative-video beat to ai-still on Round 2 instead of repeating clip regen', async () => {
+    const { bible } = make20BeatBible();
+    const generateVideoClipFn = vi.fn(async (req: { durationSec?: number }) => {
+      const p = path.join(tmpDir, 'veo-repeat.mp4');
+      await fs.writeFile(p, Buffer.from('veo-repeat-mp4'));
+      return {
+        videoPath: p,
+        provider: 'fal' as const,
+        model: 'fal-ai/veo3.1/lite',
+        modelKey: 'veo-lite' as const,
+        durationSec: req.durationSec ?? 4,
+        resolution: '720p' as const,
+        audio: false,
+        costUsd: '0.120000',
+        cached: false,
+        contentHash: 'veo-repeat',
+      };
+    });
+    const generateStillsFn = vi.fn(async () => {
+      const p = path.join(tmpDir, 'downgraded-still.png');
+      await fs.writeFile(p, Buffer.from('downgraded-still-png'));
+      return {
+        imagePaths: [p],
+        provider: 'openai' as const,
+        model: 'gpt-image-2.5-flare-2026-09-08',
+        costUsd: '0.013000',
+        promptIndexes: [0],
+      };
+    });
+
+    let evalRound = 0;
+    const renderAndCritiqueFn = vi.fn(async (): Promise<RenderAndCritiqueResult> => {
+      evalRound += 1;
+      if (evalRound === 1) {
+        return {
+          mp4Path: '/tmp/out-clip-r1.mp4',
+          verdict: {
+            verdict: 'surgical_fix',
+            overallPass: false,
+            rationale: 'Clip 0:3 still shows hallucinated overlay.',
+            defects: [
+              {
+                beatId: '0:3',
+                chapterIndex: 0,
+                timestampSec: 12,
+                category: 'visual_physics_error',
+                severity: 'blocking',
+                repairTarget: 'video_clip',
+                detail: 'Veo clip still renders impossible airborne water trajectory.',
+                fixGuidance: 'Replace with a clean side-elevation architectural still.',
+              },
+            ],
+            evaluatedAt: '2026-12-20T00:01:00.000Z',
+          },
+          criticCostUsd: 0.02,
+        };
+      }
+      return {
+        mp4Path: '/tmp/out-clip-r2.mp4',
+        verdict: makePassVerdict(9),
+        criticCostUsd: 0.02,
+      };
+    });
+
+    const res = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRunCostUsd: 2.0,
+      priorSpentUsd: 0.1,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-clip-r0.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Clip 0:3 broken physics',
+          defects: [
+            {
+              beatId: '0:3',
+              chapterIndex: 0,
+              timestampSec: 12,
+              category: 'visual_physics_error',
+              severity: 'blocking',
+              repairTarget: 'video_clip',
+              detail: 'Impossible airborne arc.',
+              fixGuidance: 'Show sluice gates raised horizontally.',
+            },
+          ],
+          evaluatedAt: '2026-12-20T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn },
+    });
+
+    expect(res.status).toBe('repaired_and_passed');
+    expect(generateVideoClipFn).toHaveBeenCalledTimes(1);
+    expect(generateStillsFn).toHaveBeenCalledTimes(1);
+    expect(res.bible.visualPlan?.beats[3].visualStrategy).toBe('ai-still');
+    expect(res.bible.visualPlan?.beats[3].cameraIntent).toBe('push-in');
+  });
 });

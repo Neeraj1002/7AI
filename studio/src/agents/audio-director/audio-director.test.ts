@@ -348,4 +348,54 @@ describe('AudioDirector (P2-T3)', () => {
     expect(bespoke?.filePath).toBeUndefined();
     expect(bespoke?.prompt).toContain('foghorn');
   });
+
+  it('schedules curated library SFX cues at $0.00 for motion-diagram primitives', () => {
+    const cues = scheduleSpeechAwareSfxCues({
+      words: [],
+      presetKey: 'explainer',
+      seed: 'diagram-sfx-test',
+      beats: [
+        {
+          beatId: '0:0',
+          chapterIndex: 0,
+          startSec: 1.0,
+          endSec: 6.0,
+          visualStrategy: 'motion-diagram',
+          motionDiagramKind: 'dynamic-chart',
+          spokenAnchor: 'peak rate rises',
+        },
+        {
+          beatId: '0:1',
+          chapterIndex: 0,
+          startSec: 9.0,
+          endSec: 14.0,
+          visualStrategy: 'motion-diagram',
+          motionDiagramKind: 'chamber-and-barrier',
+          spokenAnchor: 'gate barrier closes',
+        },
+        {
+          beatId: '0:2',
+          chapterIndex: 1,
+          startSec: 17.0,
+          endSec: 23.0,
+          visualStrategy: 'motion-diagram',
+          motionDiagramKind: 'sequenced-matrix',
+          spokenAnchor: 'tradeoff matrix',
+        },
+      ],
+      chapterTransitions: [{ chapterIndex: 0, startSec: 0 }],
+      totalDurationSec: 60,
+    });
+
+    const chartCue = cues.find((c) => c.reason.includes('dynamic-chart'));
+    const mechCue = cues.find((c) => c.reason.includes('chamber-and-barrier'));
+    const matrixCue = cues.find((c) => c.reason.includes('sequenced-matrix'));
+
+    expect(chartCue?.source).toBe('library');
+    expect(chartCue?.assetId).toBe('exp-chart-pop-01');
+    expect(mechCue?.source).toBe('library');
+    expect(mechCue?.kind).toBe('mechanism');
+    expect(matrixCue?.source).toBe('library');
+    expect(matrixCue?.assetId).toBe('exp-paper-slide-01');
+  });
 });

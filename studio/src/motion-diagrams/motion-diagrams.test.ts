@@ -1,0 +1,242 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildMotionDiagramPromptSpec,
+  MOTION_DIAGRAM_KINDS,
+  MotionDiagramSpecSchema,
+  resolveMotionDiagramTheme,
+  summarizeMotionDiagram,
+  validateMotionDiagramLayout,
+  type MotionDiagramSpec,
+} from './index';
+import { FOUR_DOMAIN_STRESS_FIXTURES } from './__fixtures__/four-domain-stress';
+
+describe('MotionDiagram contracts, 4-domain stress suite & layout.ts geometry guards', () => {
+  it('validates all 4-domain stress fixtures against Zod and layout rules with phone360Px >= 8.0', () => {
+    const seenKinds = new Set<string>();
+    const seenDomains = new Set<string>();
+
+    for (const fixture of FOUR_DOMAIN_STRESS_FIXTURES) {
+      seenKinds.add(fixture.diagram.kind);
+      seenDomains.add(fixture.domain);
+
+      const parsed = MotionDiagramSpecSchema.safeParse(fixture.diagram);
+      expect(parsed.success, `Zod failed for ${fixture.id}`).toBe(true);
+
+      const layout = validateMotionDiagramLayout(fixture.diagram, {
+        format: 'long',
+        durationSeconds: fixture.expectedDurationSec,
+        captionsEnabled: false,
+      });
+      expect(layout.ok, `Layout failed for ${fixture.id}: ${layout.ok ? '' : layout.reason}`).toBe(true);
+      if (layout.ok) {
+        expect(layout.phone360Px).toBeGreaterThanOrEqual(8.0);
+        expect(layout.boundingBoxes.length).toBeGreaterThanOrEqual(1);
+      }
+
+      const summary = summarizeMotionDiagram(fixture.diagram);
+      expect(summary.kind).toBe(fixture.diagram.kind);
+      expect(summary.summary.length).toBeGreaterThan(8);
+    }
+
+    expect(seenDomains.size).toBe(4);
+    for (const kind of MOTION_DIAGRAM_KINDS) {
+      expect(seenKinds.has(kind)).toBe(true);
+    }
+  });
+
+  it('nudges a threshold label deterministically when one slot hits a structural barrier and rejects when trapped', () => {
+    // Place an obstacle right above the threshold right-anchor so initial slot collides,
+    // while the alternate slot below the threshold line is open -> succeeds with resolvedAdjustments!
+    const nudgeable: MotionDiagramSpec = {
+      kind: 'chamber-and-barrier',
+      title: 'Bounded Nudge Check',
+      zones: [{ id: 'bg', rect: { x: 40, y: 80, w: 920, h: 400 }, tone: 'ambient' }],
+      levels: [
+        {
+          id: 'lv1',
+          x: 120,
+          width: 480,
+          yBase: 430,
+          fillFromFraction: 0.4,
+          fillToFraction: 0.75,
+          maxHeight: 260,
+          threshold: { yFraction: 0.5, label: 'Target Datum', tone: 'danger' },
+          tone: 'fluid',
+        },
+      ],
+      barriers: [
+        {
+          id: 'upper-block',
+          x: 420,
+          y: 235,
+          width: 190,
+          height: 55,
+          motion: 'fixed',
+          fromValue: 0,
+          toValue: 0,
+          startAt: 0,
+          endAt: 1,
+          tone: 'structure',
+        },
+      ],
+    };
+
+    const nudged = validateMotionDiagramLayout(nudgeable, { format: 'long', durationSeconds: 5 });
+    expect(nudged.ok).toBe(true);
+    if (nudged.ok) {
+      expect(nudged.resolvedAdjustments.length).toBe(1);
+      expect(nudged.resolvedAdjustments[0].kind).toBe('threshold-nudge');
+    }
+
+    // Now place a massive opaque barrier covering every candidate threshold label anchor -> MUST reject!
+    const trapped: MotionDiagramSpec = {
+      kind: 'chamber-and-barrier',
+      title: 'Trapped Datum Check',
+      zones: [{ id: 'bg', rect: { x: 40, y: 80, w: 920, h: 400 }, tone: 'ambient' }],
+      levels: [
+        {
+          id: 'lv1',
+          x: 200,
+          width: 300,
+          yBase: 400,
+          fillFromFraction: 0.3,
+          fillToFraction: 0.8,
+          maxHeight: 240,
+          threshold: { yFraction: 0.5, label: 'Blocked Datum', tone: 'danger' },
+          tone: 'fluid',
+        },
+      ],
+      barriers: [
+        {
+          id: 'huge-wall',
+          x: 150,
+          y: 120,
+          width: 450,
+          height: 300,
+          motion: 'fixed',
+          fromValue: 0,
+          toValue: 0,
+          startAt: 0,
+          endAt: 1,
+          tone: 'structure',
+        },
+      ],
+    };
+
+    const rejected = validateMotionDiagramLayout(trapped, { format: 'long', durationSeconds: 5 });
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) {
+      expect(rejected.reason).toContain('collides with structural obstacle');
+    }
+  });
+
+  it('rejects colliding callouts, oversized dwell violations, and labels inside bottomControlBand', () => {
+    const collidingCallouts: MotionDiagramSpec = {
+      kind: 'chamber-and-barrier',
+      zones: [{ id: 'z1', rect: { x: 50, y: 80, w: 900, h: 400 }, tone: 'ambient' }],
+      callouts: [
+        { text: 'Callout Alpha', x: 400, y: 260 },
+        { text: 'Callout Beta', x: 410, y: 262 },
+      ],
+    };
+    const colRes = validateMotionDiagramLayout(collidingCallouts, { format: 'long', durationSeconds: 5 });
+    expect(colRes.ok).toBe(false);
+    if (!colRes.ok) {
+      expect(colRes.reason).toContain('Overlapping motion-diagram labels');
+    }
+
+    const denseShortBeat: MotionDiagramSpec = {
+      kind: 'sequenced-matrix',
+      title: 'Dense Matrix Exceeding Short Beat Reading Speed',
+      variant: 'comparison-table',
+      columns: [
+        { id: 'c1', label: 'Option One' },
+        { id: 'c2', label: 'Option Two' },
+      ],
+      rows: [
+        {
+          label: 'First Dimension Analysis',
+          revealAt: 0.2,
+          cells: [
+            { text: 'Detailed technical description exceeding quick glance budget' },
+            { text: 'Alternative detailed description with multiple clauses' },
+          ],
+        },
+        {
+          label: 'Second Dimension Analysis',
+          revealAt: 0.6,
+          cells: [
+            { text: 'More prose requiring several seconds of reading' },
+            { text: 'Additional dense prose cell content here' },
+          ],
+        },
+      ],
+    };
+    const dwellRes = validateMotionDiagramLayout(denseShortBeat, { format: 'long', durationSeconds: 3.0 });
+    expect(dwellRes.ok).toBe(false);
+    if (!dwellRes.ok) {
+      expect(dwellRes.reason).toContain('below minimum readable');
+    }
+
+    const bottomControlHit: MotionDiagramSpec = {
+      kind: 'chamber-and-barrier',
+      zones: [{ id: 'z1', rect: { x: 50, y: 80, w: 900, h: 400 }, tone: 'ambient' }],
+      callouts: [{ text: 'Bottom Edge Label', x: 500, y: 556 }],
+    };
+    const bottomRes = validateMotionDiagramLayout(bottomControlHit, { format: 'long', durationSeconds: 4 });
+    expect(bottomRes.ok).toBe(false);
+    if (!bottomRes.ok) {
+      expect(bottomRes.reason).toContain('player control safe zone');
+    }
+  });
+
+  it('rejects broken references and mismatched mode payloads in MotionDiagramSpecSchema', () => {
+    const badEdge = MotionDiagramSpecSchema.safeParse({
+      kind: 'system-flow',
+      layout: 'horizontal',
+      nodes: [
+        { id: 'a', label: 'Node A', shape: 'rect' },
+        { id: 'b', label: 'Node B', shape: 'rect' },
+      ],
+      edges: [{ from: 'a', to: 'missing', flowActiveFrom: 0, flowActiveTo: 1 }],
+    });
+    expect(badEdge.success).toBe(false);
+
+    const badMatrix = MotionDiagramSpecSchema.safeParse({
+      kind: 'sequenced-matrix',
+      variant: 'tradeoff-rows',
+      columns: [
+        { id: 'c1', label: 'Col 1' },
+        { id: 'c2', label: 'Col 2' },
+      ],
+      rows: [
+        { label: 'Row 1', revealAt: 0.2, cells: [{ text: 'Only one cell' }] },
+        { label: 'Row 2', revealAt: 0.6, cells: [{ text: 'A' }, { text: 'B' }] },
+      ],
+    });
+    expect(badMatrix.success).toBe(false);
+
+    const badChartMode = MotionDiagramSpecSchema.safeParse({
+      kind: 'dynamic-chart',
+      mode: 'animated-curve',
+      columns: [{ label: 'Wrong field', segments: [{ label: 'S', fromValue: 0, toValue: 1, tone: 'fluid', revealAt: 0 }] }],
+    });
+    expect(badChartMode.success).toBe(false);
+  });
+
+  it('maintains 1:1 schema-prompt parity and dark/light tone theme tokens without channel literals', () => {
+    const specText = buildMotionDiagramPromptSpec('long');
+    for (const kind of MOTION_DIAGRAM_KINDS) {
+      expect(specText).toContain(`"${kind}"`);
+    }
+    expect(specText).toContain('1000');
+    expect(specText).toContain('562');
+    expect(specText).not.toMatch(/mexico|tenochtitlan|netherlands|dutch|panama|polder|dike/i);
+
+    const light = resolveMotionDiagramTheme('light');
+    const dark = resolveMotionDiagramTheme('dark');
+    expect(light.palette.bg).toBe('#F6F2E9');
+    expect(dark.palette.bg).toBe('#111827');
+    expect(dark.palette.text).toBe('#E2E8F0');
+  });
+});

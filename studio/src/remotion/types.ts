@@ -8,6 +8,8 @@ import type {
   EditorialCardPalette,
   EditorialCardSpec,
 } from '../editorial-cards/types';
+import type { MotionDiagramLayoutAdjustment } from '../motion-diagrams/layout';
+import type { MotionDiagramSpec } from '../motion-diagrams/types';
 
 export const REMOTION_VIDEO_WIDTH = 1920;
 export const REMOTION_VIDEO_HEIGHT = 1080;
@@ -74,6 +76,8 @@ export type ExplainerSceneInput = {
   disclosureOffsetMs?: number;
   editorialCard?: EditorialCardSpec | null;
   cardCompositeMode?: CardCompositeMode;
+  motionDiagram?: MotionDiagramSpec | null;
+  motionDiagramAdjustments?: MotionDiagramLayoutAdjustment[];
   words?: ExplainerWordTiming[];
   isChapterStart?: boolean;
   transitionOut?: 'cut' | 'cross-dissolve' | 'dip-to-black';

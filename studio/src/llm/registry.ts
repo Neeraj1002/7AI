@@ -241,7 +241,7 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     provider: "anthropic",
     model: "claude-sonnet-5-5",
     label: "Visual Director",
-    maxOutputTokens: 16_000,
+    maxOutputTokens: 32_000,
     reasoning: "adaptive",
     cacheSystem: true,
   },

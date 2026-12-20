@@ -8,7 +8,7 @@ import { defineConfig } from 'vitest/config';
 // footgun, not a hypothetical one.
 export default defineConfig({
   test: {
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
     exclude: ['dist/**', 'node_modules/**'],
     // Sprint 5 Task 8: tests never probe real provider accounts.
     env: { PREFLIGHT_DISABLED: '1' },

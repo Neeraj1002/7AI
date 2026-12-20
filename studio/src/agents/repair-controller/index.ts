@@ -23,6 +23,9 @@ import { applyAssetRouterResultToBible, resolveAssetsForVisualPlan, type AssetRo
 import { applyAudioDirectionToBible, planAudioDirection } from '../audio-director';
 import type { ScriptChapter } from '../script-generation/long-form';
 import { narrateChapters } from '../video-generation/long-narration';
+import { numberTokenToSpokenEnglish } from '../video-generation/spoken-numbers';
+export { numberTokenToSpokenEnglish };
+import { repairMotionDiagramBeat } from '../visual-director';
 import { DEFAULT_GENERATIVE_VIDEO_FRACTION } from '../visual-director/schema';
 
 export const MAX_VIDEO_REPAIR_LOOPS = 2;
@@ -121,6 +124,7 @@ export type SurgicalRepairConfig = {
   chapterTimings?: RepairChapterTiming[];
   assetRouterOptions?: Partial<AssetRouterOptions>;
   repairAudioFn?: AudioRepairFn;
+  repairMotionDiagramFn?: typeof repairMotionDiagramBeat;
   onRound?: (info: {
     round: number;
     touchedBeatIds: string[];
@@ -532,77 +536,6 @@ function estimateAudioRepairCostUsd(
     total += chars * ttsPricing.perCharacterUsd + estSec * sttPricing.perSecondUsd;
   }
   return roundUsd(total);
-}
-
-const ONES_WORDS = [
-  'zero',
-  'one',
-  'two',
-  'three',
-  'four',
-  'five',
-  'six',
-  'seven',
-  'eight',
-  'nine',
-  'ten',
-  'eleven',
-  'twelve',
-  'thirteen',
-  'fourteen',
-  'fifteen',
-  'sixteen',
-  'seventeen',
-  'eighteen',
-  'nineteen',
-] as const;
-
-const TENS_WORDS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'] as const;
-
-function underThousandToWords(n: number): string {
-  const parts: string[] = [];
-  if (n >= 100) {
-    parts.push(`${ONES_WORDS[Math.floor(n / 100)]} hundred`);
-    n %= 100;
-  }
-  if (n >= 20) {
-    const tens = TENS_WORDS[Math.floor(n / 10)];
-    const rem = n % 10;
-    parts.push(rem > 0 ? `${tens}-${ONES_WORDS[rem]}` : tens);
-  } else if (n > 0) {
-    parts.push(ONES_WORDS[n]);
-  }
-  return parts.join(' ');
-}
-
-/**
- * Deterministic cardinal-English expansion for integer tokens (e.g. `'1,836'` -> `'one thousand eight hundred thirty-six'`).
- */
-export function numberTokenToSpokenEnglish(raw: string): string | null {
-  const normalized = raw.replace(/,/g, '').trim();
-  if (!/^\d{1,12}$/.test(normalized)) return null;
-  if (normalized.length > 1 && normalized.startsWith('0')) return null;
-  const value = Number(normalized);
-  if (!Number.isSafeInteger(value) || value < 0) return null;
-  if (value === 0) return 'zero';
-
-  const scales: Array<[number, string]> = [
-    [1_000_000_000, 'billion'],
-    [1_000_000, 'million'],
-    [1_000, 'thousand'],
-  ];
-  const parts: string[] = [];
-  let rem = value;
-  for (const [divisor, label] of scales) {
-    if (rem >= divisor) {
-      parts.push(`${underThousandToWords(Math.floor(rem / divisor))} ${label}`);
-      rem %= divisor;
-    }
-  }
-  if (rem > 0) {
-    parts.push(underThousandToWords(rem));
-  }
-  return parts.join(' ');
 }
 
 function escapeRegExpLiteral(value: string): string {
@@ -1026,7 +959,10 @@ export async function runSurgicalRepairLoop(
         audioDefects.push(m.defect);
         continue;
       }
-      if (m.target === 'card') {
+      if (
+        m.target === 'card' ||
+        (m.beat.visualStrategy === 'motion-diagram' && (m.target === 'video_clip' || m.target === 'still'))
+      ) {
         const g = cardGroups.get(m.beat.beatId) ?? { beatIdx: m.beatIdx, defects: [] };
         g.defects.push(m.defect);
         cardGroups.set(m.beat.beatId, g);
@@ -1079,11 +1015,32 @@ export async function runSurgicalRepairLoop(
 
       if (group.target === 'video_clip') {
         if (beat.visualStrategy === 'generative-video') {
-          if (isClipPacingIssue || (!stub && remainingBudgetUsd < estClipUsd + EST_CRITIC_REVERIFY_USD)) {
+          const alreadyRegeneratedClip = repairHistory.some(
+            (entry) =>
+              Boolean(entry.beatIds?.includes(beatId)) &&
+              typeof entry.action === 'string' &&
+              entry.action.includes(`regen video_clip:${beatId}`),
+          );
+          const wantsIllustrationStill =
+            group.defects.some((d) => d.category === 'visual_style_rupture') ||
+            /\b(?:architectural|engineering)\s+illustration\b|\b2\.5d\s+push\b|\bstatic\s+still\b/i.test(guidance);
+          if (
+            isClipPacingIssue ||
+            alreadyRegeneratedClip ||
+            wantsIllustrationStill ||
+            (!stub && remainingBudgetUsd < estClipUsd + EST_CRITIC_REVERIFY_USD)
+          ) {
             beat.visualStrategy = 'ai-still';
+            if (!beat.cameraIntent || beat.cameraIntent === 'none') beat.cameraIntent = 'push-in';
             beat.stillPrompt = appendRepairGuidance(beat.stillPrompt ?? beat.videoPrompt ?? beat.clauseText, guidance);
             projectedVideoSec = Math.max(0, projectedVideoSec - clipDur);
-            actionSummaries.push(`downgrade video->still:${beatId}`);
+            actionSummaries.push(
+              wantsIllustrationStill
+                ? `downgrade style-clash-video->still:${beatId}`
+                : alreadyRegeneratedClip
+                  ? `downgrade repeat-bad-video->still:${beatId}`
+                  : `downgrade video->still:${beatId}`,
+            );
           } else {
             beat.videoPrompt = appendRepairGuidance(beat.videoPrompt ?? beat.stillPrompt ?? beat.clauseText, guidance);
             if (beat.videoMode === 'image-to-video') {
@@ -1136,10 +1093,45 @@ export async function runSurgicalRepairLoop(
       }
     }
 
+    let roundDeltaCostUsd = 0;
+
     for (const [beatId, group] of cardGroups) {
       const beat = candidateBeats[group.beatIdx];
       if (!beat) continue;
       touchedBeatIds.push(beatId);
+      if (beat.visualStrategy === 'motion-diagram') {
+        const guidance = group.defects.map((d) => d.fixGuidance ?? d.detail).join(' | ');
+        const priorDiagramRepair = repairHistory.some(
+          (rh) =>
+            (rh.beatId === beatId || rh.beatIds?.includes(beatId)) &&
+            typeof rh.action === 'string' &&
+            rh.action.includes(`motion_diagram:${beatId}`),
+        );
+        if (priorDiagramRepair) {
+          beat.visualStrategy = 'ai-still';
+          beat.stillPrompt = appendRepairGuidance(beat.stillPrompt ?? beat.clauseText, guidance);
+          repairNoncesByBeatId[beatId] = makeRepairNonce(candidateBible.runId, round, beatId, guidance);
+          mediaBeatIds.push(beatId);
+          actionSummaries.push(`downgrade motion_diagram->ai-still:${beatId} (repeated defect)`);
+        } else {
+          const repairFn = config.repairMotionDiagramFn ?? repairMotionDiagramBeat;
+          const diagRes = await repairFn({ beat, fixGuidance: guidance, stub });
+          const diagCost = stub ? 0 : roundUsd(diagRes.costUsd);
+          roundDeltaCostUsd = roundUsd(roundDeltaCostUsd + diagCost);
+          totalSpentUsd = roundUsd(totalSpentUsd + diagCost);
+          if (diagRes.ok) {
+            beat.motionDiagram = diagRes.motionDiagram;
+            actionSummaries.push(`motion_diagram:${beatId} (${diagRes.summary})`);
+          } else {
+            beat.visualStrategy = 'ai-still';
+            beat.stillPrompt = appendRepairGuidance(beat.stillPrompt ?? beat.clauseText, guidance);
+            repairNoncesByBeatId[beatId] = makeRepairNonce(candidateBible.runId, round, beatId, guidance);
+            mediaBeatIds.push(beatId);
+            actionSummaries.push(`downgrade motion_diagram->ai-still:${beatId} (${diagRes.reason})`);
+          }
+        }
+        continue;
+      }
       const res = repairEditorialCardSpec(beat, group.defects);
       beat.cardSpec = res.cardSpec;
       actionSummaries.push(`card:${beatId} (${res.summary})`);
@@ -1204,7 +1196,6 @@ export async function runSurgicalRepairLoop(
     }
 
     // 5. Execute targeted repairs only for the affected beats / chapters.
-    let roundDeltaCostUsd = 0;
 
     if (mediaBeatIds.length > 0) {
       const assetRes = await resolveAssetsForVisualPlan(candidateBible, {

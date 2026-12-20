@@ -61,7 +61,7 @@ export type CaptionStyle = (typeof CAPTION_STYLES)[number];
 export const VISUAL_SOURCES = ['hybrid', 'stock-footage', 'ai-stills'] as const;
 export type VisualSource = (typeof VISUAL_SOURCES)[number];
 
-export const VISUAL_KINDS = ['ai-still', 'stock-clip', 'editorial-card'] as const;
+export const VISUAL_KINDS = ['ai-still', 'stock-clip', 'editorial-card', 'motion-diagram'] as const;
 export type VisualKind = (typeof VISUAL_KINDS)[number];
 
 export const CHAPTER_TRANSITIONS = ['hard-cut', 'dip-to-black', 'cross-dissolve'] as const;
@@ -316,7 +316,7 @@ export function countBilledAiStills(
   for (let i = 0; i < total; i += 1) {
     if (isStandaloneEditorialCard(plan.editorialCards?.[i])) continue;
     const kind = plan.longScenes?.[i]?.visualKind ?? plan.shortScenes?.[i]?.visualKind;
-    if (plan.visualSource === 'hybrid' && kind === 'stock-clip') continue;
+    if (plan.visualSource === 'hybrid' && (kind === 'stock-clip' || kind === 'motion-diagram')) continue;
     billed += 1;
   }
   return billed;
