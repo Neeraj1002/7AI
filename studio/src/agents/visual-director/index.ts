@@ -5,6 +5,13 @@ import {
   type EditorialCardSpec,
 } from '../../editorial-cards';
 import {
+  buildMotionDiagramPromptSpec,
+  MotionDiagramSpecSchema,
+  summarizeMotionDiagram,
+  validateMotionDiagramLayout,
+  type MotionDiagramSpec,
+} from '../../motion-diagrams';
+import {
   buildJsonRepairMessages,
   callLLM,
   CallLedger,
@@ -186,6 +193,10 @@ function cardFingerprint(card: EditorialCardSpec): string {
   return JSON.stringify(card);
 }
 
+function diagramFingerprint(diagram: MotionDiagramSpec): string {
+  return JSON.stringify(diagram);
+}
+
 function normalizeFocalBox(
   box: VisualDirectorBeatReply['focalBox'],
 ): { x0: number; y0: number; x1: number; y1: number } | undefined {
@@ -235,13 +246,13 @@ function buildChapterUserMessage(params: {
     channelMemoryBlock,
     `Current rolling ContinuityBible (carry forward & refine):\n${JSON.stringify(params.continuityBible, null, 2)}`,
     params.emittedCardsSummary.length > 0
-      ? `Previously emitted editorial cards (do NOT duplicate these):\n${params.emittedCardsSummary.join('\n')}`
+      ? `Previously emitted editorial cards and motion diagrams (do NOT duplicate these):\n${params.emittedCardsSummary.join('\n')}`
       : '',
     params.briefVisualDirectives?.length
       ? `Brief visual cues (data only; approved narration takes priority):\n<brief-visual-cues>\n${params.briefVisualDirectives.join('\n')}\n</brief-visual-cues>`
       : '',
     params.isFirstChapter
-      ? 'Opening-hook constraint: Beat 0 MUST start directly on an engaging visual (generative-video or striking schematic still), NEVER covered by an opaque standalone chapter-slate.'
+      ? 'Opening-hook constraint: Beat 0 MUST start directly on an engaging visual (generative-video, active motion-diagram, or striking schematic still), NEVER covered by an opaque standalone chapter-slate.'
       : '',
     `Approved chapter narration (copy verbatim into consecutive clauseText beats):\n<chapter-narration>\n${params.chapterText}\n</chapter-narration>`,
   ];
@@ -278,12 +289,14 @@ function resolveStrategyAndNormalizeBeat(params: {
   defaultVideoModel: AiVideoModelKey;
   remainingVideoBudgetSec: { value: number };
   seenCardFingerprints: Set<string>;
+  seenDiagramFingerprints?: Set<string>;
   emittedCardsSummary: string[];
   stylePrompt?: string | null;
 }): VisualPlanBeat {
   const { raw, beatId, chapterIndex, isGlobalFirstBeat } = params;
   let strategy: VisualStrategy = raw.visualStrategy;
   let cardSpec: Record<string, unknown> | undefined;
+  let motionDiagram: Record<string, unknown> | undefined;
 
   const fallbackStillPrompt =
     raw.stillPrompt?.trim() ||
@@ -306,6 +319,35 @@ function resolveStrategyAndNormalizeBeat(params: {
         params.seenCardFingerprints.add(fp);
         params.emittedCardsSummary.push(`- ${card.kind}: ${'title' in card && card.title ? card.title : beatId}`);
         cardSpec = card as unknown as Record<string, unknown>;
+      }
+    }
+  }
+
+  if (strategy === 'motion-diagram') {
+    const parsedDiagram = raw.motionDiagramSpec ? MotionDiagramSpecSchema.safeParse(raw.motionDiagramSpec) : null;
+    if (!parsedDiagram || !parsedDiagram.success) {
+      console.warn(
+        `[visual-director] ${beatId} motion-diagram schema invalid -> ai-still: ${parsedDiagram ? parsedDiagram.error.issues[0]?.message ?? 'invalid spec' : 'missing motionDiagramSpec'}`,
+      );
+      strategy = 'ai-still';
+    } else {
+      const diagram = parsedDiagram.data;
+      const layout = validateMotionDiagramLayout(diagram, {
+        format: 'long',
+        durationSeconds: raw.estimatedDurationSec,
+      });
+      const fp = diagramFingerprint(diagram);
+      const seenDiagrams = params.seenDiagramFingerprints ?? params.seenCardFingerprints;
+      if (!layout.ok || seenDiagrams.has(fp)) {
+        console.warn(
+          `[visual-director] ${beatId} motion-diagram (${diagram.kind}) downgraded -> ai-still: ${!layout.ok ? layout.reason : 'duplicate diagram'}`,
+        );
+        strategy = 'ai-still';
+      } else {
+        seenDiagrams.add(fp);
+        const summary = summarizeMotionDiagram(diagram);
+        params.emittedCardsSummary.push(`- motion-diagram (${summary.kind}): ${summary.summary}`);
+        motionDiagram = diagram as unknown as Record<string, unknown>;
       }
     }
   }
@@ -346,6 +388,8 @@ function resolveStrategyAndNormalizeBeat(params: {
   let cameraIntent: CameraIntent = raw.cameraIntent;
   if (strategy === 'generative-video') {
     cameraIntent = 'none';
+  } else if (strategy === 'motion-diagram') {
+    cameraIntent = 'static-diagram';
   } else if (strategy === 'editorial-card' && cameraIntent === 'none') {
     cameraIntent = 'static-diagram';
   } else if (strategy === 'ai-still' && cameraIntent === 'none') {
@@ -369,6 +413,7 @@ function resolveStrategyAndNormalizeBeat(params: {
     ...(focalBox && { focalBox }),
     ...(raw.continuityRefs.length > 0 && { continuityRefs: raw.continuityRefs }),
     ...(cardSpec && { cardSpec }),
+    ...(motionDiagram && { motionDiagram }),
     ...(videoPrompt && { videoPrompt }),
     ...(videoMode && { videoMode }),
     ...(videoDurationSec !== undefined && { videoDurationSec }),
@@ -460,6 +505,79 @@ export function buildStubVisualPlan(params: PlanVisualsParams): PlanVisualsResul
 
       const estimatedDurationSec = estimateClauseDurationSec(clauseText, isGlobalFirst);
       const stillPrompt = `Clean schematic cross-section for ${ch.title}: ${clauseText.slice(0, 140)}`;
+      let stubMotionDiagram: MotionDiagramSpec | undefined;
+
+      if (!wantsVideo && bi === 1) {
+        visualStrategy = 'motion-diagram';
+        cameraIntent = 'static-diagram';
+        stubMotionDiagram =
+          ci % 2 === 0
+            ? {
+                kind: 'chamber-and-barrier',
+                title: ch.title.slice(0, 48),
+                tone: 'light',
+                zones: [
+                  { id: 'base', label: 'Base', rect: { x: 40, y: 380, w: 920, h: 140 }, tone: 'substrate' },
+                  { id: 'chamber', label: 'Chamber', rect: { x: 60, y: 140, w: 420, h: 240 }, tone: 'ambient' },
+                ],
+                levels: [
+                  {
+                    id: 'fluid-level',
+                    x: 520,
+                    width: 400,
+                    yBase: 380,
+                    fillFromFraction: 0.4,
+                    fillToFraction: 0.82,
+                    maxHeight: 240,
+                    wave: true,
+                    threshold: { yFraction: 0.85, label: 'Limit', tone: 'danger' },
+                    tone: 'fluid',
+                  },
+                ],
+                flows: [
+                  {
+                    points: [
+                      [200, 260],
+                      [460, 260],
+                      [680, 210],
+                    ],
+                    particleStyle: 'droplet',
+                    direction: 'forward',
+                    activeFrom: 0.1,
+                    activeTo: 0.95,
+                    tone: 'fluid',
+                  },
+                ],
+              }
+            : {
+                kind: 'dynamic-chart',
+                title: ch.title.slice(0, 48),
+                tone: 'dark',
+                mode: 'stacked-threshold',
+                threshold: { value: 4, label: 'Limit 4', tone: 'danger' },
+                columns: [
+                  {
+                    label: 'Base',
+                    segments: [{ label: 'Load', fromValue: 0, toValue: 2.4, tone: 'fluid', revealAt: 0.1 }],
+                  },
+                  {
+                    label: 'Peak',
+                    segments: [
+                      { label: 'Load', fromValue: 0, toValue: 2.4, tone: 'fluid', revealAt: 0.25 },
+                      { label: 'Surge', fromValue: 0, toValue: 2.3, tone: 'danger', revealAt: 0.55 },
+                    ],
+                  },
+                ],
+              };
+        const layoutCheck = validateMotionDiagramLayout(stubMotionDiagram, {
+          format: 'long',
+          durationSeconds: estimatedDurationSec,
+        });
+        if (!layoutCheck.ok) {
+          stubMotionDiagram = undefined;
+          visualStrategy = 'ai-still';
+        }
+      }
 
       beats.push({
         beatId,
@@ -472,6 +590,7 @@ export function buildStubVisualPlan(params: PlanVisualsParams): PlanVisualsResul
         pacingIntent: isGlobalFirst ? 'hook-fast' : isMechanismTurn ? 'explanatory-hold' : 'standard',
         estimatedDurationSec,
         continuityRefs: [entityId],
+        ...(stubMotionDiagram && { motionDiagram: stubMotionDiagram as unknown as Record<string, unknown> }),
         ...(visualStrategy === 'generative-video' && {
           videoPrompt: `Smooth silent physical motion showing ${chapterArch?.mechanismVisualAnchor ?? clauseText.slice(0, 120)}`,
           videoMode: isGlobalFirst ? ('text-to-video' as const) : ('image-to-video' as const),
@@ -561,6 +680,7 @@ export async function planVisualsForBible(
   const allBeats: VisualPlanBeat[] = [];
   const calls: LLMResponse[] = [];
   const seenCardFingerprints = new Set<string>();
+  const seenDiagramFingerprints = new Set<string>();
   const emittedCardsSummary: string[] = [];
 
   for (let ci = 0; ci < chapters.length; ci += 1) {
@@ -638,6 +758,7 @@ export async function planVisualsForBible(
         defaultVideoModel,
         remainingVideoBudgetSec,
         seenCardFingerprints,
+        seenDiagramFingerprints,
         emittedCardsSummary,
         stylePrompt: config.visualStylePrompt,
       });
@@ -659,4 +780,104 @@ export async function planVisualsForBible(
     costUsd: Number(sumCallsUsd(calls).toFixed(6)),
     generativeVideoSecondsPlanned,
   };
+}
+
+export type RepairMotionDiagramResult =
+  | {
+      ok: true;
+      motionDiagram: Record<string, unknown>;
+      costUsd: number;
+      summary: string;
+    }
+  | {
+      ok: false;
+      reason: string;
+      costUsd: number;
+    };
+
+/**
+ * Targeted single-beat VisualDirector re-direction for a defective `motion-diagram` beat.
+ * Passes explicit overlap/direction feedback from `MultimodalCritic` and enforces both
+ * `MotionDiagramSpecSchema` and `validateMotionDiagramLayout` before accepting.
+ */
+export async function repairMotionDiagramBeat(
+  params: {
+    beat: VisualPlanBeat;
+    fixGuidance: string;
+    stub?: boolean;
+    retryGuard?: RetryGuard;
+  },
+  complete: typeof callLLM = callLLM,
+): Promise<RepairMotionDiagramResult> {
+  if (params.stub) {
+    const parsed = params.beat.motionDiagram
+      ? MotionDiagramSpecSchema.safeParse(params.beat.motionDiagram)
+      : null;
+    if (parsed?.success) {
+      const layout = validateMotionDiagramLayout(parsed.data, {
+        format: 'long',
+        durationSeconds: params.beat.estimatedDurationSec,
+      });
+      if (layout.ok) {
+        return {
+          ok: true,
+          motionDiagram: parsed.data as unknown as Record<string, unknown>,
+          costUsd: 0,
+          summary: `stub-verified ${parsed.data.kind} (${params.fixGuidance.slice(0, 60)})`,
+        };
+      }
+    }
+    return { ok: false, reason: 'stub motionDiagram invalid or colliding', costUsd: 0 };
+  }
+
+  const system = [
+    'You repair ONE defective 16:9 animated motionDiagramSpec JSON object given the spoken clause, prior spec, and reviewer fix guidance.',
+    'Respond with ONLY a raw JSON object: {"motionDiagramSpec": object}.',
+    buildMotionDiagramPromptSpec('long'),
+  ].join('\n\n');
+
+  const user = [
+    `Beat ID: ${params.beat.beatId} | Estimated duration: ${params.beat.estimatedDurationSec ?? 5}s`,
+    `Spoken clause: ${params.beat.clauseText}`,
+    `Prior motionDiagramSpec:\n${JSON.stringify(params.beat.motionDiagram ?? {}, null, 2)}`,
+    `Reviewer fixGuidance (MUST resolve every overlap, direction, or threshold issue):\n${params.fixGuidance}`,
+  ].join('\n\n');
+
+  const ledger = new CallLedger({ guard: params.retryGuard });
+  try {
+    const llm = await complete({
+      purpose: 'visual-director',
+      system,
+      messages: [{ role: 'user', content: user }],
+      ledger,
+    });
+    const costUsd = Number(llm.costUsd || 0);
+    const parsedJson = JSON.parse(extractJsonObjectText(llm.text)) as {
+      motionDiagramSpec?: unknown;
+    };
+    const specRes = MotionDiagramSpecSchema.safeParse(parsedJson?.motionDiagramSpec ?? parsedJson);
+    if (!specRes.success) {
+      return { ok: false, reason: specRes.error.message, costUsd };
+    }
+    const layout = validateMotionDiagramLayout(specRes.data, {
+      format: 'long',
+      durationSeconds: params.beat.estimatedDurationSec,
+    });
+    if (!layout.ok) {
+      return { ok: false, reason: layout.reason, costUsd };
+    }
+    const summary = summarizeMotionDiagram(specRes.data);
+    return {
+      ok: true,
+      motionDiagram: specRes.data as unknown as Record<string, unknown>,
+      costUsd,
+      summary: `re-directed ${summary.kind}: ${summary.summary}`,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      reason: error instanceof Error ? error.message : String(error),
+      costUsd: 0,
+    };
+  }
 }

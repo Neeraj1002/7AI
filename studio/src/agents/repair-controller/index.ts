@@ -23,6 +23,7 @@ import { applyAssetRouterResultToBible, resolveAssetsForVisualPlan, type AssetRo
 import { applyAudioDirectionToBible, planAudioDirection } from '../audio-director';
 import type { ScriptChapter } from '../script-generation/long-form';
 import { narrateChapters } from '../video-generation/long-narration';
+import { repairMotionDiagramBeat } from '../visual-director';
 import { DEFAULT_GENERATIVE_VIDEO_FRACTION } from '../visual-director/schema';
 
 export const MAX_VIDEO_REPAIR_LOOPS = 2;
@@ -121,6 +122,7 @@ export type SurgicalRepairConfig = {
   chapterTimings?: RepairChapterTiming[];
   assetRouterOptions?: Partial<AssetRouterOptions>;
   repairAudioFn?: AudioRepairFn;
+  repairMotionDiagramFn?: typeof repairMotionDiagramBeat;
   onRound?: (info: {
     round: number;
     touchedBeatIds: string[];
@@ -1026,7 +1028,10 @@ export async function runSurgicalRepairLoop(
         audioDefects.push(m.defect);
         continue;
       }
-      if (m.target === 'card') {
+      if (
+        m.target === 'card' ||
+        (m.beat.visualStrategy === 'motion-diagram' && (m.target === 'video_clip' || m.target === 'still'))
+      ) {
         const g = cardGroups.get(m.beat.beatId) ?? { beatIdx: m.beatIdx, defects: [] };
         g.defects.push(m.defect);
         cardGroups.set(m.beat.beatId, g);
@@ -1136,10 +1141,45 @@ export async function runSurgicalRepairLoop(
       }
     }
 
+    let roundDeltaCostUsd = 0;
+
     for (const [beatId, group] of cardGroups) {
       const beat = candidateBeats[group.beatIdx];
       if (!beat) continue;
       touchedBeatIds.push(beatId);
+      if (beat.visualStrategy === 'motion-diagram') {
+        const guidance = group.defects.map((d) => d.fixGuidance ?? d.detail).join(' | ');
+        const priorDiagramRepair = repairHistory.some(
+          (rh) =>
+            (rh.beatId === beatId || rh.beatIds?.includes(beatId)) &&
+            typeof rh.action === 'string' &&
+            rh.action.includes(`motion_diagram:${beatId}`),
+        );
+        if (priorDiagramRepair) {
+          beat.visualStrategy = 'ai-still';
+          beat.stillPrompt = appendRepairGuidance(beat.stillPrompt ?? beat.clauseText, guidance);
+          repairNoncesByBeatId[beatId] = makeRepairNonce(candidateBible.runId, round, beatId, guidance);
+          mediaBeatIds.push(beatId);
+          actionSummaries.push(`downgrade motion_diagram->ai-still:${beatId} (repeated defect)`);
+        } else {
+          const repairFn = config.repairMotionDiagramFn ?? repairMotionDiagramBeat;
+          const diagRes = await repairFn({ beat, fixGuidance: guidance, stub });
+          const diagCost = stub ? 0 : roundUsd(diagRes.costUsd);
+          roundDeltaCostUsd = roundUsd(roundDeltaCostUsd + diagCost);
+          totalSpentUsd = roundUsd(totalSpentUsd + diagCost);
+          if (diagRes.ok) {
+            beat.motionDiagram = diagRes.motionDiagram;
+            actionSummaries.push(`motion_diagram:${beatId} (${diagRes.summary})`);
+          } else {
+            beat.visualStrategy = 'ai-still';
+            beat.stillPrompt = appendRepairGuidance(beat.stillPrompt ?? beat.clauseText, guidance);
+            repairNoncesByBeatId[beatId] = makeRepairNonce(candidateBible.runId, round, beatId, guidance);
+            mediaBeatIds.push(beatId);
+            actionSummaries.push(`downgrade motion_diagram->ai-still:${beatId} (${diagRes.reason})`);
+          }
+        }
+        continue;
+      }
       const res = repairEditorialCardSpec(beat, group.defects);
       beat.cardSpec = res.cardSpec;
       actionSummaries.push(`card:${beatId} (${res.summary})`);
@@ -1204,7 +1244,6 @@ export async function runSurgicalRepairLoop(
     }
 
     // 5. Execute targeted repairs only for the affected beats / chapters.
-    let roundDeltaCostUsd = 0;
 
     if (mediaBeatIds.length > 0) {
       const assetRes = await resolveAssetsForVisualPlan(candidateBible, {

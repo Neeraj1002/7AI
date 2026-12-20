@@ -2,6 +2,7 @@ import type { FocalBox, FramingMove } from '../agents/video-generation/framing';
 import type { AudioSilenceWindow } from '../agents/video-generation/audio-mix';
 import type { SrtCue } from '../agents/video-generation/subtitles-srt';
 import type { MapWaypoint } from '../editorial-cards/types';
+import type { MotionDiagramPhase } from '../motion-diagrams/types';
 import type {
   ExplainerCaptionCue,
   ExplainerDuckingWindow,
@@ -704,7 +705,7 @@ export function resolveStatChartMaxValue(card: {
 
 /**
  * Cross-dissolves ONLY when the outgoing beat is not a hard cut or dip-to-black
- * AND neither scene is an editorial-card (whose crisp typography/axes must never ghost over diagrams).
+ * AND neither scene is an editorial-card or motion-diagram (whose crisp typography/axes must never ghost).
  */
 export function shouldCrossfadeSceneTransition(
   prevScene: Pick<ExplainerSceneInput, 'visualKind' | 'transitionOut'> | undefined,
@@ -714,7 +715,73 @@ export function shouldCrossfadeSceneTransition(
 ): boolean {
   if (!prevScene || !nextScene || nextScene.sceneIndex === 0) return false;
   if (nextScene.isChapterStart && nextScene.chapterTransitionIn === 'dip-to-black') return false;
-  if (prevScene.visualKind === 'editorial-card' || nextScene.visualKind === 'editorial-card') return false;
+  if (
+    prevScene.visualKind === 'editorial-card' ||
+    nextScene.visualKind === 'editorial-card' ||
+    prevScene.visualKind === 'motion-diagram' ||
+    nextScene.visualKind === 'motion-diagram'
+  ) {
+    return false;
+  }
   if (prevScene.transitionOut === 'cut' || prevScene.transitionOut === 'dip-to-black') return false;
   return true;
+}
+
+/**
+ * Resolves normalized `[0..1]` phase fractions for a `MotionDiagram`, locking any phase
+ * whose `triggerPhrase` matches spoken `words` inside `[startSec..endSec]` to the actual
+ * spoken word timestamp clamped cleanly to `[0.05, 0.92]`.
+ */
+export function resolveMotionDiagramPhaseTimes(params: {
+  phases?: ReadonlyArray<MotionDiagramPhase>;
+  words?: ReadonlyArray<ExplainerWordTiming>;
+  startSec?: number;
+  endSec?: number;
+}): Array<MotionDiagramPhase & { resolvedAtFraction: number }> {
+  const { phases, words, startSec, endSec } = params;
+  if (!phases || phases.length === 0) return [];
+  const dur =
+    typeof startSec === 'number' && typeof endSec === 'number' && endSec > startSec
+      ? endSec - startSec
+      : undefined;
+
+  const cleanTokens = (text: string): string[] =>
+    text
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]+/g, ' ')
+      .split(/\s+/)
+      .filter(Boolean);
+
+  const normalizedWords = (words ?? []).map((w) => ({
+    token: cleanTokens(w.text)[0] ?? '',
+    startSec: w.startMs / 1000,
+  }));
+
+  return phases.map((phase) => {
+    let resolved = clamp(phase.atFraction, 0, 1);
+    const phrase = phase.triggerPhrase?.trim();
+    if (phrase && dur !== undefined && startSec !== undefined && normalizedWords.length > 0) {
+      const targetTokens = cleanTokens(phrase);
+      if (targetTokens.length > 0) {
+        for (let wi = 0; wi <= normalizedWords.length - targetTokens.length; wi += 1) {
+          let matched = true;
+          for (let ti = 0; ti < targetTokens.length; ti += 1) {
+            if (normalizedWords[wi + ti]?.token !== targetTokens[ti]) {
+              matched = false;
+              break;
+            }
+          }
+          if (matched) {
+            const rawFrac = (normalizedWords[wi].startSec - startSec) / dur;
+            resolved = clamp(Number(rawFrac.toFixed(4)), 0.05, 0.92);
+            break;
+          }
+        }
+      }
+    }
+    return {
+      ...phase,
+      resolvedAtFraction: resolved,
+    };
+  });
 }

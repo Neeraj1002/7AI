@@ -13,6 +13,7 @@ import { resolveCardCompositeMode } from '../../editorial-cards/types';
 import { computeFocalFramingTransform, resolveVideoClipTiming } from '../math';
 import type { ExplainerSceneInput } from '../types';
 import { EditorialCardOverlay } from './EditorialCards';
+import { MotionDiagramOverlay } from './MotionDiagrams';
 
 export const SceneLayer: React.FC<{
   scene: ExplainerSceneInput;
@@ -27,8 +28,9 @@ export const SceneLayer: React.FC<{
   const seqFrames = Math.max(1, sequenceDurationInFrames ?? scene.frameCount);
 
   const card = scene.editorialCard ?? undefined;
+  const diagram = scene.motionDiagram ?? undefined;
   const compositeMode = card ? resolveCardCompositeMode(card, scene.cardCompositeMode) : undefined;
-  const isStandaloneCard = Boolean(card && compositeMode === 'standalone');
+  const isStandaloneCard = Boolean(card && compositeMode === 'standalone') || Boolean(diagram);
   const isOverStillCard = Boolean(card && compositeMode === 'over-still');
   const isVideoClip =
     (scene.visualKind === 'stock-clip' || scene.visualKind === 'video-clip') &&
@@ -139,6 +141,19 @@ export const SceneLayer: React.FC<{
           width={width}
           height={height}
           words={scene.words}
+        />
+      )}
+
+      {diagram && (
+        <MotionDiagramOverlay
+          diagram={diagram}
+          palette={palette}
+          width={width}
+          height={height}
+          words={scene.words}
+          startSec={scene.startSec}
+          endSec={scene.endSec}
+          adjustments={scene.motionDiagramAdjustments}
         />
       )}
 

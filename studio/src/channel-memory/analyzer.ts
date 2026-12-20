@@ -82,6 +82,7 @@ function computeVisualMixPct(bible: ProductionBible): {
   const counts = {
     generativeVideo: 0,
     editorialCard: 0,
+    motionDiagram: 0,
     aiStill: 0,
     stockClip: 0,
   };
@@ -92,6 +93,7 @@ function computeVisualMixPct(bible: ProductionBible): {
     for (const s of shots) {
       if (s.strategy === 'generative-video') counts.generativeVideo += 1;
       else if (s.strategy === 'editorial-card') counts.editorialCard += 1;
+      else if (s.strategy === 'motion-diagram') counts.motionDiagram += 1;
       else if (s.strategy === 'stock-clip') counts.stockClip += 1;
       else counts.aiStill += 1;
       if (typeof s.durationSec === 'number' && s.durationSec > 0) {
@@ -103,6 +105,7 @@ function computeVisualMixPct(bible: ProductionBible): {
     for (const b of beats) {
       if (b.visualStrategy === 'generative-video') counts.generativeVideo += 1;
       else if (b.visualStrategy === 'editorial-card') counts.editorialCard += 1;
+      else if (b.visualStrategy === 'motion-diagram') counts.motionDiagram += 1;
       else if (b.visualStrategy === 'stock-clip') counts.stockClip += 1;
       else counts.aiStill += 1;
       if (typeof b.estimatedDurationSec === 'number' && b.estimatedDurationSec > 0) {
@@ -117,6 +120,7 @@ function computeVisualMixPct(bible: ProductionBible): {
     visualMixPct: {
       generativeVideo: pct(counts.generativeVideo),
       editorialCard: pct(counts.editorialCard),
+      motionDiagram: pct(counts.motionDiagram),
       aiStill: pct(counts.aiStill),
       stockClip: pct(counts.stockClip),
     },
@@ -610,6 +614,10 @@ export async function updateChannelMemory(
       next.visualMixStats.avgEditorialCardPct = roll(
         next.visualMixStats.avgEditorialCardPct,
         pm.visualMixPct.editorialCard ?? 0,
+      );
+      next.visualMixStats.avgMotionDiagramPct = roll(
+        next.visualMixStats.avgMotionDiagramPct ?? 0,
+        pm.visualMixPct.motionDiagram ?? 0,
       );
       next.visualMixStats.avgAiStillPct = roll(
         next.visualMixStats.avgAiStillPct,

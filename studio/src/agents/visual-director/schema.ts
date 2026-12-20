@@ -8,6 +8,7 @@ export const DEFAULT_GENERATIVE_VIDEO_FRACTION = 0.09;
 export const VISUAL_STRATEGIES = [
   'generative-video',
   'editorial-card',
+  'motion-diagram',
   'ai-still',
   'stock-clip',
 ] as const;
@@ -70,6 +71,7 @@ export const VisualDirectorBeatReplySchema = z.object({
     .optional(),
   continuityRefs: z.array(z.string().trim().min(1)).default([]),
   cardSpec: z.record(z.string(), z.unknown()).nullable().optional(),
+  motionDiagramSpec: z.record(z.string(), z.unknown()).nullable().optional(),
   videoPrompt: z.string().trim().min(1).nullable().optional(),
   videoMode: z.enum(['text-to-video', 'image-to-video']).nullable().optional(),
   videoDurationSec: z.number().positive().max(12).nullable().optional(),
@@ -89,7 +91,7 @@ export const VisualDirectorChapterReplySchema = z.object({
     scaleRules: z.array(z.string().trim().min(1)).default([]),
     recurringEntities: z.array(ContinuityEntitySchema).default([]),
   }),
-  audioLayer: z.enum(AUDIO_LAYERS).optional(),
+  audioLayer: z.enum(AUDIO_LAYERS).nullable().optional(),
   beats: z.array(VisualDirectorBeatReplySchema).min(1),
 });
 export type VisualDirectorChapterReply = z.infer<typeof VisualDirectorChapterReplySchema>;

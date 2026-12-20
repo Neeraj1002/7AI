@@ -32,6 +32,7 @@ export const VisualMixStatsSchema = z.object({
   episodeCount: z.number().int().nonnegative().default(0),
   avgGenerativeVideoPct: z.number().min(0).max(100).default(0),
   avgEditorialCardPct: z.number().min(0).max(100).default(0),
+  avgMotionDiagramPct: z.number().min(0).max(100).default(0),
   avgAiStillPct: z.number().min(0).max(100).default(0),
   avgStockClipPct: z.number().min(0).max(100).default(0),
   avgShotLengthSec: z.number().nonnegative().default(0),
@@ -96,6 +97,7 @@ export const ChannelMemoryDataSchema = z.object({
     episodeCount: 0,
     avgGenerativeVideoPct: 0,
     avgEditorialCardPct: 0,
+    avgMotionDiagramPct: 0,
     avgAiStillPct: 0,
     avgStockClipPct: 0,
     avgShotLengthSec: 0,
@@ -117,6 +119,7 @@ export function emptyChannelMemory(channelId: string, now = new Date().toISOStri
       episodeCount: 0,
       avgGenerativeVideoPct: 0,
       avgEditorialCardPct: 0,
+      avgMotionDiagramPct: 0,
       avgAiStillPct: 0,
       avgStockClipPct: 0,
       avgShotLengthSec: 0,
@@ -145,6 +148,7 @@ export function toChannelMemorySnapshot(data: ChannelMemoryData): ChannelMemoryS
       ? {
           generativeVideoPct: Number(mix.avgGenerativeVideoPct.toFixed(1)),
           editorialCardPct: Number(mix.avgEditorialCardPct.toFixed(1)),
+          motionDiagramPct: Number((mix.avgMotionDiagramPct ?? 0).toFixed(1)),
           aiStillPct: Number(mix.avgAiStillPct.toFixed(1)),
           stockClipPct: Number(mix.avgStockClipPct.toFixed(1)),
           avgShotLengthSec: Number(mix.avgShotLengthSec.toFixed(2)),
@@ -203,7 +207,7 @@ export function formatChannelMemoryBlock(
     ].slice(0, 6);
     const m = memory.visualMixStats;
     if (m.episodeCount > 0) {
-      mixLine = `Historical visual mix (n=${m.episodeCount}): video=${m.avgGenerativeVideoPct.toFixed(1)}%, cards=${m.avgEditorialCardPct.toFixed(1)}%, stills=${m.avgAiStillPct.toFixed(1)}%, stock=${m.avgStockClipPct.toFixed(1)}%, avgShot=${m.avgShotLengthSec.toFixed(1)}s`;
+      mixLine = `Historical visual mix (n=${m.episodeCount}): video=${m.avgGenerativeVideoPct.toFixed(1)}%, cards=${m.avgEditorialCardPct.toFixed(1)}%, diagrams=${(m.avgMotionDiagramPct ?? 0).toFixed(1)}%, stills=${m.avgAiStillPct.toFixed(1)}%, stock=${m.avgStockClipPct.toFixed(1)}%, avgShot=${m.avgShotLengthSec.toFixed(1)}s`;
     }
     const lastPm = memory.postMortems.slice(-2).map((p) => p.summary);
     if (lastPm.length > 0) recentSummary = lastPm.join(' | ');

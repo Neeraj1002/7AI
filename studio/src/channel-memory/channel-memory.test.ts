@@ -300,4 +300,23 @@ describe('Retention alignment & ChannelMemory (P3-T2 / ADR-004)', () => {
       pgStoreB.save({ ...loadedB!, updatedAt: '2026-12-15T00:02:00.000Z' }),
     ).rejects.toBeInstanceOf(ChannelMemoryVersionConflictError);
   });
+
+  it('tracks motionDiagram percentage in visualMixPct and ChannelMemory stats', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cm-diag-'));
+    tmpDirs.push(dir);
+    const store = new JsonChannelMemoryStore(path.join(dir, 'channel-memory.json'));
+    const bible = makeBible('diag-mix-run');
+    bible.visualPlan!.beats[2].visualStrategy = 'motion-diagram';
+    bible.visualPlan!.beats[3].visualStrategy = 'motion-diagram';
+    bible.renderedAssets!.shotAssets[2].strategy = 'motion-diagram';
+    bible.renderedAssets!.shotAssets[3].strategy = 'motion-diagram';
+
+    const pm = analyzeEpisodeRetention(bible, { views: 100, retentionCurve: null });
+    expect(pm.visualMixPct.motionDiagram).toBe(40);
+
+    const updated = await updateChannelMemory(store, 'ch-diag', pm);
+    expect(updated.visualMixStats.avgMotionDiagramPct).toBe(40);
+    expect(toChannelMemorySnapshot(updated).visualMixStats?.motionDiagramPct).toBe(40);
+    expect(formatChannelMemoryBlock(updated)).toContain('diagrams=40.0%');
+  });
 });

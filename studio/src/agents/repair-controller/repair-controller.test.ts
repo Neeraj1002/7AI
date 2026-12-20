@@ -750,4 +750,112 @@ describe('Surgical Self-Healing Loop (P3-T2)', () => {
     expect(seenPrompts[0]).toContain('clean crisp dashed reference lines');
     expect(res.bible.visualPlan?.beats[12].transitionOut).toBe('cut');
   });
+
+  it('repairs motion-diagram beats via targeted VisualDirector redirection and falls back to ai-still if defect repeats', async () => {
+    const { bible } = make20BeatBible();
+    bible.visualPlan!.beats[15] = {
+      beatId: '0:15',
+      chapterIndex: 1,
+      clauseText: 'Gate closes against surge.',
+      spokenAnchor: 'Gate closes against',
+      visualStrategy: 'motion-diagram',
+      motionDiagram: {
+        kind: 'chamber-and-barrier',
+        zones: [{ id: 'z1', rect: { x: 40, y: 120, w: 900, h: 360 }, tone: 'ambient' }],
+      },
+      stillPrompt: 'Fallback gate diagram',
+      estimatedDurationSec: 4.5,
+    };
+
+    const generateStillsFn = vi.fn(async (): Promise<GeneratedStillsResult> => {
+      const p = path.join(tmpDir, 'diag-fallback-still.png');
+      await fs.writeFile(p, Buffer.from('fallback-png'));
+      return {
+        imagePaths: [p],
+        provider: 'openai',
+        model: 'gpt-image-1',
+        costUsd: '0.013000',
+        promptIndexes: [0],
+      };
+    });
+
+    const repairMotionDiagramFn = vi.fn(async () => ({
+      ok: true as const,
+      motionDiagram: {
+        kind: 'chamber-and-barrier',
+        title: 'Fixed Gate Direction',
+        zones: [{ id: 'z1', rect: { x: 40, y: 120, w: 900, h: 360 }, tone: 'ambient' }],
+      },
+      costUsd: 0.005,
+      summary: 're-directed chamber-and-barrier',
+    }));
+
+    let evalRound = 0;
+    const renderAndCritiqueFn = vi.fn(async (): Promise<RenderAndCritiqueResult> => {
+      evalRound += 1;
+      if (evalRound === 1) {
+        // Defect repeats on round 1 -> round 2 must downgrade to ai-still!
+        return {
+          mp4Path: '/tmp/out-diag-r1.mp4',
+          verdict: {
+            verdict: 'surgical_fix',
+            overallPass: false,
+            rationale: 'Still wrong direction',
+            defects: [
+              {
+                beatId: '0:15',
+                chapterIndex: 1,
+                timestampSec: 60,
+                category: 'diagram_direction',
+                severity: 'blocking',
+                repairTarget: 'card',
+                detail: 'Gate still moves wrong direction.',
+                fixGuidance: 'Reverse barrier closing angle.',
+              },
+            ],
+            evaluatedAt: '2026-12-20T00:01:00.000Z',
+          },
+          criticCostUsd: 0.02,
+        };
+      }
+      return {
+        mp4Path: '/tmp/out-diag-r2.mp4',
+        verdict: makePassVerdict(9),
+        criticCostUsd: 0.02,
+      };
+    });
+
+    const res = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRunCostUsd: 1.5,
+      priorSpentUsd: 0.1,
+      repairMotionDiagramFn,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-diag-r0.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Diagram defect on beat 0:15',
+          defects: [
+            {
+              beatId: '0:15',
+              chapterIndex: 1,
+              timestampSec: 60,
+              category: 'diagram_direction',
+              severity: 'blocking',
+              repairTarget: 'card',
+              detail: 'Barrier opens instead of closing.',
+              fixGuidance: 'Close barrier from 0 to 1.',
+            },
+          ],
+          evaluatedAt: '2026-12-20T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn: vi.fn() },
+    });
+
+    expect(res.status).toBe('repaired_and_passed');
+    expect(repairMotionDiagramFn).toHaveBeenCalledTimes(1);
+    expect(generateStillsFn).toHaveBeenCalledTimes(1);
+    expect(res.bible.visualPlan?.beats[15].visualStrategy).toBe('ai-still');
+  });
 });

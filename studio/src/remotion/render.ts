@@ -318,11 +318,19 @@ export async function renderExplainerWithRemotion(
         }
         const assetUrl = s.assetPath ? assetServer.register(s.assetPath) : undefined;
         const videoClipUrl = videoFile ? assetServer.register(videoFile) : undefined;
+        const sceneWords =
+          s.words ??
+          (params.speechWords?.length
+            ? params.speechWords.filter(
+                (w) => w.endMs / 1000 >= s.startSec - 0.1 && w.startMs / 1000 <= s.endSec + 0.1,
+              )
+            : undefined);
         return {
           ...s,
           ...(assetUrl && { assetUrl }),
           ...(videoClipUrl && { videoClipUrl }),
           ...(clipDurationSec !== undefined && { clipDurationSec }),
+          ...(sceneWords && sceneWords.length > 0 && { words: sceneWords }),
         };
       }),
     );
@@ -487,6 +495,7 @@ export async function renderExplainerWithRemotion(
         audioBitrate: `${QUALITY_SPEC.audio.bitrateKbps}k`,
         sampleRate: QUALITY_SPEC.audio.sampleRate,
         enforceAudioTrack: true,
+        timeoutInMilliseconds: 120_000,
         ...(resolvedConcurrency !== undefined && { concurrency: resolvedConcurrency }),
         cancelSignal,
         onProgress: ({ progress }) => {

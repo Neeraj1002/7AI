@@ -70,6 +70,8 @@ export type SfxCandidateBeat = {
   spokenAnchor?: string;
   /** Optional card variant for curated library matching. */
   cardKind?: string;
+  /** Optional motion-diagram primitive kind (`chamber-and-barrier`, `dynamic-chart`, etc.). */
+  motionDiagramKind?: string;
   /** Physical Foley cue from VisualDirector (never spoken narration prose). */
   sfxHint?: string;
 };
@@ -538,6 +540,21 @@ export function scheduleSpeechAwareSfxCues(params: {
         reason: `editorial-card ${beat.beatId}`,
         priority: 2,
       });
+    } else if (beat.visualStrategy === 'motion-diagram') {
+      const diagramKind = beat.motionDiagramKind ?? '';
+      const sfxKind: SfxPromptKind =
+        diagramKind === 'dynamic-chart'
+          ? 'card-tick'
+          : diagramKind === 'sequenced-matrix'
+            ? 'ambient-transition'
+            : 'mechanism';
+      candidates.push({
+        kind: sfxKind,
+        timestampSec: beat.startSec + 0.1,
+        beat,
+        reason: `motion-diagram ${diagramKind || 'diagram'} ${beat.beatId}`,
+        priority: 2,
+      });
     } else if (beat.pacingIntent === 'reveal-hold' || beat.purpose === 'reveal') {
       candidates.push({
         kind: 'reveal-swell',
@@ -609,23 +626,43 @@ export function scheduleSpeechAwareSfxCues(params: {
     if (isSuppressedBySilenceWindow(finalSec, c.kind, params.silenceWindows)) continue;
     if (finalSec - lastAcceptedSec < minCooldown) continue;
 
+    const extraDiagramTags: string[] = [];
+    if (c.beat?.visualStrategy === 'motion-diagram') {
+      if (c.beat.motionDiagramKind === 'dynamic-chart') extraDiagramTags.push('chart-pop', 'stat-chart');
+      else if (c.beat.motionDiagramKind === 'sequenced-matrix') extraDiagramTags.push('paper-slide', 'split-compare');
+      else extraDiagramTags.push('mechanism', 'valve', 'latch');
+    }
     const beatTags = [
       c.beat?.cardKind,
+      c.beat?.motionDiagramKind,
+      ...extraDiagramTags,
       c.beat?.spokenAnchor,
       c.beat?.purpose,
       c.beat?.pacingIntent,
     ].filter((v): v is string => Boolean(v && v.trim()));
     const prevId = lastIdByKind.get(c.kind);
-    const libraryHit = pickSfxFromLibrary({
-      presetKey: params.presetKey ?? 'explainer',
-      kind: c.kind,
-      tags: beatTags,
-      sfxHint: c.beat?.sfxHint,
-      seed: `${params.seed ?? 'audio-director'}:${c.beat?.beatId ?? c.kind}:${accepted.length}`,
-      excludeIds: prevId ? [prevId] : undefined,
-      libraryDir: params.sfxLibraryDir,
-      entries: params.sfxLibraryEntries,
-    });
+    const libraryHit =
+      pickSfxFromLibrary({
+        presetKey: params.presetKey ?? 'explainer',
+        kind: c.kind,
+        tags: beatTags,
+        sfxHint: c.beat?.sfxHint,
+        seed: `${params.seed ?? 'audio-director'}:${c.beat?.beatId ?? c.kind}:${accepted.length}`,
+        excludeIds: prevId ? [prevId] : undefined,
+        libraryDir: params.sfxLibraryDir,
+        entries: params.sfxLibraryEntries,
+      }) ??
+      (c.beat?.visualStrategy === 'motion-diagram' && c.beat?.sfxHint
+        ? pickSfxFromLibrary({
+            presetKey: params.presetKey ?? 'explainer',
+            kind: c.kind,
+            tags: beatTags,
+            seed: `${params.seed ?? 'audio-director'}:${c.beat?.beatId ?? c.kind}:${accepted.length}`,
+            excludeIds: prevId ? [prevId] : undefined,
+            libraryDir: params.sfxLibraryDir,
+            entries: params.sfxLibraryEntries,
+          })
+        : null);
 
     if (libraryHit) {
       // Honor P3-T2 documentary Voice -> SFX -> Music mix targets even when curated library clips specify lower gains.

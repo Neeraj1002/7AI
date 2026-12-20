@@ -470,5 +470,108 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
     expect(prompt).toContain('Do NOT emit "stock-clip"');
     expect(prompt).toContain('FORBID translucent "ghost outlines"');
     expect(prompt).toContain('crisp dashed line');
+    expect(prompt).toContain('"motion-diagram"');
+    expect(prompt).toContain('"motionDiagramSpec"');
+  });
+
+  it('validates motion-diagram beats, deduplicates repeats, and downgrades invalid diagrams safely to ai-still', async () => {
+    const bible = makeApprovedBible();
+    const validDiagram = {
+      kind: 'chamber-and-barrier',
+      title: 'Basin Elevation',
+      tone: 'light',
+      zones: [{ id: 'z1', label: 'Basin', rect: { x: 40, y: 120, w: 900, h: 360 }, tone: 'ambient' }],
+      levels: [
+        {
+          id: 'lv1',
+          x: 120,
+          width: 300,
+          yBase: 420,
+          fillFromFraction: 0.3,
+          fillToFraction: 0.8,
+          maxHeight: 240,
+          tone: 'fluid',
+        },
+      ],
+    };
+
+    const mockComplete = vi.fn(async (req: { messages: Array<{ content: string }> }) => {
+      const isCh0 = (req.messages[0]?.content ?? '').includes('Chapter 1 of 2');
+      const payload = {
+        continuityBible: {
+          paletteTokens: ['warm-ivory'],
+          eraSetting: 'modern',
+          scaleRules: ['left-to-right'],
+          recurringEntities: [],
+        },
+        ...(isCh0 && { audioLayer: 'calm' }),
+        beats: isCh0
+          ? [
+              {
+                clauseText: 'Every year, the ground beneath the district drops several centimeters.',
+                spokenAnchor: 'Every year, the ground beneath',
+                estimatedDurationSec: 5.5,
+                pacingIntent: 'hook-fast',
+                visualStrategy: 'motion-diagram',
+                cameraIntent: 'push-in',
+                transitionOut: 'cut',
+                focalBox: null,
+                continuityRefs: [],
+                cardSpec: null,
+                motionDiagramSpec: validDiagram,
+                stillPrompt: 'Fallback diagram of subsiding clay basin',
+              },
+              {
+                clauseText: 'Water leaves the microscopic clay pores; the soil skeleton collapses permanently.',
+                spokenAnchor: 'Water leaves the microscopic clay',
+                estimatedDurationSec: 4.5,
+                pacingIntent: 'standard',
+                visualStrategy: 'motion-diagram',
+                cameraIntent: 'none',
+                transitionOut: 'cut',
+                focalBox: null,
+                continuityRefs: [],
+                cardSpec: null,
+                motionDiagramSpec: { kind: 'dynamic-chart', mode: 'animated-curve' }, // missing series -> downgrades!
+                stillPrompt: 'Fallback clay pores schematic',
+              },
+            ]
+          : [
+              {
+                clauseText: 'Decades later, the main drainage canal actually slopes uphill.',
+                spokenAnchor: 'Decades later, the main drainage',
+                estimatedDurationSec: 5.5,
+                pacingIntent: 'standard',
+                visualStrategy: 'motion-diagram',
+                cameraIntent: 'static-diagram',
+                transitionOut: 'cut',
+                focalBox: null,
+                continuityRefs: [],
+                cardSpec: null,
+                motionDiagramSpec: validDiagram, // duplicate -> downgrades!
+                stillPrompt: 'Fallback tilted canal schematic',
+              },
+            ],
+      };
+      return {
+        text: JSON.stringify(payload),
+        model: 'claude-sonnet-test',
+        usage: { inputTokens: 50, outputTokens: 50 },
+        stopReason: 'stop',
+        costUsd: '0.005000',
+      } as unknown as LLMResponse;
+    });
+
+    const res = await planVisualsForBible({ bible }, mockComplete as unknown as typeof callLLM);
+    expect(res.visualPlan.beats[0].visualStrategy).toBe('motion-diagram');
+    expect(res.visualPlan.beats[0].cameraIntent).toBe('static-diagram');
+    expect(res.visualPlan.beats[0].motionDiagram).toBeDefined();
+    expect(res.visualPlan.beats[0].stillPrompt).toBe('Fallback diagram of subsiding clay basin');
+
+    expect(res.visualPlan.beats[1].visualStrategy).toBe('ai-still');
+    expect(res.visualPlan.beats[1].stillPrompt).toBe('Fallback clay pores schematic');
+
+    expect(res.visualPlan.beats[2].visualStrategy).toBe('ai-still');
+    expect(res.visualPlan.beats[2].stillPrompt).toBe('Fallback tilted canal schematic');
   });
 });

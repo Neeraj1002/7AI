@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import {
   cachedVideoExists,
@@ -30,6 +31,10 @@ import {
   resolveCardCompositeMode,
   validateCardLayout,
 } from '../../editorial-cards';
+import {
+  MotionDiagramSpecSchema,
+  validateMotionDiagramLayout,
+} from '../../motion-diagrams';
 import { RunCancelledError } from '../../run-pipeline/cancellation-registry';
 import {
   getStageErrorContext,
@@ -265,23 +270,47 @@ export async function resolveAssetsForVisualPlan(
     downgrades.push({ beatId: beats[beatIdx].beatId, from, to, reason });
   };
 
-  // 1. Validate editorial cards before media dispatch
+  // 1. Validate editorial cards & motion diagrams before media dispatch
+  const motionDiagramHashByBeat = new Map<number, string>();
   for (let i = 0; i < beats.length; i += 1) {
     if (!shouldResolveBeat(i)) continue;
-    if (activeStrategies[i] !== 'editorial-card') continue;
-    const rawCard = beats[i].cardSpec;
-    const parsed = rawCard ? EditorialCardSpecSchema.safeParse(rawCard) : null;
-    if (!parsed || !parsed.success) {
-      recordDowngrade(i, 'ai-still', 'invalid_editorial_card_spec');
+    if (activeStrategies[i] === 'editorial-card') {
+      const rawCard = beats[i].cardSpec;
+      const parsed = rawCard ? EditorialCardSpecSchema.safeParse(rawCard) : null;
+      if (!parsed || !parsed.success) {
+        recordDowngrade(i, 'ai-still', 'invalid_editorial_card_spec');
+        continue;
+      }
+      const layout = validateCardLayout(parsed.data, { format: 'long' });
+      if (!layout.ok) {
+        recordDowngrade(i, 'ai-still', `editorial_card_layout_invalid: ${layout.reason}`);
+        continue;
+      }
+      if (resolveCardCompositeMode(parsed.data) === 'over-still') {
+        cardOverStill[i] = true;
+      }
       continue;
     }
-    const layout = validateCardLayout(parsed.data, { format: 'long' });
-    if (!layout.ok) {
-      recordDowngrade(i, 'ai-still', `editorial_card_layout_invalid: ${layout.reason}`);
-      continue;
-    }
-    if (resolveCardCompositeMode(parsed.data) === 'over-still') {
-      cardOverStill[i] = true;
+
+    if (activeStrategies[i] === 'motion-diagram') {
+      const rawDiagram = beats[i].motionDiagram;
+      const parsed = rawDiagram ? MotionDiagramSpecSchema.safeParse(rawDiagram) : null;
+      if (!parsed || !parsed.success) {
+        recordDowngrade(i, 'ai-still', 'invalid_motion_diagram_spec');
+        continue;
+      }
+      const layout = validateMotionDiagramLayout(parsed.data, {
+        format: 'long',
+        durationSeconds: beats[i].estimatedDurationSec,
+      });
+      if (!layout.ok) {
+        recordDowngrade(i, 'ai-still', `motion_diagram_layout_invalid: ${layout.reason}`);
+        continue;
+      }
+      motionDiagramHashByBeat.set(
+        i,
+        crypto.createHash('sha256').update(JSON.stringify(parsed.data)).digest('hex'),
+      );
     }
   }
 
@@ -553,7 +582,11 @@ export async function resolveAssetsForVisualPlan(
     const keyframePath = stillPathByBeat.get(beatIdx);
     const mode =
       beat.videoMode === 'image-to-video' && keyframePath ? 'image-to-video' : 'text-to-video';
-    const baseVideoPrompt = beat.videoPrompt?.trim() || beat.stillPrompt?.trim() || beat.clauseText;
+    const rawVideoPrompt = beat.videoPrompt?.trim() || beat.stillPrompt?.trim() || beat.clauseText;
+    const baseVideoPrompt =
+      mode === 'text-to-video' && stylePrompt?.trim() && !rawVideoPrompt.toLowerCase().includes(stylePrompt.trim().slice(0, 24).toLowerCase())
+        ? `Visual style: ${stylePrompt.trim()}. ${rawVideoPrompt}`
+        : rawVideoPrompt;
     const invariantSuffix = beat.visualInvariant?.trim()
       ? `. Visual invariant: ${beat.visualInvariant.trim()}`
       : '';
@@ -734,6 +767,18 @@ export async function resolveAssetsForVisualPlan(
         strategy: 'editorial-card',
         ...(stillPath && { filePath: stillPath }),
         ...(stillHash && { contentHash: stillHash }),
+        durationSec: beat.estimatedDurationSec,
+        costUsd: 0,
+        cached: false,
+      };
+    }
+
+    if (finalStrategy === 'motion-diagram') {
+      const diagramHash = motionDiagramHashByBeat.get(idx);
+      return {
+        beatId: beat.beatId,
+        strategy: 'motion-diagram',
+        ...(diagramHash && { contentHash: diagramHash }),
         durationSec: beat.estimatedDurationSec,
         costUsd: 0,
         cached: false,
