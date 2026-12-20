@@ -5,7 +5,7 @@
 **Branch / worktree / PR**: `PATH_B_P3_T4_BE` / `D:\Study Material\7AI-PATH_B_P3_T4_BE` / PR `#228`  
 **Base / Task doc**: Synced with `origin/main` (`33eecc4`) / `docs/execution/path-b/tasks/phase3-task4-domain-agnostic-motion-diagrams.md` (`r2, 2026-12-20`)  
 **Files Created**: 11 (10 code/fixture/test files + this report)  
-**Files Modified**: 28  
+**Files Modified**: 29  
 **Tests**: `37/37` Vitest files (`436/436` tests, `0` skipped, incl. Chromium `renderStill` `readcheck`) + `typecheck`, `lint`, `build`, strict script `tsc`, channel-literal scan (`0` hits in touched production files), and `$0.00` `--stub` Remotion render passing
 
 ---
@@ -55,7 +55,7 @@
   - `studio/src/remotion/render-qa.ts`
   - `studio/src/agents/video-generation/spoken-numbers.ts`
   - `docs/execution/path-b/reports/phase3-task4.md`
-- **Modified (28):**
+- **Modified (29):**
   - `docs/execution/path-b/tasks/phase3-task4-domain-agnostic-motion-diagrams.md` (`r1 -> r2`)
   - `studio/src/types/production-bible.ts`
   - `studio/src/agents/video-generation/plan.ts`
