@@ -17,3 +17,23 @@ if (-f /var/lib/7ai/publishing-maintenance) { return 503; }
 Then `nginx -t && systemctl reload nginx`. The `deploy` user must be able to create files in `/var/lib/7ai` (for example `chgrp deploy /var/lib/7ai && chmod g+w /var/lib/7ai`; check existing permissions first, the backups under it are private). If the directory is not writable, `deploy.sh` skips the gate. Direct callers to the app port bypass nginx and are not gated.
 
 Recovery rules and the full cutover procedure for the publishing receipt are in `docs/execution/sprint5/runbooks/task2-rollout.md`.
+
+## Remotion & Chromium prerequisites (Ubuntu VPS)
+
+Long-form Explainer renders (`@remotion/renderer`) launch headless Chromium. Provision these OS packages once as `root` on Ubuntu before running long-form Explainer jobs:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y ffmpeg fonts-dejavu-core fonts-liberation \
+  libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
+  libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 \
+  libpango-1.0-0 libcairo2 libxshmfence1
+# Ubuntu 24.04+:
+sudo apt-get install -y libasound2t64 || sudo apt-get install -y libasound2
+```
+
+Then pre-download the pinned Remotion Chrome Headless Shell binary as the `deploy` user and optionally tune `REMOTION_CONCURRENCY` in `/var/www/7AI/studio/.env` to match VPS CPU capacity:
+
+```bash
+cd /var/www/7AI/studio && npx remotion browser ensure
+```
