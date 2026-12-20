@@ -47,11 +47,15 @@ const STAGE_RESUMERS: Partial<Record<StageName, (runId: string) => Promise<Pipel
   analytics: runAnalyticsStage,
 };
 
-// B2 fix — the moment a stage last changed: `completedAt` for a finished
-// stage, else `startedAt` for one still `running`, falling back to
-// `createdAt` (always present) if somehow neither is set.
+// B2 fix + Phase 4 heartbeat fix — newest moment the stage changed or emitted
+// progress (`recordStageProgress` / `patchStageOutput` bump `updatedAt`),
+// preventing false stale-window skips during multi-minute renders/polls.
 function latestStageTimestamp(stage: PipelineStage): Date {
-  return stage.completedAt ?? stage.startedAt ?? stage.createdAt;
+  const candidates = [stage.completedAt, stage.updatedAt, stage.startedAt, stage.createdAt].filter(
+    (d): d is Date => d instanceof Date && !Number.isNaN(d.getTime()),
+  );
+  if (candidates.length === 0) return stage.createdAt;
+  return new Date(Math.max(...candidates.map((d) => d.getTime())));
 }
 
 // Sprint 4 Task 9 (R5.6): a long-form video_generation stage legitimately runs for tens of minutes

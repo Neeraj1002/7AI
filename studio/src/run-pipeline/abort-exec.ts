@@ -56,3 +56,35 @@ export function execFileWithAbort(
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
+
+/**
+ * Registers an idempotent abort callback (e.g., closing an open Chromium
+ * HeadlessBrowser on cancellation) and returns an unsubscriber for `finally`.
+ */
+export function registerAbortCleanup(
+  signal: AbortSignal | undefined,
+  cleanup: () => void | Promise<unknown>,
+): () => void {
+  if (!signal) return () => {};
+  let invoked = false;
+  const runCleanup = () => {
+    if (invoked) return;
+    invoked = true;
+    try {
+      const result = cleanup();
+      if (result && typeof (result as Promise<unknown>).catch === 'function') {
+        void (result as Promise<unknown>).catch(() => undefined);
+      }
+    } catch {
+      // Best-effort abort cleanup.
+    }
+  };
+  if (signal.aborted) {
+    runCleanup();
+    return () => {};
+  }
+  signal.addEventListener('abort', runCleanup, { once: true });
+  return () => {
+    signal.removeEventListener('abort', runCleanup);
+  };
+}

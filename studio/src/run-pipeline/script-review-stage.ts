@@ -68,6 +68,12 @@ function belongsTo(stage: PipelineStage, generationId: string, scriptText: strin
 async function execute(runId: string, retry?: Retry): Promise<PipelineRun> {
   const run = await findPipelineRunById(runId);
   if (!run) throw new Error(`PipelineRun ${runId} not found`);
+  if (run.profileVersionId) {
+    const pathB = await import('./path-b-explainer');
+    if (await pathB.isPathBExplainerRun(run)) {
+      return pathB.runPathBScriptReviewStage(runId, retry);
+    }
+  }
   const channel = await findChannelById(run.channelId);
   if (!channel) throw new Error(`Channel ${run.channelId} not found`);
   const generation = await findLatestCompletedAttempt(runId, 'script_generation');

@@ -145,6 +145,9 @@ export type PipelineRun = {
   // creation. null = the channel had no profile.
   profileVersionId: string | null;
 
+  productionBibleKey: string | null;
+  productionBibleVersion: number | null;
+
   retryCount: number;
   lastError: string | null;
 
