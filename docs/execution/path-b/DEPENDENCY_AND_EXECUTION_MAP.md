@@ -43,11 +43,13 @@ flowchart TD
     P3_T2 --> Gate180{"EXIT GATE:<br/>3/3 Pass Watch Scorecard<br/>at 180s (Blind Test)"}
     P3_T3["P3-T3: Preset Curated SFX & Music Library"] --> P3_T4
     P3_T2 --> P3_T4["P3-T4: Domain-Agnostic Animated<br/>MotionDiagram Engine (5 Primitives)"]
+    P3_T4 --> P3_T5["P3-T5: Editorial Craft, cameraFocus,<br/>detailLoupe & 5 Visual Skins"]
 
     %% Phase 4
-    Gate180 -->|"Step 2/3 $0 Plumbing & Stub"| P4_T1["P4-T1: Scale B1-B3 to 600s +<br/>Re-Integrate into studio/ Orchestrator"]
-    P3_T4 -->|"Gates Live Paid 600s Runs"| P4_T1
-    P4_T1 --> P4_T2["P4-T2: Calibrated Single-Gate Autonomy<br/>& Simplified app/ UX"]
+    Gate180 -->|"Step 2/3 $0 Plumbing & CI (PR #229 Merged)"| P4_T1A["P4-T1A: studio/ Orchestrator Cutover<br/>+ 600s Stub & Chromium CI"]
+    P4_T1A --> P3_T5
+    P3_T5 -->|"Gates Live Paid 600s Runs"| P4_T1B["P4-T1B: Live 600s B1-B3<br/>Watch Scorecard Gate"]
+    P4_T1B --> P4_T2["P4-T2: Calibrated Single-Gate Autonomy<br/>& Simplified app/ UX"]
 ```
 
 ---

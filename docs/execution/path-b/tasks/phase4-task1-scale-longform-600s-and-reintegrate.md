@@ -2,12 +2,12 @@
 
 **Read `docs/execution/templates/TASK_TEMPLATE.md` in full before starting, then `AGENTS.md`, `docs/NORTH_STAR.md`, `deploy/deploy.sh`, and `.github/workflows/deploy.yml`.** This file states only Phase 4 Task 1's specifics — the template governs everything else, so do not skip it.
 
-**Revision**: r3, 2026-12-20, split execution so **$0.00 Step 2/3 plumbing, `--stub` `600s`, and CI** execute immediately, while **Step 1 live paid `600s` benchmarks** wait for `P3-T4` (`MotionDiagram` engine) to prevent duplicate `600s` regenerations.  
-*(r2, 2026-12-18; r1, 2026-12-11, first issue.)*
+**Revision**: r4, 2026-12-20, recorded `P4-T1A` (`PR #229`) completion (`$0.00` Step 2/3 plumbing, stub `600s`, Chromium CI merged at `33eecc4`) and gated remaining **Step 1 live paid `600s` `B1`–`B3` benchmarks** behind `P3-T4` + `P3-T5`.  
+*(r3, 2026-12-20; r2, 2026-12-18; r1, 2026-12-11, first issue.)*
 
 **Objective**: Scale the proven `180s` Explainer engine to full **`600s` (8–10 min)** episodes on `B1`–`B3` (`3/3` blind watch pass) and cleanly re-integrate `ProductionBible` + `Research` + `StoryArchitect ↔ Critic` + `VisualDirector` + `AssetRouter` + `AudioDirector` + `Remotion Compositor` + `MultimodalCritic ↔ Repair` into `studio/src/run-pipeline/`, decomposing the 2,843-line `state-machine.ts` for Explainer/long-form stages and verifying Linux VPS Chromium/Remotion deployment readiness.
 **Duration**: 5 to 6 days (senior systems + DevOps engineer; `600s` scale verification, `run-pipeline/` modularization, R2 persistence, CI & deploy verification).
-**Depends On**: **Phase 3 Exit Gate (`3/3` `180s` Watch Scorecard PASS in `P3-T2`)**, Founder Actions `N11`, `N14`, `N15`; **live paid `600s` runs additionally wait on `P3-T4` (Domain-Agnostic `MotionDiagram` Engine)**. *(Note: `$0.00` `--stub` `600s` check, Step 2 `run-pipeline/` cutover, and Step 3 Ubuntu Chromium CI require zero paid media and can ship first cleanly.)*
+**Depends On**: **Phase 3 Exit Gate (`3/3` `180s` Watch Scorecard PASS in `P3-T2`)**, Founder Actions `N11`, `N14`, `N15`; **Step 1 live paid `600s` runs additionally wait on `P3-T4` (`MotionDiagram`) and `P3-T5` (Editorial Craft & Visual Skins)**. *(Step 2 & Step 3 `$0.00` plumbing/CI shipped cleanly as `P4-T1A` in `PR #229`.)*
 **Owning Component**: Pipeline Orchestrator (`studio/src/run-pipeline/`), Remotion Compositor (`studio/src/compositor/`), Deploy/CI (`.github/workflows/deploy.yml`, `deploy/deploy.sh`).
 **Success Criteria**:
 1. `B1`, `B2`, and `B3` pass the 5-point Watch Scorecard at full **`600s` (8–10 min)** headlessly (`<= $6–$8` COGS per 10-min run via selective generative video caps) with zero mid-video pacing sag or cross-chapter continuity breaks.
@@ -128,7 +128,7 @@ npm test -- --maxWorkers=2 --testTimeout=30000
 ## Additional Info
 
 ### Dependencies & Deliverables
-- **Depends On:** `P3-T2` (`3/3` at `180s`), `N11`, `N14`, `N15`; plus `P3-T4` (`MotionDiagram`) for Step 1 live paid `600s` runs (`Step 2` & `Step 3` `$0.00` plumbing/CI have no `P3-T4` dependency).
+- **Depends On:** `P3-T2` (`3/3` at `180s`), `N11`, `N14`, `N15`; plus `P3-T4` (`MotionDiagram`) and `P3-T5` (Editorial Craft & Visual Skins) before Step 1 live paid `600s` runs (`Step 2` & `Step 3` `$0.00` plumbing/CI shipped in `P4-T1A` `PR #229`).
 - **Deliverables:** Validated `600s` `B1`–`B3` benchmarks, `path-b-explainer.ts` orchestrator integration, updated `cost-estimate.ts`, CI/VPS Chromium support.
 - **Unblocks:** `P4-T2` (Single-Gate UX & Cross-Episode Continuity) and lifting the `AGENTS.md` moratorium.
 
@@ -141,6 +141,7 @@ npm test -- --maxWorkers=2 --testTimeout=30000
 
 ## Revision Log
 
+- **r4 (2026-12-20):** Recorded `P4-T1A` (`PR #229`, `$0.00` Step 2/3 orchestrator cutover & CI) merged at `33eecc4`; updated live paid `600s` gate to wait on both `P3-T4` (`PR #228`) and `P3-T5` (`phase3-task5-editorial-craft-and-visual-skins.md`).
 - **r3 (2026-12-20):** Clarified dependency boundary with `P3-T4` (`MotionDiagram` Engine): `$0.00` Step 2 (`path-b-explainer.ts` + Prisma migration + `UsageEvent` + cancellation/heartbeat) and Step 3 (`600s --stub` + Ubuntu Chromium CI) can proceed immediately, while live paid `600s` `B1`–`B3` runs hold until `P3-T4` lands.
 - **r2 (2026-12-18):** Tightened `maxGenerativeVideoSeconds` from `90` to `54` (`DEFAULT_GENERATIVE_VIDEO_FRACTION = 0.09`) and added the mandatory 5-step Cost-Control & Stage-Gating Protocol (`$0.00` stub/Step 2–3 verification, `180s`-first prompt tweaks, solo `B1` pre-media checkpoint inspection before `B2`/`B3`, localized `--repair-existing` reuse, and reusing `B1` `600s` for `H1` YouTube verification).
 - **r1 (2026-12-11):** First issue.
