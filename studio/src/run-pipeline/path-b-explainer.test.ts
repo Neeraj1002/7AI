@@ -573,6 +573,9 @@ import { deriveLongFormRunFields } from '../long-form/run-fields';
 import { deriveVideoReviewView } from '../api/routers/runs';
 import { resumeStaleWindowMs } from './resume-on-startup';
 import { ProductionBibleSchema } from '../types/production-bible';
+import * as visualDirectorMod from '../agents/visual-director';
+import { renderExplainerWithRemotion } from '../remotion/render';
+import { FOUR_DOMAIN_STRESS_FIXTURES } from '../motion-diagrams/__fixtures__/four-domain-stress';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -587,6 +590,7 @@ beforeEach(() => {
   store.r2Configured = false;
   store.heartbeatCount = 0;
   clearRunAbortController(store.run.id);
+  store.run.id = 'run-pathb-1';
   store.run.status = 'pending';
   store.run.currentStage = 'intake';
   store.run.intakeParsed = null;
@@ -772,5 +776,71 @@ describe('Path B Explainer Orchestrator Cutover', () => {
     );
     expect(win).toBeGreaterThanOrEqual(3 * 60 * 60 * 1000);
     expect(os.tmpdir().length).toBeGreaterThan(0);
+  });
+
+  it('forwards motion-diagram scenes with visualKind=motion-diagram, empty assetPath, and parsed motionDiagram to Remotion', async () => {
+    store.run.id = 'run-pathb-diag-1';
+    const fixture = FOUR_DOMAIN_STRESS_FIXTURES[0];
+    const diagSpec = fixture.diagram;
+    const chapterText =
+      'Water backs up behind the closed flood barrier until engineers open the lower drainage sluice gate.';
+    store.stages.push({
+      id: 'stage-gate1-diag',
+      pipelineRunId: store.run.id,
+      stageName: 'gate1',
+      attemptNumber: 1,
+      status: 'completed',
+      input: {},
+      output: {
+        outcome: 'approve',
+        sanctionedScriptText: chapterText,
+        chapters: [{ title: 'Relief Gate', text: chapterText }],
+      },
+      errorMessage: null,
+      startedAt: new Date(),
+      completedAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    store.run.status = 'running';
+    store.run.currentStage = 'video_generation';
+
+    const spyPlan = vi.spyOn(visualDirectorMod, 'planVisualsForBible').mockResolvedValueOnce({
+      visualPlan: {
+        visualSource: 'hybrid',
+        beats: [
+          {
+            beatId: '0:0',
+            chapterIndex: 0,
+            clauseText: chapterText,
+            spokenAnchor: 'Water backs up behind',
+            visualStrategy: 'motion-diagram',
+            cameraIntent: 'static-diagram',
+            transitionOut: 'cut',
+            pacingIntent: 'explanatory-hold',
+            estimatedDurationSec: fixture.expectedDurationSec,
+            motionDiagram: diagSpec,
+            stillPrompt: 'Architectural elevation cutaway of flood barrier and lower drainage sluice.',
+          },
+        ],
+      },
+      llmCalls: [],
+      totalCostUsd: 0,
+    } as never);
+
+    try {
+      await runPathBVideoGenerationStage(store.run.id);
+    } finally {
+      spyPlan.mockRestore();
+    }
+
+    expect(store.run.lastError).toBeNull();
+    const renderCalls = vi.mocked(renderExplainerWithRemotion).mock.calls;
+    const lastRenderInput = renderCalls[renderCalls.length - 1]?.[0];
+    expect(lastRenderInput?.scenes).toHaveLength(1);
+    const scene = lastRenderInput!.scenes[0];
+    expect(scene.visualKind).toBe('motion-diagram');
+    expect(scene.assetPath).toBe('');
+    expect(scene.motionDiagram).toEqual(diagSpec);
   });
 });

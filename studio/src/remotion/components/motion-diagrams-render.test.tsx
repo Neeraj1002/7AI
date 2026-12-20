@@ -209,6 +209,17 @@ describe('Remotion MotionDiagramView multi-frame render assertions', () => {
     expect(html1).toContain('data-sketch-reveal="1.00"');
     expect(html0).toContain('data-highlight-band="0.00"');
     expect(html1).toContain('data-highlight-band="1.00"');
+    expect(html1).toContain('data-callout-borderless="true"');
+    expect(html1).toContain('data-zone-hatch="structure"');
+
+    const curveDiagram = FOUR_DOMAIN_STRESS_FIXTURES.find(
+      (f) => f.diagram.kind === 'dynamic-chart' && f.diagram.mode === 'animated-curve',
+    )!.diagram;
+    const curveHtml = renderToStaticMarkup(
+      <MotionDiagramView diagram={curveDiagram} palette={EXPLAINER_IVORY_PALETTE} width={1920} height={1080} progress={0.55} />,
+    );
+    expect(curveHtml).toContain('data-area-gradient="md-area-grad-0"');
+    expect(curveHtml).toContain('data-tracking-tip="');
 
     const compute = FOUR_DOMAIN_STRESS_FIXTURES.find((f) => f.id === 'compute-power-pipeline')!.diagram;
     const computeHtml = renderToStaticMarkup(

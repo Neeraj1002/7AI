@@ -262,6 +262,8 @@ const ChamberAndBarrierSvg: React.FC<{
       const hlT = z.highlightSweep ? windowProgress(progress, 0.18, 0.56) : 0;
       const hlW = z.label ? Math.min(z.rect.w - 24, z.label.length * 13 + 22) : 0;
       const stamp = z.stampBadge ? springStampMetrics(progress, 0.62) : null;
+      const hatchId =
+        z.tone === 'structure' || z.tone === 'substrate' ? `md-hatch-${z.tone}` : null;
       return (
         <g key={`zone-${z.id}`}>
           {isIso ? (
@@ -285,6 +287,18 @@ const ChamberAndBarrierSvg: React.FC<{
               fill={hexToRgba(color, fillAlpha)}
               stroke={color}
               strokeWidth={2}
+            />
+          )}
+          {hatchId && !isIso && (
+            <rect
+              x={clamp(z.rect.x, 0, W)}
+              y={clamp(z.rect.y, 0, H)}
+              width={clamp(z.rect.w, 1, W - z.rect.x)}
+              height={clamp(z.rect.h, 1, H - z.rect.y)}
+              rx={6}
+              fill={`url(#${hatchId})`}
+              pointerEvents="none"
+              data-zone-hatch={z.tone}
             />
           )}
           {z.highlightSweep && hlW > 0 && (
@@ -347,9 +361,13 @@ const ChamberAndBarrierSvg: React.FC<{
       );
     }
     const pts = (z.polygon ?? []).map(([px, py]) => `${clamp(px, 0, W)},${clamp(py, 0, H)}`).join(' ');
+    const hatchId = z.tone === 'structure' || z.tone === 'substrate' ? `md-hatch-${z.tone}` : null;
     return (
       <g key={`zone-${z.id}`}>
         <polygon points={pts} fill={hexToRgba(color, fillAlpha)} stroke={color} strokeWidth={2} />
+        {hatchId && (
+          <polygon points={pts} fill={`url(#${hatchId})`} pointerEvents="none" data-zone-hatch={z.tone} />
+        )}
       </g>
     );
   };
@@ -635,6 +653,14 @@ const ChamberAndBarrierSvg: React.FC<{
 
   return (
     <>
+      <defs>
+        <pattern id="md-hatch-structure" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+          <line x1="0" y1="0" x2="0" y2="10" stroke={theme.semantic.structure} strokeWidth="1.5" strokeOpacity="0.22" />
+        </pattern>
+        <pattern id="md-hatch-substrate" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
+          <line x1="0" y1="0" x2="0" y2="12" stroke={theme.semantic.substrate} strokeWidth="1.5" strokeOpacity="0.26" />
+        </pattern>
+      </defs>
       {diagram.zones.map(renderZone)}
       {(diagram.levels ?? []).map(renderLevel)}
       {(diagram.barriers ?? []).map(renderBarrier)}
@@ -646,7 +672,8 @@ const ChamberAndBarrierSvg: React.FC<{
         const boxX = clamp(c.x - boxW / 2, 12, W - boxW - 12);
         const boxY = clamp(c.y - 18, 12, H - 48);
         const stamp = c.stampAt !== undefined ? springStampMetrics(progress, c.stampAt) : null;
-        const hlT = c.highlightBand ? windowProgress(progress, 0.2, 0.58) : 0;
+        const sweepStart = c.stampAt !== undefined ? Math.max(0, c.stampAt - 0.12) : 0.14;
+        const hlT = c.highlightBand ? windowProgress(progress, sweepStart, Math.min(1, sweepStart + 0.36)) : 0;
         const pivotX = boxX + boxW / 2;
         const pivotY = boxY + 18;
         const stampTransform = stamp
@@ -658,47 +685,59 @@ const ChamberAndBarrierSvg: React.FC<{
             key={`callout-${idx}`}
             opacity={stamp ? stamp.opacity : 1}
             data-callout-stamp={stamp ? stamp.scale.toFixed(2) : undefined}
+            data-callout-borderless="true"
           >
             {c.targetX !== undefined && c.targetY !== undefined && (
-              <line
-                x1={boxX + boxW / 2}
-                y1={boxY + 18}
-                x2={c.targetX}
-                y2={c.targetY}
-                stroke={cColor}
-                strokeWidth={2}
-                strokeDasharray="4 4"
-              />
+              <>
+                <line
+                  x1={pivotX}
+                  y1={boxY + 28}
+                  x2={c.targetX}
+                  y2={c.targetY}
+                  stroke={cColor}
+                  strokeWidth={1.5}
+                  strokeDasharray="3 3"
+                  opacity={0.78}
+                />
+                <circle cx={c.targetX} cy={c.targetY} r={3} fill={cColor} />
+              </>
             )}
             <g transform={stampTransform}>
               <rect
-                x={boxX}
-                y={boxY}
-                width={boxW}
-                height={36}
-                rx={8}
-                fill={theme.palette.bg}
+                x={boxX + 4}
+                y={boxY + 2}
+                width={boxW - 8}
+                height={32}
+                rx={4}
+                fill={hexToRgba(theme.palette.bg, 0.84)}
+              />
+              <line
+                x1={boxX + 6}
+                y1={boxY + 7}
+                x2={boxX + 6}
+                y2={boxY + 29}
                 stroke={cColor}
-                strokeWidth={2}
+                strokeWidth={3}
+                strokeLinecap="round"
               />
               {c.highlightBand && (
                 <rect
-                  x={boxX + 6}
+                  x={boxX + 12}
                   y={boxY + 6}
-                  width={(boxW - 12) * hlT}
+                  width={(boxW - 20) * hlT}
                   height={24}
-                  rx={5}
-                  fill={hexToRgba('#F59E0B', 0.28)}
+                  rx={4}
+                  fill={hexToRgba('#F59E0B', 0.30)}
                   data-highlight-band={hlT.toFixed(2)}
                 />
               )}
               <text
-                x={boxX + boxW / 2}
+                x={boxX + boxW / 2 + 2}
                 y={boxY + 19}
                 textAnchor="middle"
                 dominantBaseline="middle"
-                fill={theme.palette.text}
-                fontSize={16}
+                fill={cColor}
+                fontSize={17}
                 fontWeight={800}
                 fontFamily={SANS_FONT}
               >
@@ -1002,6 +1041,28 @@ const DynamicChartSvg: React.FC<{
 
     return (
       <>
+        <defs>
+          {diagram.series.map((series, si) => {
+            const color = theme.semantic[series.tone];
+            const clipPts: Array<[number, number]> = series.points.map((pt, pi) => [
+              chartLeft + (pi / Math.max(1, series.points.length - 1)) * chartW,
+              chartBottom - ((pt.yValue - minY) / ySpan) * chartH,
+            ]);
+            const clipTip = clipPts.length >= 2 ? pointOnPolyline(clipPts, drawProg) : null;
+            const clipWidth = clipTip ? Math.max(0, clipTip.x - chartLeft) : chartW * drawProg;
+            return (
+              <React.Fragment key={`curve-defs-${si}`}>
+                <linearGradient id={`md-area-grad-${si}`} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor={color} stopOpacity={0.28} />
+                  <stop offset="100%" stopColor={color} stopOpacity={0.02} />
+                </linearGradient>
+                <clipPath id={`md-area-clip-${si}`}>
+                  <rect x={chartLeft} y={chartTop - 16} width={clipWidth.toFixed(1)} height={chartH + 24} />
+                </clipPath>
+              </React.Fragment>
+            );
+          })}
+        </defs>
         <line x1={chartLeft} y1={chartBottom} x2={chartRight} y2={chartBottom} stroke={theme.palette.border} strokeWidth={2} />
         <line x1={chartLeft} y1={chartTop} x2={chartLeft} y2={chartBottom} stroke={theme.palette.border} strokeWidth={2} />
         {diagram.threshold && (() => {
@@ -1028,8 +1089,27 @@ const DynamicChartSvg: React.FC<{
             pathLen += Math.hypot(pts[i].px - pts[i - 1].px, pts[i].py - pts[i - 1].py);
           }
           const dashOffset = pathLen * (1 - drawProg);
+          const polyPairs: Array<[number, number]> = pts.map((p) => [p.px, p.py]);
+          const areaPath =
+            pts.length >= 2
+              ? `M ${pts[0].px.toFixed(1)} ${pts[0].py.toFixed(1)} ` +
+                pts
+                  .slice(1)
+                  .map((p) => `L ${p.px.toFixed(1)} ${p.py.toFixed(1)}`)
+                  .join(' ') +
+                ` L ${pts[pts.length - 1].px.toFixed(1)} ${chartBottom.toFixed(1)} L ${pts[0].px.toFixed(1)} ${chartBottom.toFixed(1)} Z`
+              : '';
+          const tipPt = polyPairs.length >= 2 ? pointOnPolyline(polyPairs, drawProg) : null;
           return (
             <g key={`series-${si}`}>
+              {areaPath && (
+                <path
+                  d={areaPath}
+                  fill={`url(#md-area-grad-${si})`}
+                  clipPath={`url(#md-area-clip-${si})`}
+                  data-area-gradient={`md-area-grad-${si}`}
+                />
+              )}
               <polyline
                 points={pts.map((p) => `${p.px.toFixed(1)},${p.py.toFixed(1)}`).join(' ')}
                 fill="none"
@@ -1041,6 +1121,12 @@ const DynamicChartSvg: React.FC<{
                 strokeDashoffset={dashOffset.toFixed(1)}
                 data-dash-offset={dashOffset.toFixed(1)}
               />
+              {tipPt && drawProg > 0.01 && (
+                <g data-tracking-tip={`${tipPt.x.toFixed(1)},${tipPt.y.toFixed(1)}`}>
+                  <circle cx={tipPt.x} cy={tipPt.y} r={10} fill={hexToRgba(color, 0.24)} />
+                  <circle cx={tipPt.x} cy={tipPt.y} r={5} fill={color} stroke={theme.palette.bg} strokeWidth={2} />
+                </g>
+              )}
               {si === 0 &&
                 pts.map((p, pi) => (
                   <text
