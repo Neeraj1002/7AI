@@ -108,7 +108,7 @@ export async function recordStageProgress(
 ): Promise<PipelineStage> {
   const row = await prisma.pipelineStage.update({
     where: { id },
-    data: { output: partialOutput as Prisma.InputJsonValue },
+    data: { output: partialOutput as Prisma.InputJsonValue, updatedAt: new Date() },
   });
   return toDomainStage(row);
 }
@@ -140,7 +140,7 @@ export async function patchStageOutput(
   const merged = { ...((current.output ?? {}) as Record<string, unknown>), ...partial };
   const row = await prisma.pipelineStage.update({
     where: { id },
-    data: { output: merged as Prisma.InputJsonValue },
+    data: { output: merged as Prisma.InputJsonValue, updatedAt: new Date() },
   });
   return toDomainStage(row);
 }

@@ -1028,6 +1028,7 @@ export const runsRouter = router({
           videoKind: 'long',
           targetSeconds: request.targetSeconds,
           secondsPerStill: request.secondsPerStill,
+          presetKey: request.profile?.direction?.preset,
           ...(effectiveVisualSource && { visualSource: effectiveVisualSource }),
         });
         maxCostUsd = input.maxCostUsd ?? estimate.suggestedMaxUsd;
@@ -1125,6 +1126,7 @@ export const runsRouter = router({
         videoKind: request.videoKind,
         targetSeconds: request.targetSeconds,
         secondsPerStill: input.options?.secondsPerStill ?? request.secondsPerStill,
+        presetKey: request.profile?.direction?.preset,
         ...(effectiveVisualSource && { visualSource: effectiveVisualSource }),
       });
       let remainingWeeklyUsd: number;

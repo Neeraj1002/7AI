@@ -4,12 +4,12 @@ import fsp from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { bundle } from '@remotion/bundler';
-import { makeCancelSignal, renderMedia, selectComposition } from '@remotion/renderer';
+import { makeCancelSignal, openBrowser, renderMedia, selectComposition } from '@remotion/renderer';
 import { env } from '../config/env';
 import { DATA_DIR, STUDIO_ROOT } from '../config/paths';
+import { execFileWithAbort, registerAbortCleanup } from '../run-pipeline/abort-exec';
+import { RunCancelledError } from '../run-pipeline/cancellation-registry';
 import {
   measureIntegratedLufs,
   computeBedGainDb,
@@ -37,7 +37,6 @@ import {
 } from './types';
 import type { AudioBedTrack } from '../audio-bed';
 
-const execFileAsync = promisify(execFile);
 const FFMPEG_BUFFER = 32 * 1024 * 1024;
 
 let cachedBundlePromise: Promise<string> | null = null;
@@ -197,20 +196,25 @@ async function startLocalAssetServer(): Promise<AssetRegistry> {
   };
 }
 
-async function probeMediaDuration(filePath: string): Promise<number | undefined> {
+async function probeMediaDuration(filePath: string, signal?: AbortSignal): Promise<number | undefined> {
   try {
-    const { stdout } = await execFileAsync(env.FFPROBE_PATH, [
-      '-v',
-      'error',
-      '-show_entries',
-      'format=duration',
-      '-of',
-      'default=noprint_wrappers=1:nokey=1',
-      filePath,
-    ]);
+    const { stdout } = await execFileWithAbort(
+      env.FFPROBE_PATH,
+      [
+        '-v',
+        'error',
+        '-show_entries',
+        'format=duration',
+        '-of',
+        'default=noprint_wrappers=1:nokey=1',
+        filePath,
+      ],
+      { signal },
+    );
     const val = parseFloat(stdout.trim());
     return Number.isFinite(val) && val > 0 ? val : undefined;
-  } catch {
+  } catch (err) {
+    if (err instanceof RunCancelledError) throw err;
     return undefined;
   }
 }
@@ -218,18 +222,20 @@ async function probeMediaDuration(filePath: string): Promise<number | undefined>
 async function normalizeMuxedLoudness(params: {
   rawMp4Path: string;
   outputPath: string;
+  signal?: AbortSignal;
 }): Promise<void> {
   const { targetLufs, normalizeTruePeakDb, normalizeLra } = QUALITY_SPEC.loudness;
   const measureFilter = `aformat=channel_layouts=stereo,loudnorm=I=${targetLufs}:TP=${normalizeTruePeakDb}:LRA=${normalizeLra}:print_format=json`;
   let measured: MeasuredLoudness | undefined;
   try {
-    const { stderr } = await execFileAsync(
+    const { stderr } = await execFileWithAbort(
       env.FFMPEG_PATH,
       ['-hide_banner', '-i', params.rawMp4Path, '-af', measureFilter, '-f', 'null', '-'],
-      { maxBuffer: FFMPEG_BUFFER },
+      { maxBuffer: FFMPEG_BUFFER, signal: params.signal },
     );
     measured = parseLoudnormJson(stderr);
-  } catch {
+  } catch (err) {
+    if (err instanceof RunCancelledError) throw err;
     // Fall back to single-pass loudnorm below
   }
 
@@ -240,7 +246,7 @@ async function normalizeMuxedLoudness(params: {
 
   const partial = `${params.outputPath}.norm.partial.mp4`;
   try {
-    await execFileAsync(
+    await execFileWithAbort(
       env.FFMPEG_PATH,
       [
         '-y',
@@ -269,7 +275,7 @@ async function normalizeMuxedLoudness(params: {
         '+faststart',
         partial,
       ],
-      { maxBuffer: FFMPEG_BUFFER },
+      { maxBuffer: FFMPEG_BUFFER, signal: params.signal },
     );
     await fsp.rename(partial, params.outputPath);
   } finally {
@@ -440,22 +446,17 @@ export async function renderExplainerWithRemotion(
       ...(primaryFontUrl && { fontUrls: { primary: primaryFontUrl } }),
     };
 
-    const serveUrl = await getRemotionServeUrl();
-    const composition = await selectComposition({
-      serveUrl,
-      id: REMOTION_COMPOSITION_ID,
-      inputProps,
-    });
-
-    const { cancelSignal, cancel } = makeCancelSignal();
-    const onAbort = () => cancel();
-    if (params.signal) {
-      if (params.signal.aborted) {
-        cancel();
-      } else {
-        params.signal.addEventListener('abort', onAbort, { once: true });
-      }
+    if (params.signal?.aborted) {
+      throw new RunCancelledError('Remotion render aborted before launch');
     }
+
+    const serveUrl = await getRemotionServeUrl();
+    const { cancelSignal, cancel } = makeCancelSignal();
+    const browser = await openBrowser('chrome');
+    const unregisterAbort = registerAbortCleanup(params.signal, () => {
+      cancel();
+      void browser.close({ silent: true });
+    });
 
     const envConcurrency = Number(env.REMOTION_CONCURRENCY);
     const resolvedConcurrency =
@@ -467,6 +468,13 @@ export async function renderExplainerWithRemotion(
 
     let lastLoggedBucket = -1;
     try {
+      const composition = await selectComposition({
+        serveUrl,
+        id: REMOTION_COMPOSITION_ID,
+        inputProps,
+        puppeteerInstance: browser,
+      });
+
       await renderMedia({
         composition: {
           ...composition,
@@ -479,6 +487,7 @@ export async function renderExplainerWithRemotion(
         codec: 'h264',
         outputLocation: rawMp4Path,
         inputProps,
+        puppeteerInstance: browser,
         pixelFormat: 'yuv420p',
         colorSpace: 'bt709',
         crf: QUALITY_SPEC.video.crf,
@@ -498,8 +507,18 @@ export async function renderExplainerWithRemotion(
           params.onProgress?.(progress);
         },
       });
+    } catch (err) {
+      if (params.signal?.aborted) {
+        throw new RunCancelledError('Remotion render aborted via AbortSignal');
+      }
+      throw err;
     } finally {
-      params.signal?.removeEventListener('abort', onAbort);
+      unregisterAbort();
+      await browser.close({ silent: true }).catch(() => undefined);
+    }
+
+    if (params.signal?.aborted) {
+      throw new RunCancelledError('Remotion render aborted before audio normalization');
     }
 
     // Two-pass EBU R128 broadcast loudness normalization (-14 LUFS, -1.5 dBTP, 48kHz stereo, +faststart)
@@ -507,6 +526,7 @@ export async function renderExplainerWithRemotion(
     await normalizeMuxedLoudness({
       rawMp4Path,
       outputPath: params.outputPath,
+      signal: params.signal,
     });
 
     const audioProblem = audioTimelineProblem(await probeAudioTimeline(params.outputPath));
@@ -521,7 +541,7 @@ export async function renderExplainerWithRemotion(
       }
     }
 
-    const probedDuration = (await probeMediaDuration(params.outputPath)) ?? totalFrames / fps;
+    const probedDuration = (await probeMediaDuration(params.outputPath, params.signal)) ?? totalFrames / fps;
     return {
       videoPath: params.outputPath,
       durationSeconds: Number(probedDuration.toFixed(3)),

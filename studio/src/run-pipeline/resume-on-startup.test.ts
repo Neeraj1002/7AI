@@ -112,4 +112,18 @@ describe('resumeOnStartup', () => {
     expect(mocks.runVideoGenerationStage).not.toHaveBeenCalled();
     expect(mocks.updatePipelineRun).toHaveBeenCalledWith('r1', expect.objectContaining({ status: 'needs_attention' }));
   });
+
+  it('keeps a running stage fresh when recordStageProgress refreshed updatedAt past a stale startedAt', async () => {
+    const fourHoursAgo = new Date(Date.now() - 4 * 60 * 60 * 1000);
+    const thirtySecondsAgo = new Date(Date.now() - 30 * 1000);
+    mocks.listRunsByStatus.mockImplementation(async (s: string) =>
+      s === 'running' ? [run({ id: 'r3', creationOptions: { videoKind: 'long' } })] : [],
+    );
+    mocks.findLatestStageForRun.mockResolvedValue(
+      stage({ pipelineRunId: 'r3', startedAt: fourHoursAgo, createdAt: fourHoursAgo, updatedAt: thirtySecondsAgo }),
+    );
+    await resumeOnStartup();
+    expect(mocks.runVideoGenerationStage).toHaveBeenCalledWith('r3');
+    expect(mocks.updatePipelineRun).not.toHaveBeenCalledWith('r3', expect.objectContaining({ status: 'needs_attention' }));
+  });
 });

@@ -24,6 +24,8 @@ function toDomainRun(row: PrismaPipelineRun): PipelineRun {
     intakeParsed: (row.intakeParsed as IntakeParsed | null) ?? null,
     creationOptions: (row.creationOptions as CreationOptions | null) ?? null,
     profileVersionId: row.profileVersionId,
+    productionBibleKey: row.productionBibleKey ?? null,
+    productionBibleVersion: row.productionBibleVersion ?? null,
     retryCount: row.retryCount,
     lastError: row.lastError,
     startedAt: row.startedAt,
@@ -158,6 +160,8 @@ export type PipelineRunPatch = Partial<{
   status: PipelineRunStatus;
   currentStage: StageName | null;
   intakeParsed: IntakeParsed | null;
+  productionBibleKey: string | null;
+  productionBibleVersion: number | null;
   retryCount: number;
   lastError: string | null;
   startedAt: Date;
@@ -177,6 +181,10 @@ export async function updatePipelineRun(
     ...(patch.intakeParsed !== undefined && {
       intakeParsed:
         patch.intakeParsed === null ? Prisma.JsonNull : (patch.intakeParsed as Prisma.InputJsonValue),
+    }),
+    ...(patch.productionBibleKey !== undefined && { productionBibleKey: patch.productionBibleKey }),
+    ...(patch.productionBibleVersion !== undefined && {
+      productionBibleVersion: patch.productionBibleVersion,
     }),
     ...(patch.retryCount !== undefined && { retryCount: patch.retryCount }),
     ...(patch.lastError !== undefined && { lastError: patch.lastError }),

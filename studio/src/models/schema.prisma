@@ -288,6 +288,10 @@ model PipelineRun {
   profileVersionId String?                @db.Uuid
   profileVersion   ChannelProfileVersion? @relation(fields: [profileVersionId], references: [id])
 
+  // Path B Phase 4 Task 1: externalized ProductionBible pointer in R2 / DATA_DIR/bibles/
+  productionBibleKey     String? @db.VarChar(255)
+  productionBibleVersion Int?
+
   retryCount Int     @default(0)
   lastError  String? @db.Text
 

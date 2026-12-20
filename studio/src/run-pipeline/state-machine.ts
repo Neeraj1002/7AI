@@ -226,6 +226,10 @@ export async function runIntakeStage(runId: string): Promise<PipelineRun> {
   if (!run) {
     throw new Error(`PipelineRun ${runId} not found`);
   }
+  if (run.profileVersionId) {
+    const pathB = await import('./path-b-explainer');
+    if (await pathB.isPathBExplainerRun(run)) return pathB.runPathBIntakeStage(runId);
+  }
 
   await updatePipelineRun(runId, {
     status: 'running',
@@ -355,6 +359,10 @@ export async function runScriptGenerationStage(runId: string): Promise<PipelineR
   const run = await findPipelineRunById(runId);
   if (!run) {
     throw new Error(`PipelineRun ${runId} not found`);
+  }
+  if (run.profileVersionId) {
+    const pathB = await import('./path-b-explainer');
+    if (await pathB.isPathBExplainerRun(run)) return pathB.runPathBScriptGenerationStage(runId);
   }
   if (!run.intakeParsed) {
     throw new Error(`PipelineRun ${runId} has no intakeParsed output — run intake before script_generation`);
@@ -778,6 +786,10 @@ export async function runVideoGenerationStage(
   const run = await findPipelineRunById(runId);
   if (!run) {
     throw new Error(`PipelineRun ${runId} not found`);
+  }
+  if (!testOverrides?.forcedPlan && run.profileVersionId) {
+    const pathB = await import('./path-b-explainer');
+    if (await pathB.isPathBExplainerRun(run)) return pathB.runPathBVideoGenerationStage(runId);
   }
   if (!run.intakeParsed) {
     throw new Error(`PipelineRun ${runId} has no intakeParsed output — cannot plan video production`);
@@ -1572,6 +1584,10 @@ export async function runVideoReviewStage(runId: string): Promise<PipelineRun> {
   const run = await findPipelineRunById(runId);
   if (!run) {
     throw new Error(`PipelineRun ${runId} not found`);
+  }
+  if (run.profileVersionId) {
+    const pathB = await import('./path-b-explainer');
+    if (await pathB.isPathBExplainerRun(run)) return pathB.runPathBVideoReviewStage(runId);
   }
   if (!run.intakeParsed) {
     throw new Error(`PipelineRun ${runId} has no intakeParsed output`);
