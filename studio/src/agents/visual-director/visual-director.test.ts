@@ -730,4 +730,109 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
     expect(res.visualPlan.beats[2].visualStrategy).toBe('motion-diagram');
     expect(res.visualPlan.beats[2].detailLoupe).toBeUndefined();
   });
+
+  it('drops straddling cameraFocus without downgrading motion-diagram and drops off-primitive detailLoupe', async () => {
+    const bible = makeApprovedBible();
+    const mockComplete = vi.fn(async (req: { messages: Array<{ content: string }> }) => {
+      const isCh0 = (req.messages[0]?.content ?? '').includes('Chapter 1 of 2');
+      return {
+        text: JSON.stringify({
+          continuityBible: {
+            paletteTokens: ['warm-ivory'],
+            eraSetting: 'modern',
+            scaleRules: ['left-to-right'],
+            recurringEntities: [],
+          },
+          ...(isCh0 && { audioLayer: 'calm' }),
+          beats: isCh0
+            ? [
+                {
+                  clauseText: 'A hollow arm sinks to seal the sea from the bed.',
+                  spokenAnchor: 'A hollow arm sinks',
+                  estimatedDurationSec: 4.5,
+                  pacingIntent: 'standard',
+                  visualStrategy: 'motion-diagram',
+                  cameraIntent: 'static-diagram',
+                  transitionOut: 'cut',
+                  focalBox: null,
+                  continuityRefs: [],
+                  cardSpec: null,
+                  motionDiagramSpec: {
+                    kind: 'chamber-and-barrier',
+                    title: 'Fill, sink, seal',
+                    tone: 'light',
+                    cameraFocus: {
+                      fromBox: { x: 0, y: 0, w: 1000, h: 562 },
+                      toBox: { x: 200, y: 120, w: 600, h: 340 },
+                      startAt: 0.2,
+                      endAt: 0.7,
+                    },
+                    zones: [
+                      { id: 'sea', label: 'Sea', rect: { x: 0, y: 150, w: 300, h: 300 }, shape: 'rect', tone: 'fluid' },
+                      { id: 'bed', label: 'Channel bed', rect: { x: 0, y: 450, w: 1000, h: 112 }, shape: 'rect', tone: 'substrate' },
+                    ],
+                  },
+                  stillPrompt: 'Cross-section of sinking arm.',
+                },
+                {
+                  clauseText: 'Two floating arms sit inside shore dry docks.',
+                  spokenAnchor: 'Two floating arms',
+                  estimatedDurationSec: 5.0,
+                  pacingIntent: 'standard',
+                  visualStrategy: 'motion-diagram',
+                  cameraIntent: 'static-diagram',
+                  transitionOut: 'cut',
+                  focalBox: null,
+                  continuityRefs: [],
+                  cardSpec: null,
+                  motionDiagramSpec: {
+                    kind: 'chamber-and-barrier',
+                    title: 'Two floating arms',
+                    tone: 'light',
+                    zones: [
+                      { id: 'channel', rect: { x: 0, y: 170, w: 1000, h: 220 }, shape: 'rect', tone: 'fluid' },
+                      { id: 'arm-n', label: 'Hollow steel arm', rect: { x: 60, y: 110, w: 380, h: 70 }, shape: 'iso-block', tone: 'structure' },
+                    ],
+                  },
+                  detailLoupe: {
+                    anchorX: 0.08,
+                    anchorY: 0.26,
+                    cxPct: 0.62,
+                    cyPct: 0.45,
+                    radiusPx: 150,
+                    label: 'Ball-and-socket joint',
+                  },
+                  stillPrompt: 'Floating steel barrier arms.',
+                },
+              ]
+            : [
+                {
+                  clauseText: 'Gravity drives return flow.',
+                  spokenAnchor: 'Gravity drives return flow',
+                  estimatedDurationSec: 4.5,
+                  pacingIntent: 'standard',
+                  visualStrategy: 'ai-still',
+                  cameraIntent: 'static-diagram',
+                  transitionOut: 'cut',
+                  focalBox: null,
+                  continuityRefs: [],
+                  cardSpec: null,
+                  motionDiagramSpec: null,
+                  stillPrompt: 'Architectural cross-section.',
+                },
+              ],
+        }),
+        model: 'claude-sonnet-test',
+        usage: { inputTokens: 50, outputTokens: 50 },
+        stopReason: 'stop',
+        costUsd: '0.005000',
+      } as unknown as LLMResponse;
+    });
+
+    const res = await planVisualsForBible({ bible }, mockComplete as unknown as typeof callLLM);
+    expect(res.visualPlan.beats[0].visualStrategy).toBe('motion-diagram');
+    expect((res.visualPlan.beats[0].motionDiagram as { cameraFocus?: unknown }).cameraFocus).toBeUndefined();
+    expect(res.visualPlan.beats[1].visualStrategy).toBe('motion-diagram');
+    expect(res.visualPlan.beats[1].detailLoupe).toBeUndefined();
+  });
 });

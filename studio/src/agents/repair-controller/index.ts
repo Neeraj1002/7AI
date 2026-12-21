@@ -266,6 +266,33 @@ function sanitizeStillRepairPrompt(prompt: string, stripGhostOverlay: boolean): 
     .trim();
 }
 
+function classifyLoupeDefect(
+  beat: VisualPlanBeat,
+  defects: MultimodalCriticDefect[],
+): { hasLoupeDefect: boolean; hasUnderlyingStillIssue: boolean; hasUnderlyingDiagramIssue: boolean } {
+  const hasLoupeDefect =
+    Boolean(beat.detailLoupe) &&
+    defects.some((d) =>
+      /\b(?:detail\s*loupe|loupe|magnif|inset|zoom(?:\s+circle)?|circle|anchor)\b/i.test(
+        `${d.category} ${d.detail} ${d.fixGuidance ?? ''}`,
+      ),
+    );
+  const combinedTexts = defects.map((d) => `${d.category} ${d.detail} ${d.fixGuidance ?? ''}`).join(' ');
+  const hasUnderlyingStillIssue =
+    /\b(?:text|label|garbl|collage|panel|split|warped|anatomy|ghost|bleed|contradict|scale|style)\b/i.test(
+      combinedTexts,
+    );
+  const hasUnderlyingDiagramIssue =
+    /\b(?:overlap|collid|clipp|truncat|occlud|chart|curve|matrix|table|row|column|axis|threshold|dimension|rotor|flow|direction|inverted|physics|contradict|camerafocus|heading|title)\b/i.test(
+      combinedTexts,
+    );
+  return { hasLoupeDefect, hasUnderlyingStillIssue, hasUnderlyingDiagramIssue };
+}
+
+function stripLoupeGuidance(guidance: string): string {
+  return `${guidance.replace(/\b(?:detail\s*loupe|loupe|magnif(?:ying|ier)?|inset|zoom\s+circle)\b[^.|]*/gi, '').trim()} Single unified full-frame illustration with zero circular inset callouts.`;
+}
+
 function appendRepairGuidance(basePrompt: string | undefined, guidance: string): string {
   const cleanedBase = (basePrompt ?? '').replace(/\s*\[Repair fix:[\s\S]*?\]\s*$/i, '').trim();
   const compactGuidance = guidance.replace(/\s+/g, ' ').trim().slice(0, 320);
@@ -1069,18 +1096,7 @@ export async function runSurgicalRepairLoop(
         }
       } else {
         beat.visualStrategy = 'ai-still';
-        const hasLoupeDefect =
-          Boolean(beat.detailLoupe) &&
-          group.defects.some((d) =>
-            /\b(?:loupe|magnif|inset|zoom(?:\s+circle)?|circle|anchor)\b/i.test(
-              `${d.category} ${d.detail} ${d.fixGuidance ?? ''}`,
-            ),
-          );
-        const hasUnderlyingStillIssue = group.defects.some((d) =>
-          /\b(?:text|label|garbl|collage|panel|split|warped|anatomy|ghost|bleed|contradict|scale|style)\b/i.test(
-            `${d.category} ${d.detail} ${d.fixGuidance ?? ''}`,
-          ),
-        );
+        const { hasLoupeDefect, hasUnderlyingStillIssue } = classifyLoupeDefect(beat, group.defects);
         if (hasLoupeDefect && !hasUnderlyingStillIssue) {
           delete beat.detailLoupe;
           const idxInMedia = mediaBeatIds.lastIndexOf(beatId);
@@ -1102,7 +1118,7 @@ export async function runSurgicalRepairLoop(
           hasCompositeOrGhostDefect,
         );
         const sanitizedGuidance = hasLoupeDefect
-          ? `${guidance.replace(/\b(?:loupe|magnif(?:ying|ier)?|inset|zoom\s+circle)\b[^.|]*/gi, '').trim()} Single unified full-frame illustration with zero circular inset callouts.`
+          ? stripLoupeGuidance(guidance)
           : guidance;
         const effectiveGuidance = hasCompositeOrGhostDefect
           ? `${sanitizedGuidance} Single crisp opaque illustration with zero double exposure, zero transparent bleed, and zero ghost overlays.`
@@ -1126,7 +1142,17 @@ export async function runSurgicalRepairLoop(
       if (!beat) continue;
       touchedBeatIds.push(beatId);
       if (beat.visualStrategy === 'motion-diagram') {
-        const guidance = group.defects.map((d) => d.fixGuidance ?? d.detail).join(' | ');
+        const { hasLoupeDefect, hasUnderlyingDiagramIssue } = classifyLoupeDefect(beat, group.defects);
+        if (hasLoupeDefect && !hasUnderlyingDiagramIssue) {
+          delete beat.detailLoupe;
+          actionSummaries.push(`drop detailLoupe:${beatId}`);
+          continue;
+        }
+        if (hasLoupeDefect) {
+          delete beat.detailLoupe;
+        }
+        const rawGuidance = group.defects.map((d) => d.fixGuidance ?? d.detail).join(' | ');
+        const guidance = hasLoupeDefect ? stripLoupeGuidance(rawGuidance) : rawGuidance;
         const priorDiagramRepair = repairHistory.some(
           (rh) =>
             (rh.beatId === beatId || rh.beatIds?.includes(beatId)) &&
@@ -1147,7 +1173,11 @@ export async function runSurgicalRepairLoop(
           totalSpentUsd = roundUsd(totalSpentUsd + diagCost);
           if (diagRes.ok) {
             beat.motionDiagram = diagRes.motionDiagram;
-            actionSummaries.push(`motion_diagram:${beatId} (${diagRes.summary})`);
+            actionSummaries.push(
+              hasLoupeDefect
+                ? `drop detailLoupe+motion_diagram:${beatId} (${diagRes.summary})`
+                : `motion_diagram:${beatId} (${diagRes.summary})`,
+            );
           } else {
             beat.visualStrategy = 'ai-still';
             beat.stillPrompt = appendRepairGuidance(beat.stillPrompt ?? beat.clauseText, guidance);

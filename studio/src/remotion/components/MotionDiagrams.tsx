@@ -293,6 +293,7 @@ const ChamberAndBarrierSvg: React.FC<{
       const hlT = z.highlightSweep ? windowProgress(progress, 0.18, 0.56) : 0;
       const hlW = z.label ? Math.min(z.rect.w - 24, z.label.length * 13 + 22) : 0;
       const stamp = z.stampBadge ? springStampMetrics(progress, 0.62) : null;
+      const zonePillW = z.label ? Math.min(Math.max(40, z.rect.w - 8), z.label.length * 13 + 22) : 0;
       const hatchId =
         z.tone === 'structure' || z.tone === 'substrate' ? `md-hatch-${z.tone}` : null;
       return (
@@ -330,6 +331,17 @@ const ChamberAndBarrierSvg: React.FC<{
               fill={`url(#${hatchId})`}
               pointerEvents="none"
               data-zone-hatch={z.tone}
+            />
+          )}
+          {z.label && z.tone === 'structure' && zonePillW > 0 && (
+            <rect
+              x={cx - zonePillW / 2}
+              y={cy - 14}
+              width={zonePillW}
+              height={28}
+              rx={5}
+              fill={hexToRgba(theme.palette.bg, 0.92)}
+              data-zone-label-pill={z.id}
             />
           )}
           {z.highlightSweep && hlW > 0 && (

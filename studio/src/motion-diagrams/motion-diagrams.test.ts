@@ -11,6 +11,7 @@ import {
   summarizeMotionDiagram,
   validateDetailLoupeLayout,
   validateMotionDiagramLayout,
+  validateMotionDiagramWithFallback,
   VISUAL_SKIN_KEYS,
   type MotionDiagramSpec,
 } from './index';
@@ -319,5 +320,79 @@ describe('MotionDiagram contracts, 4-domain stress suite & layout.ts geometry gu
       const themed = resolveSkinMotionDiagramTheme({ skin: key, diagramTone: 'light' });
       expect(themed.skin.key).toBe(key);
     }
+  });
+
+  it('rejects partial cameraFocus.toBox label straddling (2:8) and drops empty-anchor detailLoupes (2:6)', () => {
+    // Regression 1: mirror B2 2:8 where toBox={x:200,y:120,w:600,h:340} straddles left "Sea" zone label
+    const straddlingDiagram: MotionDiagramSpec = {
+      kind: 'chamber-and-barrier',
+      title: 'Fill, sink, seal',
+      tone: 'light',
+      cameraFocus: {
+        fromBox: { x: 0, y: 0, w: 1000, h: 562 },
+        toBox: { x: 200, y: 120, w: 600, h: 340 },
+        startAt: 0.2,
+        endAt: 0.7,
+      },
+      zones: [
+        { id: 'sea', label: 'Sea', rect: { x: 0, y: 150, w: 300, h: 300 }, shape: 'rect', tone: 'fluid' },
+        { id: 'bed', label: 'Channel bed', rect: { x: 0, y: 450, w: 1000, h: 112 }, shape: 'rect', tone: 'substrate' },
+      ],
+      barriers: [
+        { id: 'arm', label: 'Hollow arm', x: 400, y: 170, width: 200, height: 270, motion: 'slide-y', fromValue: 0, toValue: 1, startAt: 0.3, endAt: 0.8, tone: 'structure' },
+      ],
+    };
+    const strictRes = validateMotionDiagramLayout(straddlingDiagram, { format: 'long', durationSeconds: 3.5 });
+    expect(strictRes.ok).toBe(false);
+    if (!strictRes.ok) {
+      expect(strictRes.reason).toContain('cameraFocus toBox clips label "zone:sea"');
+    }
+
+    const fallbackRes = validateMotionDiagramWithFallback(straddlingDiagram, { format: 'long', durationSeconds: 3.5 });
+    expect(fallbackRes.droppedCameraFocusReason).toContain('zone:sea');
+    expect(fallbackRes.layout.ok).toBe(true);
+    expect(fallbackRes.diagram.cameraFocus).toBeUndefined();
+
+    // Regression 2: mirror B2 2:6 where anchorX=0.08, anchorY=0.26 lands on blank margin outside all primitives
+    const twoArmsDiagram: MotionDiagramSpec = {
+      kind: 'chamber-and-barrier',
+      title: 'Two floating arms',
+      tone: 'light',
+      zones: [
+        { id: 'channel', rect: { x: 0, y: 170, w: 1000, h: 220 }, shape: 'rect', tone: 'fluid' },
+        { id: 'arm-n', label: 'Hollow steel arm', rect: { x: 60, y: 110, w: 380, h: 70 }, shape: 'iso-block', tone: 'structure' },
+        { id: 'arm-s', rect: { x: 560, y: 380, w: 380, h: 70 }, shape: 'iso-block', tone: 'structure' },
+      ],
+    };
+    const emptyAnchorRes = validateDetailLoupeLayout(
+      {
+        anchorX: 0.08,
+        anchorY: 0.26,
+        cxPct: 0.62,
+        cyPct: 0.45,
+        radiusPx: 150,
+        zoomFactor: 2.5,
+        label: 'Ball-and-socket joint',
+      },
+      { format: 'long', diagram: twoArmsDiagram },
+    );
+    expect(emptyAnchorRes.ok).toBe(false);
+    if (!emptyAnchorRes.ok) {
+      expect(emptyAnchorRes.reason).toContain('does not land inside any rendered motion-diagram primitive');
+    }
+
+    const onArmAnchorRes = validateDetailLoupeLayout(
+      {
+        anchorX: 0.22,
+        anchorY: 0.34,
+        cxPct: 0.62,
+        cyPct: 0.45,
+        radiusPx: 150,
+        zoomFactor: 2.5,
+        label: 'Ball-and-socket joint',
+      },
+      { format: 'long', diagram: twoArmsDiagram },
+    );
+    expect(onArmAnchorRes.ok).toBe(true);
   });
 });

@@ -11,6 +11,7 @@ import {
   summarizeMotionDiagram,
   validateDetailLoupeLayout,
   validateMotionDiagramLayout,
+  validateMotionDiagramWithFallback,
   type DetailLoupeSpec,
   type MotionDiagramSpec,
 } from '../../motion-diagrams';
@@ -334,11 +335,15 @@ function resolveStrategyAndNormalizeBeat(params: {
       );
       strategy = 'ai-still';
     } else {
-      const diagram = parsedDiagram.data;
-      const layout = validateMotionDiagramLayout(diagram, {
+      const checked = validateMotionDiagramWithFallback(parsedDiagram.data, {
         format: 'long',
         durationSeconds: raw.estimatedDurationSec,
       });
+      if (checked.droppedCameraFocusReason) {
+        console.warn(`[visual-director] ${beatId} cameraFocus dropped: ${checked.droppedCameraFocusReason}`);
+      }
+      const diagram = checked.diagram;
+      const layout = checked.layout;
       const fp = diagramFingerprint(diagram);
       const seenDiagrams = params.seenDiagramFingerprints ?? params.seenCardFingerprints;
       if (!layout.ok || seenDiagrams.has(fp)) {
@@ -423,6 +428,7 @@ function resolveStrategyAndNormalizeBeat(params: {
         const loupeLayout = validateDetailLoupeLayout(parsedLoupe.data, {
           format: 'long',
           hasHeaderTitle,
+          diagram: motionDiagram as MotionDiagramSpec | undefined,
         });
         if (!loupeLayout.ok) {
           console.warn(`[visual-director] ${beatId} detailLoupe layout invalid -> dropped: ${loupeLayout.reason}`);
@@ -555,7 +561,7 @@ export function buildStubVisualPlan(params: PlanVisualsParams): PlanVisualsResul
                 tone: 'light',
                 cameraFocus: {
                   fromBox: { x: 0, y: 0, w: 1000, h: 562 },
-                  toBox: { x: 40, y: 60, w: 620, h: 348 },
+                  toBox: { x: 40, y: 50, w: 700, h: 405 },
                   startAt: 0.25,
                   endAt: 0.85,
                 },
@@ -656,6 +662,7 @@ export function buildStubVisualPlan(params: PlanVisualsParams): PlanVisualsResul
         validateDetailLoupeLayout(stubDetailLoupe, {
           format: 'long',
           hasHeaderTitle: Boolean(stubMotionDiagram?.title || stubMotionDiagram?.subtitle),
+          diagram: stubMotionDiagram,
         }).ok
           ? stubDetailLoupe
           : undefined;

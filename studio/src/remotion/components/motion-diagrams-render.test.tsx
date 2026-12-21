@@ -4,7 +4,7 @@ import {
   DETAIL_LOUPE_STRESS_FIXTURE,
   FOUR_DOMAIN_STRESS_FIXTURES,
 } from '../../motion-diagrams/__fixtures__/four-domain-stress';
-import { validateMotionDiagramLayout, VISUAL_SKIN_KEYS } from '../../motion-diagrams';
+import { validateMotionDiagramLayout, VISUAL_SKIN_KEYS, type MotionDiagramSpec } from '../../motion-diagrams';
 import {
   encodeTestPngRgba,
   runRemotionDetailLoupeReadcheck,
@@ -377,7 +377,7 @@ describe('Remotion MotionDiagramView multi-frame render assertions', () => {
       <MotionDiagramView diagram={basin} palette={EXPLAINER_IVORY_PALETTE} width={1920} height={1080} progress={1} />,
     );
     expect(b0).toContain('data-camera-viewbox="0.0 0.0 1000.0 562.0"');
-    expect(b1).toContain('data-camera-viewbox="360.0 80.0 620.0 348.0"');
+    expect(b1).toContain('data-camera-viewbox="440.0 80.0 540.0 310.0"');
 
     const valve = FOUR_DOMAIN_STRESS_FIXTURES.find((f) => f.id === 'biology-valve-pump')!.diagram;
     const vHtml = renderToStaticMarkup(
@@ -548,4 +548,29 @@ describe('Remotion MotionDiagramView multi-frame render assertions', () => {
     },
     90_000,
   );
+
+  it('renders an opaque paper label backing pill over dark structure zones (e.g. iso-block "Hollow steel arm")', () => {
+    const diagram: MotionDiagramSpec = {
+      kind: 'chamber-and-barrier',
+      title: 'Two floating arms',
+      tone: 'light',
+      zones: [
+        { id: 'channel', rect: { x: 0, y: 170, w: 1000, h: 220 }, shape: 'rect', tone: 'fluid' },
+        { id: 'arm-n', label: 'Hollow steel arm', rect: { x: 60, y: 110, w: 380, h: 70 }, shape: 'iso-block', tone: 'structure' },
+      ],
+    };
+    const warmHtml = renderToStaticMarkup(
+      <MotionDiagramView
+        diagram={diagram}
+        palette={EXPLAINER_IVORY_PALETTE}
+        visualSkin="warm-drafting-plate"
+        width={1920}
+        height={1080}
+        progress={0.5}
+      />,
+    );
+    expect(warmHtml).toContain('data-zone-label-pill="arm-n"');
+    expect(warmHtml).toContain('fill="rgba(246, 242, 233, 0.920)"');
+    expect(warmHtml).toContain('Hollow steel arm');
+  });
 });

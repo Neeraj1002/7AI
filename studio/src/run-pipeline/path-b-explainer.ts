@@ -28,7 +28,7 @@ import {
   MotionDiagramSpecSchema,
   summarizeMotionDiagram,
   validateDetailLoupeLayout,
-  validateMotionDiagramLayout,
+  validateMotionDiagramWithFallback,
   type DetailLoupeSpec,
   type MotionDiagramLayoutAdjustment,
   type MotionDiagramSpec,
@@ -1225,16 +1225,18 @@ async function buildAndRenderFromBible(params: {
       asset?.strategy === 'motion-diagram' && beat.motionDiagram
         ? MotionDiagramSpecSchema.safeParse(beat.motionDiagram)
         : null;
-    const motionDiagram =
+    const rawMotionDiagram =
       parsedDiagramRes && parsedDiagramRes.success ? (parsedDiagramRes.data as MotionDiagramSpec) : null;
+    let motionDiagram: MotionDiagramSpec | null = rawMotionDiagram;
     let motionDiagramAdjustments: MotionDiagramLayoutAdjustment[] | undefined;
-    if (motionDiagram) {
-      const check = validateMotionDiagramLayout(motionDiagram, {
+    if (rawMotionDiagram) {
+      const checked = validateMotionDiagramWithFallback(rawMotionDiagram, {
         format: 'long',
         durationSeconds: Math.max(1.5, item.endSec - item.startSec),
       });
-      if (check.ok && check.resolvedAdjustments.length > 0) {
-        motionDiagramAdjustments = check.resolvedAdjustments;
+      motionDiagram = checked.diagram;
+      if (checked.layout.ok && checked.layout.resolvedAdjustments.length > 0) {
+        motionDiagramAdjustments = checked.layout.resolvedAdjustments;
       }
     }
     const visualKind =
@@ -1252,7 +1254,13 @@ async function buildAndRenderFromBible(params: {
       const parsedLoupe = DetailLoupeSpecSchema.safeParse(beat.detailLoupe);
       if (parsedLoupe.success) {
         const hasHeaderTitle = Boolean(motionDiagram?.title || motionDiagram?.subtitle);
-        if (validateDetailLoupeLayout(parsedLoupe.data, { format: 'long', hasHeaderTitle }).ok) {
+        if (
+          validateDetailLoupeLayout(parsedLoupe.data, {
+            format: 'long',
+            hasHeaderTitle,
+            diagram: motionDiagram ?? undefined,
+          }).ok
+        ) {
           detailLoupe = parsedLoupe.data;
         }
       }

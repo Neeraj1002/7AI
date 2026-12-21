@@ -37,7 +37,7 @@ export const FOUR_DOMAIN_STRESS_FIXTURES: readonly DomainFixtureEntry[] = [
       tone: 'light',
       cameraFocus: {
         fromBox: { x: 0, y: 0, w: 1000, h: 562 },
-        toBox: { x: 360, y: 80, w: 620, h: 348 },
+        toBox: { x: 440, y: 80, w: 540, h: 310 },
         startAt: 0.25,
         endAt: 0.85,
       },

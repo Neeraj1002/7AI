@@ -389,6 +389,7 @@ export async function runRemotionMotionDiagramReadcheck(params: {
       width: 1920,
       height: 1080,
       hasHeaderTitle: Boolean(params.diagram.title || params.diagram.subtitle),
+      diagram: params.diagram,
     });
     if (!loupeLayout.ok) {
       return {

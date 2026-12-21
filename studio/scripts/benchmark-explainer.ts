@@ -760,7 +760,7 @@ async function run(): Promise<void> {
       MotionDiagramSpecSchema,
       summarizeMotionDiagram,
       validateDetailLoupeLayout,
-      validateMotionDiagramLayout,
+      validateMotionDiagramWithFallback,
     },
     { evaluateExplainerVideo, reviewVideo, runDeterministicChecks, runTechnicalEvidenceChecks },
     { runSurgicalRepairLoop },
@@ -2072,13 +2072,15 @@ async function run(): Promise<void> {
             asset.strategy === 'motion-diagram' && beat.motionDiagram
               ? MotionDiagramSpecSchema.safeParse(beat.motionDiagram)
               : null;
-          const diagram = parsedDiagram?.success ? parsedDiagram.data : null;
-          const diagramLayout = diagram
-            ? validateMotionDiagramLayout(diagram, {
+          const rawDiagram = parsedDiagram?.success ? parsedDiagram.data : null;
+          const checkedDiagram = rawDiagram
+            ? validateMotionDiagramWithFallback(rawDiagram, {
                 format: 'long',
-                durationSeconds: item.endSec - item.startSec,
+                durationSeconds: Math.max(1.5, item.endSec - item.startSec),
               })
             : null;
+          const diagram = checkedDiagram ? checkedDiagram.diagram : null;
+          const diagramLayout = checkedDiagram ? checkedDiagram.layout : null;
           const compositeMode = card ? resolveCardCompositeMode(card) : undefined;
           const visualKind =
             asset.strategy === 'generative-video'
@@ -2099,6 +2101,7 @@ async function run(): Promise<void> {
             validateDetailLoupeLayout(parsedLoupe.data, {
               format: 'long',
               hasHeaderTitle: Boolean(diagram?.title || diagram?.subtitle),
+              diagram: diagram ?? undefined,
             }).ok
               ? parsedLoupe.data
               : undefined;

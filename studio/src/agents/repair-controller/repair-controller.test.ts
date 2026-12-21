@@ -1010,4 +1010,71 @@ describe('Surgical Self-Healing Loop (P3-T2)', () => {
     expect(res.bible.visualPlan?.beats[2].detailLoupe).toBeUndefined();
     expect(res.history[0].action).toContain('drop detailLoupe:0:2');
   });
+
+  it('strips detailLoupe on motion-diagram at $0.00 without invoking repairMotionDiagramFn or downgrading to ai-still', async () => {
+    const { bible } = make20BeatBible();
+    bible.visualPlan!.beats[2].visualStrategy = 'motion-diagram';
+    bible.visualPlan!.beats[2].motionDiagram = {
+      kind: 'chamber-and-barrier',
+      title: 'Two floating arms',
+      tone: 'light',
+      zones: [
+        { id: 'channel', rect: { x: 0, y: 170, w: 1000, h: 220 }, shape: 'rect', tone: 'fluid' },
+        { id: 'arm-n', label: 'Hollow steel arm', rect: { x: 60, y: 110, w: 380, h: 70 }, shape: 'iso-block', tone: 'structure' },
+      ],
+    };
+    bible.visualPlan!.beats[2].detailLoupe = {
+      anchorX: 0.08,
+      anchorY: 0.26,
+      cxPct: 0.62,
+      cyPct: 0.45,
+      radiusPx: 150,
+      zoomFactor: 2.5,
+      label: 'Ball-and-socket joint',
+    };
+
+    const generateStillsFn = vi.fn();
+    const generateVideoClipFn = vi.fn();
+    const repairMotionDiagramFn = vi.fn();
+    const renderAndCritiqueFn = vi.fn(async (): Promise<RenderAndCritiqueResult> => ({
+      mp4Path: '/tmp/out-md-loupe-fixed.mp4',
+      verdict: makePassVerdict(9),
+      criticCostUsd: 0.02,
+    }));
+
+    const res = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRunCostUsd: 2.0,
+      priorSpentUsd: 0.1,
+      repairMotionDiagramFn,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-md-loupe-r0.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Loupe inset magnifies empty margin.',
+          defects: [
+            {
+              beatId: '0:2',
+              chapterIndex: 0,
+              timestampSec: 8,
+              category: 'visual_mismatch',
+              severity: 'blocking',
+              repairTarget: 'still',
+              detail: 'The circular detailLoupe inset points at an empty background square instead of the joint.',
+              fixGuidance: 'Remove the circular magnifier inset.',
+            },
+          ],
+          evaluatedAt: '2026-12-21T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn },
+    });
+
+    expect(res.status).toBe('repaired_and_passed');
+    expect(repairMotionDiagramFn).not.toHaveBeenCalled();
+    expect(generateStillsFn).not.toHaveBeenCalled();
+    expect(res.bible.visualPlan?.beats[2].visualStrategy).toBe('motion-diagram');
+    expect(res.bible.visualPlan?.beats[2].detailLoupe).toBeUndefined();
+    expect(res.history[0].action).toContain('drop detailLoupe:0:2');
+  });
 });

@@ -41,6 +41,163 @@ export type DetailLoupeLayoutResult =
       reason: string;
     };
 
+export function extractMotionDiagramPrimitiveBoxes(
+  diagram: MotionDiagramSpec,
+  geometry: MotionDiagramPlateGeometry,
+  format: CardFormat,
+): CardBox[] {
+  const isLong = format === 'long';
+  const boxes: CardBox[] = [];
+
+  switch (diagram.kind) {
+    case 'chamber-and-barrier': {
+      for (const z of diagram.zones) {
+        boxes.push(zonePixelBoundingBox(z, geometry));
+      }
+      for (const lv of diagram.levels ?? []) {
+        boxes.push(
+          projectLogicalRect(
+            { x: lv.x, y: Math.max(0, lv.yBase - lv.maxHeight), w: lv.width, h: lv.maxHeight },
+            geometry,
+          ),
+        );
+      }
+      for (const b of diagram.barriers ?? []) {
+        boxes.push(projectLogicalRect({ x: b.x, y: b.y, w: b.width, h: b.height }, geometry));
+        if (b.motion === 'slide-y' && b.fromValue < b.toValue) {
+          const shift = Math.min(b.height * 0.45, 140);
+          boxes.push(
+            projectLogicalRect(
+              { x: b.x, y: Math.max(0, b.y - shift), w: b.width, h: b.height },
+              geometry,
+            ),
+          );
+        }
+      }
+      for (const r of diagram.rotors ?? []) {
+        const center = projectLogicalPoint(r.cx, r.cy, geometry);
+        const rPx = Math.round(r.radius * Math.min(geometry.scaleX, geometry.scaleY));
+        boxes.push({
+          x: center.x - rPx,
+          y: center.y - rPx,
+          width: rPx * 2,
+          height: rPx * 2,
+        });
+      }
+      for (const fl of diagram.flows ?? []) {
+        if (fl.points.length === 0) continue;
+        const xs = fl.points.map((p) => p[0]);
+        const ys = fl.points.map((p) => p[1]);
+        const minX = Math.max(0, Math.min(...xs) - 12);
+        const minY = Math.max(0, Math.min(...ys) - 12);
+        const maxX = Math.min(MOTION_DIAGRAM_WORKSPACE.width, Math.max(...xs) + 12);
+        const maxY = Math.min(MOTION_DIAGRAM_WORKSPACE.height, Math.max(...ys) + 12);
+        boxes.push(
+          projectLogicalRect(
+            { x: minX, y: minY, w: Math.max(24, maxX - minX), h: Math.max(24, maxY - minY) },
+            geometry,
+          ),
+        );
+      }
+      break;
+    }
+    case 'system-flow': {
+      const centers = resolveSystemFlowNodeCenters(diagram.layout, diagram.nodes);
+      const centerMap = new Map(centers.map((c) => [c.id, c]));
+      const nodeW = Math.round((isLong ? 170 : 145) * geometry.scaleX);
+      for (const node of diagram.nodes) {
+        const c = centerMap.get(node.id);
+        if (!c) continue;
+        const pt = projectLogicalPoint(c.x, c.y, geometry);
+        const nodeH = Math.round((node.sublabel ? 100 : 78) * geometry.scaleY);
+        boxes.push({
+          x: Math.round(pt.x - nodeW / 2),
+          y: Math.round(pt.y - nodeH / 2),
+          width: nodeW,
+          height: nodeH,
+        });
+      }
+      for (const edge of diagram.edges) {
+        const from = centerMap.get(edge.from);
+        const to = centerMap.get(edge.to);
+        if (!from || !to) continue;
+        const p1 = projectLogicalPoint(from.x, from.y, geometry);
+        const p2 = projectLogicalPoint(to.x, to.y, geometry);
+        const minX = Math.min(p1.x, p2.x) - 16;
+        const minY = Math.min(p1.y, p2.y) - (edge.curved ? 54 : 16);
+        boxes.push({
+          x: Math.round(minX),
+          y: Math.round(minY),
+          width: Math.max(24, Math.round(Math.abs(p2.x - p1.x) + 32)),
+          height: Math.max(24, Math.round(Math.abs(p2.y - p1.y) + (edge.curved ? 70 : 32))),
+        });
+      }
+      break;
+    }
+    case 'dynamic-chart': {
+      const ws = geometry.workspaceBox;
+      if (diagram.mode === 'stacked-threshold' && diagram.columns) {
+        const cols = diagram.columns;
+        const colSpan = ws.width / Math.max(1, cols.length);
+        const barW = Math.max(48, Math.round(colSpan * 0.56));
+        const chartH = Math.max(120, ws.height - 110);
+        for (let ci = 0; ci < cols.length; ci += 1) {
+          const cx = ws.x + colSpan * (ci + 0.5);
+          boxes.push({
+            x: Math.round(cx - barW / 2),
+            y: Math.round(ws.y + 34),
+            width: barW,
+            height: chartH,
+          });
+        }
+      } else if (diagram.mode === 'counter-gauge' && diagram.counters) {
+        const count = Math.max(1, diagram.counters.length);
+        const cellW = ws.width / count;
+        for (let ci = 0; ci < count; ci += 1) {
+          boxes.push({
+            x: Math.round(ws.x + cellW * ci + 16),
+            y: Math.round(ws.y + 24),
+            width: Math.max(64, Math.round(cellW - 32)),
+            height: Math.max(80, Math.round(ws.height - 48)),
+          });
+        }
+      } else {
+        boxes.push({
+          x: Math.round(ws.x + 50),
+          y: Math.round(ws.y + 24),
+          width: Math.max(120, Math.round(ws.width - 100)),
+          height: Math.max(100, Math.round(ws.height - 64)),
+        });
+      }
+      break;
+    }
+    case 'corridor-motion': {
+      const ws = geometry.workspaceBox;
+      for (const lane of diagram.lanes) {
+        if (lane.orientation === 'horizontal') {
+          const cy = ws.y + lane.centerFraction * ws.height;
+          const h = Math.max(36, Math.round(lane.widthFraction * ws.height));
+          boxes.push({ x: ws.x, y: Math.round(cy - h / 2), width: ws.width, height: h });
+        } else {
+          const cx = ws.x + lane.centerFraction * ws.width;
+          const w = Math.max(36, Math.round(lane.widthFraction * ws.width));
+          boxes.push({ x: Math.round(cx - w / 2), y: ws.y, width: w, height: ws.height });
+        }
+      }
+      break;
+    }
+    case 'sequenced-matrix': {
+      boxes.push({ ...geometry.workspaceBox });
+      break;
+    }
+    default: {
+      const _exhaustive: never = diagram;
+      return _exhaustive;
+    }
+  }
+  return boxes;
+}
+
 export function validateDetailLoupeLayout(
   loupe: DetailLoupeSpec,
   options: {
@@ -49,6 +206,7 @@ export function validateDetailLoupeLayout(
     height?: number;
     captionsEnabled?: boolean;
     hasHeaderTitle?: boolean;
+    diagram?: MotionDiagramSpec;
   },
 ): DetailLoupeLayoutResult {
   const base = CARD_DIMENSIONS[options.format];
@@ -98,7 +256,9 @@ export function validateDetailLoupeLayout(
   const circleSafeErr = checkSafe(circleBox, 'circle');
   if (circleSafeErr) return { ok: false, reason: circleSafeErr };
 
-  if (options.hasHeaderTitle && circleBox.y < (options.format === 'long' ? 140 : 110)) {
+  const effectiveHasHeader =
+    options.hasHeaderTitle ?? Boolean(options.diagram?.title?.trim() || options.diagram?.subtitle?.trim());
+  if (effectiveHasHeader && circleBox.y < (options.format === 'long' ? 140 : 110)) {
     return { ok: false, reason: 'detailLoupe circle overlaps diagram header title band' };
   }
 
@@ -110,6 +270,25 @@ export function validateDetailLoupeLayout(
       ok: false,
       reason: `detailLoupe center is too close to anchor (${anchorDist.toFixed(0)}px < ${(resolvedRadiusPx * 0.55).toFixed(0)}px)`,
     };
+  }
+
+  if (options.diagram) {
+    const geometry = computeMotionDiagramPlateGeometry(options.diagram, options.format, { width, height });
+    const primitiveBoxes = extractMotionDiagramPrimitiveBoxes(options.diagram, geometry, options.format);
+    const pad = Math.round(14 * scale);
+    const hitsPrimitive = primitiveBoxes.some(
+      (b) =>
+        anchorPxX >= b.x - pad &&
+        anchorPxX <= b.x + b.width + pad &&
+        anchorPxY >= b.y - pad &&
+        anchorPxY <= b.y + b.height + pad,
+    );
+    if (!hitsPrimitive) {
+      return {
+        ok: false,
+        reason: 'detailLoupe anchor does not land inside any rendered motion-diagram primitive',
+      };
+    }
   }
 
   let labelBox: CardBox | undefined;
@@ -1143,21 +1322,30 @@ export function validateMotionDiagramLayout(
         minReadableSec,
       };
     }
-    const toBoxPx = projectLogicalRect(clampedTo, geometry);
+    const wsRatio = geometry.workspaceBox.width / Math.max(1, geometry.workspaceBox.height);
+    const toRatio = clampedTo.w / Math.max(1, clampedTo.h);
+    const visibleLogicalTo =
+      wsRatio > toRatio
+        ? {
+            x: clampedTo.x - (clampedTo.h * wsRatio - clampedTo.w) / 2,
+            y: clampedTo.y,
+            w: clampedTo.h * wsRatio,
+            h: clampedTo.h,
+          }
+        : {
+            x: clampedTo.x,
+            y: clampedTo.y - (clampedTo.w / wsRatio - clampedTo.h) / 2,
+            w: clampedTo.w,
+            h: clampedTo.w / wsRatio,
+          };
+    const toBoxPx = projectLogicalRect(visibleLogicalTo, geometry);
     for (const entry of labelEntries) {
-      const cx = entry.box.x + entry.box.width / 2;
-      const cy = entry.box.y + entry.box.height / 2;
-      const centerInsideToBox =
-        cx >= toBoxPx.x &&
-        cx <= toBoxPx.x + toBoxPx.width &&
-        cy >= toBoxPx.y &&
-        cy <= toBoxPx.y + toBoxPx.height;
-      if (centerInsideToBox) {
+      if (boxesOverlap(entry.box, toBoxPx)) {
         const clipped =
-          entry.box.x < toBoxPx.x - 16 ||
-          entry.box.x + entry.box.width > toBoxPx.x + toBoxPx.width + 16 ||
-          entry.box.y < toBoxPx.y - 16 ||
-          entry.box.y + entry.box.height > toBoxPx.y + toBoxPx.height + 16;
+          entry.box.x < toBoxPx.x - 4 ||
+          entry.box.x + entry.box.width > toBoxPx.x + toBoxPx.width + 4 ||
+          entry.box.y < toBoxPx.y - 4 ||
+          entry.box.y + entry.box.height > toBoxPx.y + toBoxPx.height + 4;
         if (clipped) {
           return {
             ok: false,
@@ -1204,4 +1392,32 @@ export function validateMotionDiagramLayout(
     resolvedAdjustments,
     geometry,
   };
+}
+
+/**
+ * Validates a `MotionDiagramSpec`, gracefully dropping a defective `cameraFocus`
+ * zoom window when the diagram itself passes layout validation without it.
+ */
+export function validateMotionDiagramWithFallback(
+  diagram: MotionDiagramSpec,
+  options: { format: CardFormat; durationSeconds: number },
+): {
+  diagram: MotionDiagramSpec;
+  layout: MotionDiagramLayoutValidationResult;
+  droppedCameraFocusReason?: string;
+} {
+  const initialLayout = validateMotionDiagramLayout(diagram, options);
+  if (!initialLayout.ok && diagram.cameraFocus && initialLayout.reason.includes('cameraFocus')) {
+    const stripped = { ...diagram };
+    delete stripped.cameraFocus;
+    const retryLayout = validateMotionDiagramLayout(stripped, options);
+    if (retryLayout.ok) {
+      return {
+        diagram: stripped,
+        layout: retryLayout,
+        droppedCameraFocusReason: initialLayout.reason,
+      };
+    }
+  }
+  return { diagram, layout: initialLayout };
 }
