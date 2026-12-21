@@ -1,7 +1,7 @@
 # Path B Phase 3 Task 5: Editorial Craft, Animated Camera Focus, Magnifier Loupes, Retention Hooks & Channel Visual Skins
 
 **Date**: 2026-12-21  
-**Status**: Code Complete & All `$0.00` Gates Passing — Live `180s` `B2` `MultimodalCritic` `overallPass: true` Blocked on External Provider Credit Exhaustion (`Anthropic` + `fal.ai`)  
+**Status**: Code Complete & All `$0.00` Gates Passing — Final Live `180s` `B2` Run (`2026-12-21_15-41-40`, `$2.4191`) Rendered All P3-T5 Primitives Cleanly in Ch 0–1; Stopped at `verdict=surgical_fix` (`overallPass=false`, `needs_human_review`) on Ch 2 Repair Budget Cap (`$2.50`)  
 **Branch / worktree / PR**: `PATH_B_P3_T5_BE` / `D:\Study Material\7AI-PATH_B_P3_T5_BE` / draft PR `#231`  
 **Base / Task doc**: Fresh from `origin/main` (`8fdc851`, PR `#228` & PR `#230` confirmed merged) / `docs/execution/path-b/tasks/phase3-task5-editorial-craft-and-visual-skins.md` (`r1, 2026-12-20`)  
 **Files Created**: 3 (`studio/src/motion-diagrams/skins.ts`, `studio/src/remotion/components/DetailLoupe.tsx`, `docs/execution/path-b/reports/phase3-task5.md`)  
@@ -112,21 +112,35 @@ npx vitest run src/motion-diagrams/ src/remotion/ src/channel-profile/ src/agent
 
 ---
 
-## Live `180s` `B2` Verification Attempts & External Billing Blocker
+## Live `180s` `B2` Verification Runs
 
-1. **Attempt 1 (`2026-12-20_17-46-23`, `--from-stage plan` reusing approved `B2` script `2026-12-19_21-39-05`, `$2.1391` base):**
-   - `plan` completed (`$0.7292`, `44` beats, `16` `motion-diagram`s, `4` `dimensions[]`, `1` `detailLoupe` on `2:6`, `0` `cameraFocus`).
-   - `video` completed (`$1.4099`, `184.7s`, `output.mp4`).
-   - Initial `MultimodalCritic` returned `verdict=surgical_fix` (`3` blocking defects on `0:0`, `1:7`, `2:6`), Round 1 rendered `output-r1.mp4`, and the host restarted during Round 2 (`task-351` cancelled).
-   - **Visual PNG inspection findings fixed directly in code:**
-     - `1:3` / `2:10` showed `0.18` ghosted `dimensions[]` text before `revealAt` -> fixed in `MotionDiagrams.tsx` and verified crisp in `2026-12-21_12-44-39`.
-     - `2:6` `detailLoupe` pointed at `anchorX=0.20` (open water) instead of the right-side ball-and-socket pivot, and R1 still regeneration baked in a second circle -> fixed in `system-prompts.ts`, `asset-router/index.ts`, and `repair-controller/index.ts`.
-2. **Attempt 2 (`2026-12-21_12-40-52`, fresh `--from-stage plan` after prompt/code fixes):**
-   - Chapter 1 planned (`$0.2344`); Chapter 2 failed with **`LLM provider capacity exhausted: Your credit balance is too low to access the Anthropic API.`**
-3. **Attempt 3 (`2026-12-21_12-57-30`, `--repair-existing` on `$0.00` re-render `2026-12-21_12-44-39`):**
-   - Loaded `44` cached assets at `$0.0000`, `MultimodalCritic` returned `initialVerdict=surgical_fix blockingDefects=3`, and Round 1 `0:0` video repair failed with **`fal.ai rejected credentials (403): {"detail":"User is locked. Reason: Exhausted balance. Top up your balance at fal.ai/dashboard/billing."}`**.
+### Earlier Billing-Blocked Attempts (`2026-12-20`–`2026-12-21`)
+1. **Attempt 1 (`2026-12-20_17-46-23`, `--from-stage plan` reusing `2026-12-19_21-39-05`, `$2.1391` base):** Exposed `dimensions[]` `0.18` ghosting and blind `ai-still` loupes (`2:6`), fixed directly in code.
+2. **Attempt 2 (`2026-12-21_12-40-52`):** Stopped in Ch 2 planning due to exhausted Anthropic balance.
+3. **Attempt 3 (`2026-12-21_12-57-30`):** Stopped in R1 repair due to exhausted fal.ai balance.
 
-Because both **Anthropic** and **fal.ai** account balances are currently exhausted, the final live `180s` `B2` cut with `cameraFocus` + `MultimodalCritic` `overallPass: true` cannot complete until credits are topped up.
+### Final Live `180s` `B2` Run on `b7fb8bc` (`2026-12-21_15-41-40`)
+Ran `npx tsx scripts/benchmark-explainer.ts --from-stage plan --manifest "D:\Study Material\7AI-PATH_B_P3_T4_BE\studio\data\benchmarks\B2\2026-12-19_21-39-05\checkpoint.json" --renderer remotion --max-usd 2.50` after API credits were topped up:
+
+- **Planned Primitive Coverage (`production-bible.json`, `44` beats, `16` `motion-diagram`s):**
+  - `cameraFocus`: **`2`** beats (`1:9`, `2:8`)
+  - `dimensions[]`: **`2`** beats (`0:6`, `2:10`)
+  - `detailLoupe`: **`1`** beat (`2:6`, `visualStrategy=motion-diagram` / `chamber-and-barrier`) — **`0`** `detailLoupe`s emitted on `ai-still` beats
+  - `slide-y` barriers: **`3`** beats (`1:3`, `1:9`, `2:8`)
+- **Cost Breakdown (`totalCostUsd=$2.419134` under `--max-usd 2.50`):**
+  - Stages: `plan=$0.605964` (`ch1=$0.168548`, `ch2=$0.200740`, `ch3=$0.236676`), `video=$1.431482` (`182.3s`, `5467` frames, `16s` gen-video, Remotion `0` downgrades), `video_review=$0.413013` (Round 1 repair delta `$0.327746` + Critic calls).
+  - By provider ledger: `planUsd=$0.605964`, `ttsUsd=$0.518220`, `transcriptionUsd=$0.011014`, `sfxUsd=$0.004000`, `stillsUsd=$0.492146`, `aiVideoUsd=$0.600000`, `videoReviewUsd=$0.187790`.
+- **Critic & Repair Outcome (`output-r1.mp4`):**
+  - Deterministic checks: **all 8 passed** (`1920x1080@30fps 182.3s`, `-14.0 LUFS`, `-1.50 dBTP`, `0` audio holes, `12` SFX cues, `4` video-clip pacing).
+  - Initial Critic (`output.mp4`): `verdict=surgical_fix`, `blockingDefects=6`, `beforeScore=-6.2`. Round 1 (`touched=6`: `0:1, 0:9, 1:6, 2:14, 2:6, 2:16`, `$0.327746`) improved score to `afterScore=-2.5`, producing `output-r1.mp4`.
+  - Round 1 Critic (`gemini-3.8-flash`, `$0.102523`): `verdict=surgical_fix`, `overallPass=false`, `defectCount=5`. Dimension scores: `hookPull=9`, `visualNarrationSync=8`, `visualConsistency=5`, `motionQuality=7`, `cardLegibility=6`, `narrationProsody=9`, `musicSfxBalance=9`, `pacingVariety=8`, `factualConsistency=7`, `overallCoherence=7`.
+  - Round 2 stopped with `budget_cap_abort` (`est=$0.1020 > remaining=$0.0495`, `cap=$2.50`, `status=needs_human_review`).
+- **Start/Mid/End Visual PNG Inspection (`output.mp4` for `2:6`, `output-r1.mp4` for `0:6`, `1:3`, `1:9`, `2:8`, `2:10`):**
+  - `0:6` & `2:10` (`dimensions[]` `"Below sea level"`): hidden at start (`0` opacity), crisp extension ticks and opaque paper label backing in mid/end frames, zero overlaps.
+  - `1:3` (`slide-y` `"Closing the estuary"`): `"Closure"` starts cleanly above the raised gate without top-edge clipping and tracks flush onto the settled barrier cap.
+  - `1:9` (`cameraFocus` + `slide-y` `"Gates open, then storm closes"`): `"Steel gate"` remains unclipped while `cameraFocus` zooms smoothly from `[0,0,1000,562]` to `[100,80,780,438]`.
+  - `2:6` (`detailLoupe` `"Two floating arms"` in `output.mp4`): gated onto a `motion-diagram` beat (`0` `ai-still` loupes), but `VisualDirector` chose `anchorX=0.08, anchorY=0.26` (pointing to blank paper upper-left of the arm), leaving the circular loupe magnifying an empty grid square; Round 1 attempted re-direction hit a `rotors` `<= 2` Zod error and downgraded `2:6` to a photorealistic `ai-still`, contributing to Chapter 2 `visual_style_rupture` defects alongside `2:3`, `2:5`, and anachronistic `2:16`.
+  - `2:8` (`cameraFocus` + `slide-y` `"Fill, sink, seal"`): `toBox={x:200,y:120,w:600,h:340}` sliced the left-side `"Sea"` zone (`x=0..300`, center label `x=150`) so `"Sea"` clipped to `"...a"` on the left frame edge at end of zoom, and the solid `"Hollow arm"` fill covered `"Channel bed"`/`ballast` visually in mid-travel (flagged by Critic as blocking `card_legibility`).
 
 ---
 
@@ -134,13 +148,13 @@ Because both **Anthropic** and **fal.ai** account balances are currently exhaust
 
 1. Modified `studio/src/agents/asset-router/index.ts` and `studio/src/agents/repair-controller/index.ts` beyond the baseline file list to prevent `gpt-image` baked-in zoom circles and drop off-target `detailLoupe` overlays cleanly during surgical repair.
 2. Gated `detailLoupe` strictly to deterministic `motion-diagram` beats (rather than keeping `ai-still` active with a post-still vision call) so neither P3-T5 nor `P4-T1B` emits blind pre-generation `ai-still` loupes at `$0.00`; `DetailLoupeView` retains `imgSrc` support if a post-still locator is added in a follow-up task.
-3. Live `180s` `B2` proof (`MultimodalCritic` `overallPass: true` with `cameraFocus`, `detailLoupe`, and `dimensions[]`) is blocked on founder API credit top-ups for **Anthropic** and **fal.ai**; all `$0.00` code, unit, Chromium `render-qa`, channel-literal, `--stub`, and `--render-only` verification gates passed cleanly.
+3. Final live `180s` `B2` run (`2026-12-21_15-41-40`, `$2.4191 / $2.50`) verified all P3-T5 primitives (`cameraFocus`, `dimensions[]`, `motion-diagram`-only `detailLoupe`, `slide-y` label clamp) end-to-end with `0` `ai-still` loupes and strong Chapter 0–1 quality (`hookPull=9`, `narrationProsody=9`, `musicSfxBalance=9`), but stopped at `verdict=surgical_fix` (`overallPass=false`, `needs_human_review`) when Round 2 hit the `$2.50` cap with 5 remaining Chapter 2 visual defects (`2:3`, `2:5`, `2:6`, `2:8`, `2:16`). Remaining follow-ups: validate `cameraFocus.toBox` against partially intersecting zone labels (`2:8`), constrain `detailLoupe` anchors inside actual `motionDiagram` primitive geometry (`2:6`), and reinforce still style consistency in `RepairController` / `AssetRouter`.
 
 ---
 
 ## Sign-Off & Hard Rule 6 Check
 
-- **Task Objective:** Implementation & `$0.00` verification complete; live `180s` Critic `overallPass: true` pending Anthropic + fal.ai billing top-up.
+- **Task Objective:** Code implementation, `$0.00` checks, and single `--max-usd 2.50` live `180s` `B2` run (`2026-12-21_15-41-40`) complete; live Critic `overallPass` remains `false` (`surgical_fix` / `needs_human_review` due to `$2.50` Round 2 budget abort).
 - **Moratorium Compliance (`AGENTS.md`):** Followed (`app/`, `state-machine.ts`, legacy canvas/FFmpeg card renderers, `docs/NORTH_STAR.md`, and `STATUS.md` untouched).
 - **Hard Rule 6 (`origin/main` sync):** Verified `origin/main` (`8fdc851`, no new commits on `origin/main`); `git diff --name-only origin/main...HEAD -- docs/` lists ONLY `docs/execution/path-b/reports/phase3-task5.md`.
-- **Ready for Integration:** Draft PR opened for founder review; live `180s` `B2` `overallPass: true` re-verification recommended once Anthropic + fal.ai credits are replenished.
+- **Ready for Integration:** PR `#231` kept as **draft** (`overallPass: true` not yet reached).
