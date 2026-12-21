@@ -3,6 +3,7 @@ import { TTS_VOICE_KEYS } from '../media';
 import { VISUAL_SOURCES, AUDIO_LAYERS } from '../agents/video-generation/plan';
 import { findFormat } from '../formats/manifest';
 import { DIRECTION_PRESET_KEYS } from '../channel-direction/presets';
+import { VISUAL_SKIN_KEYS } from '../motion-diagrams/skins';
 
 // Sprint 4 Task 1 (R1): the data a ChannelProfileVersion row holds. Only what
 // Sprint 4 Tasks 2-6 read; later sprints extend these same objects rather than
@@ -40,6 +41,7 @@ export const ChannelProfileVisualSchema = z
     negativePrompt: z.string().optional(),
     secondsPerStill: z.number().min(1).max(10).optional(),
     cardPalette: CardPaletteOverrideSchema.optional(),
+    visualSkin: z.enum(VISUAL_SKIN_KEYS).optional(),
   })
   .strict();
 

@@ -5,12 +5,18 @@
  */
 import zlib from 'node:zlib';
 import { renderStill, selectComposition } from '@remotion/renderer';
-import { validateMotionDiagramLayout } from '../motion-diagrams';
-import type { MotionDiagramSpec } from '../motion-diagrams/types';
+import {
+  resolveSkinCardPalette,
+  validateDetailLoupeLayout,
+  validateMotionDiagramLayout,
+  type DetailLoupeSpec,
+  type MotionDiagramSpec,
+  type VisualSkinKey,
+} from '../motion-diagrams';
 import { getRemotionServeUrl } from './render';
 import {
-  EXPLAINER_IVORY_PALETTE,
   REMOTION_COMPOSITION_ID,
+  resolveExplainerPalette,
   type ExplainerCompositionProps,
   type ExplainerSceneInput,
 } from './types';
@@ -344,6 +350,8 @@ export function verifyRenderedMotionDiagramFrames(
  */
 export async function runRemotionMotionDiagramReadcheck(params: {
   diagram: MotionDiagramSpec;
+  visualSkin?: VisualSkinKey;
+  detailLoupe?: DetailLoupeSpec;
   durationSeconds?: number;
   width?: number;
   height?: number;
@@ -375,6 +383,26 @@ export async function runRemotionMotionDiagramReadcheck(params: {
     };
   }
 
+  if (params.detailLoupe) {
+    const loupeLayout = validateDetailLoupeLayout(params.detailLoupe, {
+      format: 'long',
+      width: 1920,
+      height: 1080,
+      hasHeaderTitle: Boolean(params.diagram.title || params.diagram.subtitle),
+      diagram: params.diagram,
+    });
+    if (!loupeLayout.ok) {
+      return {
+        passed: false,
+        frameStats: [],
+        pairwiseDeltas: [],
+        maxMotionDiff: 0,
+        minObservedStd: 0,
+        failures: [`DetailLoupe layout guard failed: ${loupeLayout.reason}`],
+      };
+    }
+  }
+
   const scene: ExplainerSceneInput = {
     sceneId: 'readcheck:0',
     sceneIndex: 0,
@@ -389,6 +417,7 @@ export async function runRemotionMotionDiagramReadcheck(params: {
     transitionOut: 'cut',
     motionDiagram: params.diagram,
     motionDiagramAdjustments: layout.resolvedAdjustments,
+    ...(params.detailLoupe && { detailLoupe: params.detailLoupe }),
   };
 
   const inputProps: ExplainerCompositionProps = {
@@ -396,7 +425,120 @@ export async function runRemotionMotionDiagramReadcheck(params: {
     height,
     fps,
     durationInFrames: totalFrames,
-    palette: EXPLAINER_IVORY_PALETTE,
+    palette: resolveExplainerPalette(null, params.visualSkin),
+    ...(params.visualSkin && { visualSkin: params.visualSkin }),
+    scenes: [scene],
+    narrationDurationSec: durationSeconds,
+    muteCompositionAudio: true,
+  };
+
+  const serveUrl = await getRemotionServeUrl();
+  const composition = await selectComposition({
+    serveUrl,
+    id: REMOTION_COMPOSITION_ID,
+    inputProps,
+  });
+
+  const samples: Array<{ progress: number; pngBuffer: Buffer }> = [];
+  for (const progress of progressSamples) {
+    const frame = Math.min(totalFrames - 1, Math.max(0, Math.round(progress * (totalFrames - 1))));
+    const res = await renderStill({
+      composition: {
+        ...composition,
+        width,
+        height,
+        fps,
+        durationInFrames: totalFrames,
+      },
+      serveUrl,
+      frame,
+      inputProps,
+      imageFormat: 'png',
+      output: null,
+    });
+    if (!res.buffer) {
+      throw new Error(`Remotion renderStill returned empty buffer at progress=${progress}`);
+    }
+    samples.push({ progress, pngBuffer: res.buffer });
+  }
+
+  return verifyRenderedMotionDiagramFrames(samples, {
+    minPixelStd: params.minPixelStd,
+    minMotionDiff: params.minMotionDiff,
+  });
+}
+
+function makeSyntheticStillDataUrl(width = 320, height = 180): string {
+  const rgba = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const idx = (y * width + x) * 4;
+      const checker = ((Math.floor(x / 16) + Math.floor(y / 16)) & 1) === 0;
+      rgba[idx] = checker ? 225 : 42;
+      rgba[idx + 1] = checker ? 215 : 74;
+      rgba[idx + 2] = checker ? 196 : 120;
+      rgba[idx + 3] = 255;
+    }
+  }
+  return `data:image/png;base64,${encodeTestPngRgba(width, height, rgba).toString('base64')}`;
+}
+
+export async function runRemotionDetailLoupeReadcheck(params: {
+  loupe: DetailLoupeSpec;
+  visualSkin?: VisualSkinKey;
+  durationSeconds?: number;
+  width?: number;
+  height?: number;
+  progressSamples?: readonly number[];
+  minPixelStd?: number;
+  minMotionDiff?: number;
+}): Promise<MotionDiagramReadcheckResult> {
+  const durationSeconds = params.durationSeconds ?? 4.5;
+  const width = params.width ?? 1280;
+  const height = params.height ?? 720;
+  const fps = 30;
+  const totalFrames = Math.max(30, Math.round(durationSeconds * fps));
+  const progressSamples = params.progressSamples ?? [0, 0.5, 1.0];
+
+  const loupeLayout = validateDetailLoupeLayout(params.loupe, {
+    format: 'long',
+    width: 1920,
+    height: 1080,
+  });
+  if (!loupeLayout.ok) {
+    return {
+      passed: false,
+      frameStats: [],
+      pairwiseDeltas: [],
+      maxMotionDiff: 0,
+      minObservedStd: 0,
+      failures: [`DetailLoupe layout guard failed: ${loupeLayout.reason}`],
+    };
+  }
+
+  const scene: ExplainerSceneInput = {
+    sceneId: 'loupe-readcheck:0',
+    sceneIndex: 0,
+    chapterIndex: 0,
+    visualKind: 'ai-still',
+    assetPath: '',
+    assetUrl: makeSyntheticStillDataUrl(),
+    startSec: 0,
+    endSec: durationSeconds,
+    frameStart: 0,
+    frameCount: totalFrames,
+    move: 'hold',
+    transitionOut: 'cut',
+    detailLoupe: params.loupe,
+  };
+
+  const inputProps: ExplainerCompositionProps = {
+    width,
+    height,
+    fps,
+    durationInFrames: totalFrames,
+    palette: resolveSkinCardPalette(params.visualSkin),
+    ...(params.visualSkin && { visualSkin: params.visualSkin }),
     scenes: [scene],
     narrationDurationSec: durationSeconds,
     muteCompositionAudio: true,

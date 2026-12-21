@@ -1,4 +1,5 @@
 export * from './types';
+export * from './skins';
 export * from './layout';
 export * from './schema-prompt';
 

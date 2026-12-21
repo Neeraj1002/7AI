@@ -3,7 +3,7 @@ import type { callLLM, LLMResponse } from '../../llm';
 import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
 import type { ProductionBible } from '../../types/production-bible';
 import { buildStubVisualPlan, planVisualsForBible, splitIntoSemanticClauses } from './index';
-import { buildVisualDirectorSystemPrompt } from '../../prompts/system-prompts';
+import { buildStoryArchitectSystemPrompt, buildVisualDirectorSystemPrompt } from '../../prompts/system-prompts';
 
 function makeApprovedBible(overrides?: Partial<ProductionBible>): ProductionBible {
   return {
@@ -573,5 +573,266 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
 
     expect(res.visualPlan.beats[2].visualStrategy).toBe('ai-still');
     expect(res.visualPlan.beats[2].stillPrompt).toBe('Fallback tilted canal schematic');
+  });
+
+  it('validates detailLoupe, drops colliding loupes cleanly, and includes P3-T5 retention hook blueprints in prompts', async () => {
+    const vdPrompt = buildVisualDirectorSystemPrompt({});
+    const saPrompt = buildStoryArchitectSystemPrompt();
+    for (const pattern of ['Scale / Metric Paradox', 'Divergence Gap', 'Myth Redaction', 'Scale Shock', 'Chokepoint Zoom']) {
+      expect(vdPrompt).toContain(pattern);
+      expect(saPrompt).toContain(pattern);
+    }
+    expect(vdPrompt).toContain('"detailLoupe"');
+    expect(vdPrompt).toContain('cameraFocus');
+    expect(vdPrompt).toContain('dimensions[]');
+
+    const stubRes = buildStubVisualPlan({
+      bible: makeApprovedBible({
+        script: {
+          status: 'approved',
+          sanctionedScriptText:
+            'First beat starts fast. Second beat shows the chamber mechanism in motion. Third beat explains the structural load path. Fourth beat reveals the hairline seam tolerance.',
+          sanctionedChapters: [
+            {
+              title: 'Seam Stress',
+              text: 'First beat starts fast. Second beat shows the chamber mechanism in motion. Third beat explains the structural load path. Fourth beat reveals the hairline seam tolerance.',
+            },
+          ],
+          drafts: [],
+        },
+      }),
+    });
+    expect(stubRes.visualPlan.beats.some((b) => Boolean(b.motionDiagram))).toBe(true);
+    expect(stubRes.visualPlan.beats.some((b) => Boolean(b.detailLoupe))).toBe(true);
+
+    const bible = makeApprovedBible();
+    const mockComplete = vi.fn(async (req: { messages: Array<{ content: string }> }) => {
+      const isCh0 = (req.messages[0]?.content ?? '').includes('Chapter 1 of 2');
+      return {
+        text: JSON.stringify({
+          continuityBible: {
+            paletteTokens: ['warm-ivory'],
+            eraSetting: 'modern',
+            scaleRules: ['left-to-right'],
+            recurringEntities: [],
+          },
+          ...(isCh0 && { audioLayer: 'calm' }),
+          beats: isCh0
+            ? [
+                {
+                  clauseText: 'Every year, the ground beneath the district drops several centimeters.',
+                  spokenAnchor: 'Every year, the ground beneath',
+                  estimatedDurationSec: 5.5,
+                  pacingIntent: 'standard',
+                  visualStrategy: 'motion-diagram',
+                  cameraIntent: 'static-diagram',
+                  transitionOut: 'cut',
+                  focalBox: null,
+                  continuityRefs: [],
+                  cardSpec: null,
+                  motionDiagramSpec: {
+                    kind: 'chamber-and-barrier',
+                    title: 'Basin Elevation',
+                    tone: 'light',
+                    zones: [{ id: 'z1', label: 'Basin', rect: { x: 40, y: 120, w: 900, h: 360 }, tone: 'ambient' }],
+                    levels: [
+                      {
+                        id: 'lv1',
+                        x: 120,
+                        width: 300,
+                        yBase: 420,
+                        fillFromFraction: 0.3,
+                        fillToFraction: 0.8,
+                        maxHeight: 240,
+                        tone: 'fluid',
+                      },
+                    ],
+                  },
+                  detailLoupe: {
+                    anchorX: 0.28,
+                    anchorY: 0.55,
+                    cxPct: 0.72,
+                    cyPct: 0.42,
+                    radiusPx: 145,
+                    zoomFactor: 2.5,
+                    label: 'Seam tolerance',
+                    revealAt: 0.25,
+                    accentTone: 'accent',
+                  },
+                  stillPrompt: 'Architectural cross-section of basin floor.',
+                },
+                {
+                  clauseText: 'Water leaves the microscopic clay pores; the soil skeleton collapses permanently.',
+                  spokenAnchor: 'Water leaves the microscopic clay',
+                  estimatedDurationSec: 4.5,
+                  pacingIntent: 'standard',
+                  visualStrategy: 'ai-still',
+                  cameraIntent: 'static-diagram',
+                  transitionOut: 'cut',
+                  focalBox: null,
+                  continuityRefs: [],
+                  cardSpec: null,
+                  motionDiagramSpec: null,
+                  // Gated to motion-diagram only -> dropped on ai-still without failing beat!
+                  detailLoupe: {
+                    anchorX: 0.28,
+                    anchorY: 0.55,
+                    cxPct: 0.72,
+                    cyPct: 0.42,
+                    radiusPx: 145,
+                    zoomFactor: 2.4,
+                    label: 'Blind still loupe',
+                  },
+                  stillPrompt: 'Close view of pore structure.',
+                },
+              ]
+            : [
+                {
+                  clauseText: 'Decades later, the main drainage canal actually slopes uphill.',
+                  spokenAnchor: 'Decades later, the main drainage',
+                  estimatedDurationSec: 5.5,
+                  pacingIntent: 'standard',
+                  visualStrategy: 'motion-diagram',
+                  cameraIntent: 'static-diagram',
+                  transitionOut: 'cut',
+                  focalBox: null,
+                  continuityRefs: [],
+                  cardSpec: null,
+                  motionDiagramSpec: {
+                    kind: 'chamber-and-barrier',
+                    tone: 'light',
+                    zones: [{ id: 'z2', label: 'Canal', rect: { x: 40, y: 120, w: 900, h: 360 }, tone: 'ambient' }],
+                  },
+                  // Invalid: center sits right on top of anchor -> dropped without failing beat!
+                  detailLoupe: {
+                    anchorX: 0.5,
+                    anchorY: 0.5,
+                    cxPct: 0.51,
+                    cyPct: 0.51,
+                    radiusPx: 150,
+                  },
+                  stillPrompt: 'Tilted drainage channel.',
+                },
+              ],
+        }),
+        model: 'claude-sonnet-test',
+        usage: { inputTokens: 50, outputTokens: 50 },
+        stopReason: 'stop',
+        costUsd: '0.005000',
+      } as unknown as LLMResponse;
+    });
+
+    const res = await planVisualsForBible({ bible }, mockComplete as unknown as typeof callLLM);
+    expect(res.visualPlan.beats[0].visualStrategy).toBe('motion-diagram');
+    expect(res.visualPlan.beats[0].detailLoupe?.label).toBe('Seam tolerance');
+    expect(res.visualPlan.beats[1].visualStrategy).toBe('ai-still');
+    expect(res.visualPlan.beats[1].detailLoupe).toBeUndefined();
+    expect(res.visualPlan.beats[2].visualStrategy).toBe('motion-diagram');
+    expect(res.visualPlan.beats[2].detailLoupe).toBeUndefined();
+  });
+
+  it('drops straddling cameraFocus without downgrading motion-diagram and drops off-primitive detailLoupe', async () => {
+    const bible = makeApprovedBible();
+    const mockComplete = vi.fn(async (req: { messages: Array<{ content: string }> }) => {
+      const isCh0 = (req.messages[0]?.content ?? '').includes('Chapter 1 of 2');
+      return {
+        text: JSON.stringify({
+          continuityBible: {
+            paletteTokens: ['warm-ivory'],
+            eraSetting: 'modern',
+            scaleRules: ['left-to-right'],
+            recurringEntities: [],
+          },
+          ...(isCh0 && { audioLayer: 'calm' }),
+          beats: isCh0
+            ? [
+                {
+                  clauseText: 'A hollow arm sinks to seal the sea from the bed.',
+                  spokenAnchor: 'A hollow arm sinks',
+                  estimatedDurationSec: 4.5,
+                  pacingIntent: 'standard',
+                  visualStrategy: 'motion-diagram',
+                  cameraIntent: 'static-diagram',
+                  transitionOut: 'cut',
+                  focalBox: null,
+                  continuityRefs: [],
+                  cardSpec: null,
+                  motionDiagramSpec: {
+                    kind: 'chamber-and-barrier',
+                    title: 'Fill, sink, seal',
+                    tone: 'light',
+                    cameraFocus: {
+                      fromBox: { x: 0, y: 0, w: 1000, h: 562 },
+                      toBox: { x: 200, y: 120, w: 600, h: 340 },
+                      startAt: 0.2,
+                      endAt: 0.7,
+                    },
+                    zones: [
+                      { id: 'sea', label: 'Sea', rect: { x: 0, y: 150, w: 300, h: 300 }, shape: 'rect', tone: 'fluid' },
+                      { id: 'bed', label: 'Channel bed', rect: { x: 0, y: 450, w: 1000, h: 112 }, shape: 'rect', tone: 'substrate' },
+                    ],
+                  },
+                  stillPrompt: 'Cross-section of sinking arm.',
+                },
+                {
+                  clauseText: 'Two floating arms sit inside shore dry docks.',
+                  spokenAnchor: 'Two floating arms',
+                  estimatedDurationSec: 5.0,
+                  pacingIntent: 'standard',
+                  visualStrategy: 'motion-diagram',
+                  cameraIntent: 'static-diagram',
+                  transitionOut: 'cut',
+                  focalBox: null,
+                  continuityRefs: [],
+                  cardSpec: null,
+                  motionDiagramSpec: {
+                    kind: 'chamber-and-barrier',
+                    title: 'Two floating arms',
+                    tone: 'light',
+                    zones: [
+                      { id: 'channel', rect: { x: 0, y: 170, w: 1000, h: 220 }, shape: 'rect', tone: 'fluid' },
+                      { id: 'arm-n', label: 'Hollow steel arm', rect: { x: 60, y: 110, w: 380, h: 70 }, shape: 'iso-block', tone: 'structure' },
+                    ],
+                  },
+                  detailLoupe: {
+                    anchorX: 0.08,
+                    anchorY: 0.26,
+                    cxPct: 0.62,
+                    cyPct: 0.45,
+                    radiusPx: 150,
+                    label: 'Ball-and-socket joint',
+                  },
+                  stillPrompt: 'Floating steel barrier arms.',
+                },
+              ]
+            : [
+                {
+                  clauseText: 'Gravity drives return flow.',
+                  spokenAnchor: 'Gravity drives return flow',
+                  estimatedDurationSec: 4.5,
+                  pacingIntent: 'standard',
+                  visualStrategy: 'ai-still',
+                  cameraIntent: 'static-diagram',
+                  transitionOut: 'cut',
+                  focalBox: null,
+                  continuityRefs: [],
+                  cardSpec: null,
+                  motionDiagramSpec: null,
+                  stillPrompt: 'Architectural cross-section.',
+                },
+              ],
+        }),
+        model: 'claude-sonnet-test',
+        usage: { inputTokens: 50, outputTokens: 50 },
+        stopReason: 'stop',
+        costUsd: '0.005000',
+      } as unknown as LLMResponse;
+    });
+
+    const res = await planVisualsForBible({ bible }, mockComplete as unknown as typeof callLLM);
+    expect(res.visualPlan.beats[0].visualStrategy).toBe('motion-diagram');
+    expect((res.visualPlan.beats[0].motionDiagram as { cameraFocus?: unknown }).cameraFocus).toBeUndefined();
+    expect(res.visualPlan.beats[1].visualStrategy).toBe('motion-diagram');
+    expect(res.visualPlan.beats[1].detailLoupe).toBeUndefined();
   });
 });

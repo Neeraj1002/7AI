@@ -1,14 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildMotionDiagramPromptSpec,
+  DetailLoupeSpecSchema,
   MOTION_DIAGRAM_KINDS,
   MotionDiagramSpecSchema,
   resolveMotionDiagramTheme,
+  resolveSkinCardPalette,
+  resolveSkinMotionDiagramTheme,
+  STUDIO_VISUAL_SKINS,
   summarizeMotionDiagram,
+  validateDetailLoupeLayout,
   validateMotionDiagramLayout,
+  validateMotionDiagramWithFallback,
+  VISUAL_SKIN_KEYS,
   type MotionDiagramSpec,
 } from './index';
-import { FOUR_DOMAIN_STRESS_FIXTURES } from './__fixtures__/four-domain-stress';
+import { DETAIL_LOUPE_STRESS_FIXTURE, FOUR_DOMAIN_STRESS_FIXTURES } from './__fixtures__/four-domain-stress';
 
 describe('MotionDiagram contracts, 4-domain stress suite & layout.ts geometry guards', () => {
   it('validates all 4-domain stress fixtures against Zod and layout rules with phone360Px >= 8.0', () => {
@@ -238,5 +245,154 @@ describe('MotionDiagram contracts, 4-domain stress suite & layout.ts geometry gu
     expect(light.palette.bg).toBe('#F6F2E9');
     expect(dark.palette.bg).toBe('#111827');
     expect(dark.palette.text).toBe('#E2E8F0');
+    expect(specText).toContain('cameraFocus');
+    expect(specText).toContain('dimensions');
+  });
+
+  it('validates cameraFocus bounds, CAD dimensions collisions, DetailLoupe safe zones, and all 5 visual skins', () => {
+    // 1. cameraFocus min size and endAt > startAt
+    expect(
+      MotionDiagramSpecSchema.safeParse({
+        kind: 'chamber-and-barrier',
+        cameraFocus: {
+          fromBox: { x: 0, y: 0, w: 1000, h: 562 },
+          toBox: { x: 100, y: 100, w: 120, h: 80 }, // w < 260, h < 146 -> rejected
+        },
+        zones: [{ id: 'z1', rect: { x: 40, y: 100, w: 800, h: 360 }, tone: 'ambient' }],
+      }).success,
+    ).toBe(false);
+
+    const badWindow = validateMotionDiagramLayout(
+      {
+        kind: 'chamber-and-barrier',
+        cameraFocus: {
+          fromBox: { x: 0, y: 0, w: 1000, h: 562 },
+          toBox: { x: 100, y: 80, w: 600, h: 338 },
+          startAt: 0.7,
+          endAt: 0.4,
+        },
+        zones: [{ id: 'z1', rect: { x: 40, y: 100, w: 800, h: 360 }, tone: 'ambient' }],
+      },
+      { format: 'long', durationSeconds: 5 },
+    );
+    expect(badWindow.ok).toBe(false);
+    if (!badWindow.ok) {
+      expect(badWindow.reason).toContain('endAt');
+    }
+
+    // 2. CAD dimensions label colliding with callout -> rejected
+    const dimCollision = validateMotionDiagramLayout(
+      {
+        kind: 'chamber-and-barrier',
+        zones: [{ id: 'z1', rect: { x: 100, y: 160, w: 600, h: 240 }, tone: 'ambient' }],
+        callouts: [{ text: 'Joint seam', x: 350, y: 120 }],
+        dimensions: [{ id: 'd1', x1: 150, y1: 120, x2: 550, y2: 120, label: '400 mm span' }],
+      },
+      { format: 'long', durationSeconds: 5 },
+    );
+    expect(dimCollision.ok).toBe(false);
+    if (!dimCollision.ok) {
+      expect(dimCollision.reason).toContain('Overlapping motion-diagram labels');
+    }
+
+    // 3. DetailLoupe layout validation
+    expect(DetailLoupeSpecSchema.safeParse(DETAIL_LOUPE_STRESS_FIXTURE).success).toBe(true);
+    expect(validateDetailLoupeLayout(DETAIL_LOUPE_STRESS_FIXTURE, { format: 'long' }).ok).toBe(true);
+    // Reject too-close anchor
+    const closeLoupe = validateDetailLoupeLayout(
+      { ...DETAIL_LOUPE_STRESS_FIXTURE, anchorX: 0.71, anchorY: 0.39 },
+      { format: 'long' },
+    );
+    expect(closeLoupe.ok).toBe(false);
+    // Reject bottom control / caption overlap
+    const bottomLoupe = validateDetailLoupeLayout(
+      { ...DETAIL_LOUPE_STRESS_FIXTURE, cyPct: 0.78, radiusPx: 180 },
+      { format: 'long', captionsEnabled: true },
+    );
+    expect(bottomLoupe.ok).toBe(false);
+
+    // 4. All 5 STUDIO_VISUAL_SKINS resolve cleanly and merge cardPalette overrides
+    expect(VISUAL_SKIN_KEYS).toHaveLength(5);
+    for (const key of VISUAL_SKIN_KEYS) {
+      expect(STUDIO_VISUAL_SKINS[key].key).toBe(key);
+      const merged = resolveSkinCardPalette(key, { accent: '#123456' });
+      expect(merged.accent).toBe('#123456');
+      const themed = resolveSkinMotionDiagramTheme({ skin: key, diagramTone: 'light' });
+      expect(themed.skin.key).toBe(key);
+    }
+  });
+
+  it('rejects partial cameraFocus.toBox label straddling (2:8) and drops empty-anchor detailLoupes (2:6)', () => {
+    // Regression 1: mirror B2 2:8 where toBox={x:200,y:120,w:600,h:340} straddles left "Sea" zone label
+    const straddlingDiagram: MotionDiagramSpec = {
+      kind: 'chamber-and-barrier',
+      title: 'Fill, sink, seal',
+      tone: 'light',
+      cameraFocus: {
+        fromBox: { x: 0, y: 0, w: 1000, h: 562 },
+        toBox: { x: 200, y: 120, w: 600, h: 340 },
+        startAt: 0.2,
+        endAt: 0.7,
+      },
+      zones: [
+        { id: 'sea', label: 'Sea', rect: { x: 0, y: 150, w: 300, h: 300 }, shape: 'rect', tone: 'fluid' },
+        { id: 'bed', label: 'Channel bed', rect: { x: 0, y: 450, w: 1000, h: 112 }, shape: 'rect', tone: 'substrate' },
+      ],
+      barriers: [
+        { id: 'arm', label: 'Hollow arm', x: 400, y: 170, width: 200, height: 270, motion: 'slide-y', fromValue: 0, toValue: 1, startAt: 0.3, endAt: 0.8, tone: 'structure' },
+      ],
+    };
+    const strictRes = validateMotionDiagramLayout(straddlingDiagram, { format: 'long', durationSeconds: 3.5 });
+    expect(strictRes.ok).toBe(false);
+    if (!strictRes.ok) {
+      expect(strictRes.reason).toContain('cameraFocus toBox clips label "zone:sea"');
+    }
+
+    const fallbackRes = validateMotionDiagramWithFallback(straddlingDiagram, { format: 'long', durationSeconds: 3.5 });
+    expect(fallbackRes.droppedCameraFocusReason).toContain('zone:sea');
+    expect(fallbackRes.layout.ok).toBe(true);
+    expect(fallbackRes.diagram.cameraFocus).toBeUndefined();
+
+    // Regression 2: mirror B2 2:6 where anchorX=0.08, anchorY=0.26 lands on blank margin outside all primitives
+    const twoArmsDiagram: MotionDiagramSpec = {
+      kind: 'chamber-and-barrier',
+      title: 'Two floating arms',
+      tone: 'light',
+      zones: [
+        { id: 'channel', rect: { x: 0, y: 170, w: 1000, h: 220 }, shape: 'rect', tone: 'fluid' },
+        { id: 'arm-n', label: 'Hollow steel arm', rect: { x: 60, y: 110, w: 380, h: 70 }, shape: 'iso-block', tone: 'structure' },
+        { id: 'arm-s', rect: { x: 560, y: 380, w: 380, h: 70 }, shape: 'iso-block', tone: 'structure' },
+      ],
+    };
+    const emptyAnchorRes = validateDetailLoupeLayout(
+      {
+        anchorX: 0.08,
+        anchorY: 0.26,
+        cxPct: 0.62,
+        cyPct: 0.45,
+        radiusPx: 150,
+        zoomFactor: 2.5,
+        label: 'Ball-and-socket joint',
+      },
+      { format: 'long', diagram: twoArmsDiagram },
+    );
+    expect(emptyAnchorRes.ok).toBe(false);
+    if (!emptyAnchorRes.ok) {
+      expect(emptyAnchorRes.reason).toContain('does not land inside any rendered motion-diagram primitive');
+    }
+
+    const onArmAnchorRes = validateDetailLoupeLayout(
+      {
+        anchorX: 0.22,
+        anchorY: 0.34,
+        cxPct: 0.62,
+        cyPct: 0.45,
+        radiusPx: 150,
+        zoomFactor: 2.5,
+        label: 'Ball-and-socket joint',
+      },
+      { format: 'long', diagram: twoArmsDiagram },
+    );
+    expect(onArmAnchorRes.ok).toBe(true);
   });
 });

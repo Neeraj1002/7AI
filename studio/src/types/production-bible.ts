@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { ScriptChapterSchema } from '../agents/script-generation/long-form';
 import type { ScriptGenerationOutput } from '../agents/script-generation';
 import { ChannelProfileDataSchema } from '../channel-profile/schema';
+import { DetailLoupeSpecSchema } from '../motion-diagrams/types';
 import { ResearchDossierSchema } from '../research/types';
 import { StorySpineSchema, type StorySpine } from '../story-tests/beat-sheet';
 import {
@@ -97,6 +98,7 @@ export const VisualPlanBeatSchema = z.object({
   continuityRefs: z.array(z.string()).optional(),
   cardSpec: z.record(z.string(), z.unknown()).optional(),
   motionDiagram: z.record(z.string(), z.unknown()).optional(),
+  detailLoupe: DetailLoupeSpecSchema.optional(),
   videoPrompt: z.string().optional(),
   videoMode: z.enum(['text-to-video', 'image-to-video']).optional(),
   videoDurationSec: z.number().positive().optional(),

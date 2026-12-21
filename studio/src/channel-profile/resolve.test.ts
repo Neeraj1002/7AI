@@ -26,6 +26,7 @@ describe('resolveChannelConfig', () => {
       factPolicy: 'brief-plus-common',
       visualDefaultSource: null,
       visualCardPalette: null,
+      visualSkin: null,
       visualStylePrompt: null,
       visualNegativePrompt: null,
       visualSecondsPerStill: null,
@@ -229,6 +230,37 @@ describe('ChannelProfileDataSchema offeredFormatKeys (Sprint 4 Task 9, R1b)', ()
       accent: '#38BDF8',
     });
     expect(resolved.visualCardPalette?.text).toMatch(/^#[0-9a-fA-F]{6}$/);
+  });
+
+  it('validates and resolves visual.visualSkin across all 5 presets and merges cardPalette overrides', () => {
+    for (const skin of [
+      'warm-drafting-plate',
+      'blueprint-force-slate',
+      'halftone-editorial',
+      'noir-dossier',
+      'playful-papercraft',
+    ] as const) {
+      expect(ChannelProfileDataSchema.safeParse({ visual: { visualSkin: skin } }).success).toBe(true);
+      const resolved = resolveChannelConfig({ ...none, profile: { visual: { visualSkin: skin } } });
+      expect(resolved.visualSkin).toBe(skin);
+    }
+    expect(ChannelProfileDataSchema.safeParse({ visual: { visualSkin: 'unknown-skin' } }).success).toBe(false);
+
+    const merged = resolveChannelConfig({
+      ...none,
+      profile: {
+        visual: {
+          visualSkin: 'blueprint-force-slate',
+          cardPalette: { accent: '#FF6B00' },
+        },
+      },
+    });
+    expect(merged.visualSkin).toBe('blueprint-force-slate');
+    expect(merged.visualCardPalette).toMatchObject({
+      bg: '#0B1633',
+      surface: '#13234D',
+      accent: '#FF6B00',
+    });
   });
 });
 

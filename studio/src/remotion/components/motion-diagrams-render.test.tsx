@@ -1,13 +1,18 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { FOUR_DOMAIN_STRESS_FIXTURES } from '../../motion-diagrams/__fixtures__/four-domain-stress';
-import { validateMotionDiagramLayout } from '../../motion-diagrams';
+import {
+  DETAIL_LOUPE_STRESS_FIXTURE,
+  FOUR_DOMAIN_STRESS_FIXTURES,
+} from '../../motion-diagrams/__fixtures__/four-domain-stress';
+import { validateMotionDiagramLayout, VISUAL_SKIN_KEYS, type MotionDiagramSpec } from '../../motion-diagrams';
 import {
   encodeTestPngRgba,
+  runRemotionDetailLoupeReadcheck,
   runRemotionMotionDiagramReadcheck,
   verifyRenderedMotionDiagramFrames,
 } from '../render-qa';
 import { EXPLAINER_IVORY_PALETTE } from '../types';
+import { DetailLoupeView } from './DetailLoupe';
 import { MotionDiagramView } from './MotionDiagrams';
 
 describe('Remotion MotionDiagramView multi-frame render assertions', () => {
@@ -136,8 +141,8 @@ describe('Remotion MotionDiagramView multi-frame render assertions', () => {
     const dg1 = renderToStaticMarkup(
       <MotionDiagramView diagram={damGateSpec} palette={EXPLAINER_IVORY_PALETTE} width={1920} height={1080} progress={1} />,
     );
-    expect(dg0).toContain('data-barrier-val="0.00" transform="translate(0, -140.0)"');
-    expect(dg1).toContain('data-barrier-val="1.00" transform="translate(0, 0.0)"');
+    expect(dg0).toContain('data-barrier-val="0.00"><g transform="translate(0, -140.0)"');
+    expect(dg1).toContain('data-barrier-val="1.00"><g transform="translate(0, 0.0)"');
   });
 
   it('locks phase timestamps dynamically to spoken triggerPhrase words inside the scene window', () => {
@@ -362,4 +367,210 @@ describe('Remotion MotionDiagramView multi-frame render assertions', () => {
     },
     90_000,
   );
+
+  it('interpolates cameraFocus viewBox, renders CAD dimensions, tightens barrier cap clearance, and renders DetailLoupe + all 5 visualSkins', () => {
+    const basin = FOUR_DOMAIN_STRESS_FIXTURES.find((f) => f.id === 'hydraulics-basin-drainage')!.diagram;
+    const b0 = renderToStaticMarkup(
+      <MotionDiagramView diagram={basin} palette={EXPLAINER_IVORY_PALETTE} width={1920} height={1080} progress={0} />,
+    );
+    const b1 = renderToStaticMarkup(
+      <MotionDiagramView diagram={basin} palette={EXPLAINER_IVORY_PALETTE} width={1920} height={1080} progress={1} />,
+    );
+    expect(b0).toContain('data-camera-viewbox="0.0 0.0 1000.0 562.0"');
+    expect(b1).toContain('data-camera-viewbox="440.0 80.0 540.0 310.0"');
+
+    const valve = FOUR_DOMAIN_STRESS_FIXTURES.find((f) => f.id === 'biology-valve-pump')!.diagram;
+    const vHtml = renderToStaticMarkup(
+      <MotionDiagramView diagram={valve} palette={EXPLAINER_IVORY_PALETTE} width={1920} height={1080} progress={0.6} />,
+    );
+    expect(vHtml).toContain('data-dimension-id="chamber-span"');
+    expect(vHtml).toContain('320 mm span');
+    expect(vHtml).toContain('data-barrier-label="inlet-valve"');
+    // Top barrier label sits 18 SVG units above barrier cap (y=210 -> 192)
+    expect(vHtml).toContain('y="192"');
+
+    // DetailLoupe on ai-still & motion-diagram
+    const lEarly = renderToStaticMarkup(
+      <DetailLoupeView
+        loupe={DETAIL_LOUPE_STRESS_FIXTURE}
+        palette={EXPLAINER_IVORY_PALETTE}
+        width={1920}
+        height={1080}
+        progress={0.1}
+        imgSrc="https://example.com/test.png"
+      />,
+    );
+    const lOpen = renderToStaticMarkup(
+      <DetailLoupeView
+        loupe={DETAIL_LOUPE_STRESS_FIXTURE}
+        palette={EXPLAINER_IVORY_PALETTE}
+        visualSkin="blueprint-force-slate"
+        width={1920}
+        height={1080}
+        progress={0.65}
+        imgSrc="https://example.com/test.png"
+      />,
+    );
+    expect(lEarly).toContain('data-loupe-open="0.00"');
+    expect(lOpen).toContain('data-loupe-open="1.00"');
+    expect(lOpen).toContain('Joint tolerance 1.2 mm');
+    expect(lOpen).toContain('data-visual-skin="blueprint-force-slate"');
+
+    const lDiag = renderToStaticMarkup(
+      <DetailLoupeView
+        loupe={DETAIL_LOUPE_STRESS_FIXTURE}
+        palette={EXPLAINER_IVORY_PALETTE}
+        visualSkin="halftone-editorial"
+        width={1920}
+        height={1080}
+        progress={0.7}
+        diagram={valve}
+      />,
+    );
+    expect(lDiag).toContain('data-loupe-open="1.00"');
+    expect(lDiag).toContain('data-skin-halftone="true"');
+
+    for (const skin of VISUAL_SKIN_KEYS) {
+      const diagHtml = renderToStaticMarkup(
+        <MotionDiagramView
+          diagram={valve}
+          palette={EXPLAINER_IVORY_PALETTE}
+          visualSkin={skin}
+          width={1920}
+          height={1080}
+          progress={0.5}
+        />,
+      );
+      expect(diagHtml).toContain(`data-visual-skin="${skin}"`);
+    }
+  });
+
+  it(
+    'verifies all 5 visualSkins and DetailLoupe pass Chromium render-qa pixelStd >= 4.5 and maxMotionDiff >= 1.2',
+    async () => {
+      const valve = FOUR_DOMAIN_STRESS_FIXTURES.find((f) => f.id === 'biology-valve-pump')!;
+      for (const skin of VISUAL_SKIN_KEYS) {
+        const qa = await runRemotionMotionDiagramReadcheck({
+          diagram: valve.diagram,
+          visualSkin: skin,
+          durationSeconds: valve.expectedDurationSec,
+          width: 960,
+          height: 540,
+          progressSamples: [0, 0.5, 1.0],
+        });
+        expect(qa.failures, `skin=${skin}`).toEqual([]);
+        expect(qa.passed).toBe(true);
+        expect(qa.minObservedStd).toBeGreaterThanOrEqual(4.5);
+        expect(qa.maxMotionDiff).toBeGreaterThanOrEqual(1.2);
+      }
+
+      const loupeQa = await runRemotionDetailLoupeReadcheck({
+        loupe: DETAIL_LOUPE_STRESS_FIXTURE,
+        visualSkin: 'noir-dossier',
+        durationSeconds: 4.5,
+        width: 960,
+        height: 540,
+        progressSamples: [0, 0.5, 1.0],
+      });
+      expect(loupeQa.failures).toEqual([]);
+      expect(loupeQa.passed).toBe(true);
+      expect(loupeQa.minObservedStd).toBeGreaterThanOrEqual(4.5);
+      expect(loupeQa.maxMotionDiff).toBeGreaterThanOrEqual(1.2);
+    },
+    180_000,
+  );
+
+  it(
+    'keeps tall slide-y barrier label unclipped inside [0..1000, 0..562] across full travel and passes Chromium render-qa',
+    async () => {
+      const tallSlideYBarrier = {
+        kind: 'chamber-and-barrier' as const,
+        tone: 'light' as const,
+        zones: [
+          { id: 'left', label: 'Outer Basin', rect: { x: 40, y: 150, w: 380, h: 330 }, tone: 'fluid' as const },
+          { id: 'right', label: 'Inner Basin', rect: { x: 480, y: 150, w: 480, h: 330 }, tone: 'ambient' as const },
+        ],
+        barriers: [
+          {
+            id: 'solid-dam',
+            label: 'Solid dam',
+            x: 420,
+            y: 150,
+            width: 60,
+            height: 330,
+            motion: 'slide-y' as const,
+            fromValue: 0,
+            toValue: 1,
+            startAt: 0.2,
+            endAt: 0.5,
+            tone: 'structure' as const,
+          },
+        ],
+      };
+
+      const htmlStart = renderToStaticMarkup(
+        <MotionDiagramView
+          diagram={tallSlideYBarrier}
+          palette={EXPLAINER_IVORY_PALETTE}
+          visualSkin="blueprint-force-slate"
+          width={1920}
+          height={1080}
+          progress={0}
+        />,
+      );
+      const htmlEnd = renderToStaticMarkup(
+        <MotionDiagramView
+          diagram={tallSlideYBarrier}
+          palette={EXPLAINER_IVORY_PALETTE}
+          visualSkin="blueprint-force-slate"
+          width={1920}
+          height={1080}
+          progress={1}
+        />,
+      );
+      // Label sits outside transformed <g>, clamped safely at y=18.0 (rect y=6) at t=0 and 132.0 at t=1
+      expect(htmlStart).toContain('data-barrier-label="solid-dam" data-barrier-label-y="18.0"');
+      expect(htmlStart).not.toContain('data-barrier-label-y="-');
+      expect(htmlEnd).toContain('data-barrier-label="solid-dam" data-barrier-label-y="132.0"');
+
+      const qa = await runRemotionMotionDiagramReadcheck({
+        diagram: tallSlideYBarrier,
+        visualSkin: 'blueprint-force-slate',
+        durationSeconds: 5,
+        width: 960,
+        height: 540,
+        progressSamples: [0, 0.35, 1.0],
+      });
+      expect(qa.failures).toEqual([]);
+      expect(qa.passed).toBe(true);
+      expect(qa.minObservedStd).toBeGreaterThanOrEqual(4.5);
+      expect(qa.maxMotionDiff).toBeGreaterThanOrEqual(1.2);
+    },
+    90_000,
+  );
+
+  it('renders an opaque paper label backing pill over dark structure zones (e.g. iso-block "Hollow steel arm")', () => {
+    const diagram: MotionDiagramSpec = {
+      kind: 'chamber-and-barrier',
+      title: 'Two floating arms',
+      tone: 'light',
+      zones: [
+        { id: 'channel', rect: { x: 0, y: 170, w: 1000, h: 220 }, shape: 'rect', tone: 'fluid' },
+        { id: 'arm-n', label: 'Hollow steel arm', rect: { x: 60, y: 110, w: 380, h: 70 }, shape: 'iso-block', tone: 'structure' },
+      ],
+    };
+    const warmHtml = renderToStaticMarkup(
+      <MotionDiagramView
+        diagram={diagram}
+        palette={EXPLAINER_IVORY_PALETTE}
+        visualSkin="warm-drafting-plate"
+        width={1920}
+        height={1080}
+        progress={0.5}
+      />,
+    );
+    expect(warmHtml).toContain('data-zone-label-pill="arm-n"');
+    expect(warmHtml).toContain('fill="rgba(246, 242, 233, 0.920)"');
+    expect(warmHtml).toContain('Hollow steel arm');
+  });
 });

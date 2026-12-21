@@ -1,6 +1,7 @@
 import React from 'react';
 import { Composition, type CalculateMetadataFunction } from 'remotion';
 import { ExplainerVideo } from './ExplainerVideo';
+import { DEFAULT_VISUAL_SKIN } from '../motion-diagrams/skins';
 import {
   EXPLAINER_IVORY_PALETTE,
   REMOTION_COMPOSITION_ID,
@@ -16,6 +17,7 @@ const DEFAULT_PROPS: ExplainerCompositionProps = {
   fps: REMOTION_VIDEO_FPS,
   durationInFrames: REMOTION_VIDEO_FPS * 10,
   palette: EXPLAINER_IVORY_PALETTE,
+  visualSkin: DEFAULT_VISUAL_SKIN,
   scenes: [],
   narrationDurationSec: 10,
 };

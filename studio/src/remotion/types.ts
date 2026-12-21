@@ -9,7 +9,12 @@ import type {
   EditorialCardSpec,
 } from '../editorial-cards/types';
 import type { MotionDiagramLayoutAdjustment } from '../motion-diagrams/layout';
-import type { MotionDiagramSpec } from '../motion-diagrams/types';
+import {
+  DEFAULT_VISUAL_SKIN,
+  resolveSkinCardPalette,
+  type VisualSkinKey,
+} from '../motion-diagrams/skins';
+import type { DetailLoupeSpec, MotionDiagramSpec } from '../motion-diagrams/types';
 
 export const REMOTION_VIDEO_WIDTH = 1920;
 export const REMOTION_VIDEO_HEIGHT = 1080;
@@ -31,7 +36,12 @@ export const EXPLAINER_IVORY_PALETTE: EditorialCardPalette = {
 
 export function resolveExplainerPalette(
   override?: Partial<EditorialCardPalette> | null,
+  visualSkin?: VisualSkinKey | null,
 ): EditorialCardPalette {
+  const skinKey = visualSkin ?? DEFAULT_VISUAL_SKIN;
+  if (skinKey !== DEFAULT_VISUAL_SKIN) {
+    return resolveSkinCardPalette(skinKey, override);
+  }
   if (!override) return EXPLAINER_IVORY_PALETTE;
   return {
     bg: override.bg ?? EXPLAINER_IVORY_PALETTE.bg,
@@ -78,6 +88,7 @@ export type ExplainerSceneInput = {
   cardCompositeMode?: CardCompositeMode;
   motionDiagram?: MotionDiagramSpec | null;
   motionDiagramAdjustments?: MotionDiagramLayoutAdjustment[];
+  detailLoupe?: DetailLoupeSpec | null;
   words?: ExplainerWordTiming[];
   isChapterStart?: boolean;
   transitionOut?: 'cut' | 'cross-dissolve' | 'dip-to-black';
@@ -133,6 +144,7 @@ export type ExplainerCompositionProps = {
   fps: number;
   durationInFrames: number;
   palette: EditorialCardPalette;
+  visualSkin?: VisualSkinKey;
   scenes: ExplainerSceneInput[];
   narrationUrl?: string;
   narrationDurationSec: number;
@@ -170,6 +182,7 @@ export type RenderExplainerWithRemotionParams = {
   sfxCues?: Array<{ filePath: string; delayMs: number; gainDb: number; durationSeconds?: number }>;
   speechWords?: ExplainerWordTiming[];
   palette?: Partial<EditorialCardPalette> | null;
+  visualSkin?: VisualSkinKey | null;
   captions?: {
     enabled: boolean;
     cues: SrtCue[];

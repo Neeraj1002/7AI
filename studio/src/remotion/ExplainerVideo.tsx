@@ -17,6 +17,7 @@ export const ExplainerVideo: React.FC<ExplainerCompositionProps> = ({
   fps,
   durationInFrames,
   palette,
+  visualSkin,
   scenes,
   narrationUrl,
   narrationDurationSec,
@@ -72,6 +73,7 @@ export const ExplainerVideo: React.FC<ExplainerCompositionProps> = ({
             <SceneLayer
               scene={scene}
               palette={palette}
+              visualSkin={visualSkin}
               width={width}
               height={height}
               crossfadeFrames={crossfade}

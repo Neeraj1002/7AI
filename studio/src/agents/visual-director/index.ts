@@ -6,9 +6,13 @@ import {
 } from '../../editorial-cards';
 import {
   buildMotionDiagramPromptSpec,
+  DetailLoupeSpecSchema,
   MotionDiagramSpecSchema,
   summarizeMotionDiagram,
+  validateDetailLoupeLayout,
   validateMotionDiagramLayout,
+  validateMotionDiagramWithFallback,
+  type DetailLoupeSpec,
   type MotionDiagramSpec,
 } from '../../motion-diagrams';
 import {
@@ -331,11 +335,15 @@ function resolveStrategyAndNormalizeBeat(params: {
       );
       strategy = 'ai-still';
     } else {
-      const diagram = parsedDiagram.data;
-      const layout = validateMotionDiagramLayout(diagram, {
+      const checked = validateMotionDiagramWithFallback(parsedDiagram.data, {
         format: 'long',
         durationSeconds: raw.estimatedDurationSec,
       });
+      if (checked.droppedCameraFocusReason) {
+        console.warn(`[visual-director] ${beatId} cameraFocus dropped: ${checked.droppedCameraFocusReason}`);
+      }
+      const diagram = checked.diagram;
+      const layout = checked.layout;
       const fp = diagramFingerprint(diagram);
       const seenDiagrams = params.seenDiagramFingerprints ?? params.seenCardFingerprints;
       if (!layout.ok || seenDiagrams.has(fp)) {
@@ -400,6 +408,37 @@ function resolveStrategyAndNormalizeBeat(params: {
   const focalBox = normalizeFocalBox(raw.focalBox);
   const anchorWords = extractSpokenAnchor(raw.clauseText);
 
+  let detailLoupe: DetailLoupeSpec | undefined;
+  if (raw.detailLoupe) {
+    if (strategy !== 'motion-diagram') {
+      console.warn(
+        `[visual-director] ${beatId} detailLoupe dropped: gated strictly to motion-diagram beats (strategy=${strategy})`,
+      );
+    } else {
+      const parsedLoupe = DetailLoupeSpecSchema.safeParse(raw.detailLoupe);
+      if (!parsedLoupe.success) {
+        console.warn(
+          `[visual-director] ${beatId} detailLoupe schema invalid -> dropped: ${parsedLoupe.error.issues[0]?.message ?? 'invalid spec'}`,
+        );
+      } else {
+        const hasHeaderTitle = Boolean(
+          (motionDiagram as { title?: unknown; subtitle?: unknown } | undefined)?.title ||
+            (motionDiagram as { title?: unknown; subtitle?: unknown } | undefined)?.subtitle,
+        );
+        const loupeLayout = validateDetailLoupeLayout(parsedLoupe.data, {
+          format: 'long',
+          hasHeaderTitle,
+          diagram: motionDiagram as MotionDiagramSpec | undefined,
+        });
+        if (!loupeLayout.ok) {
+          console.warn(`[visual-director] ${beatId} detailLoupe layout invalid -> dropped: ${loupeLayout.reason}`);
+        } else {
+          detailLoupe = parsedLoupe.data;
+        }
+      }
+    }
+  }
+
   return {
     beatId,
     chapterIndex,
@@ -414,6 +453,7 @@ function resolveStrategyAndNormalizeBeat(params: {
     ...(raw.continuityRefs.length > 0 && { continuityRefs: raw.continuityRefs }),
     ...(cardSpec && { cardSpec }),
     ...(motionDiagram && { motionDiagram }),
+    ...(detailLoupe && { detailLoupe }),
     ...(videoPrompt && { videoPrompt }),
     ...(videoMode && { videoMode }),
     ...(videoDurationSec !== undefined && { videoDurationSec }),
@@ -481,6 +521,9 @@ export function buildStubVisualPlan(params: PlanVisualsParams): PlanVisualsResul
       ci,
     );
 
+    let placedDiagramInChapter = false;
+    let placedLoupeInChapter = false;
+
     clauses.forEach((clauseText, bi) => {
       const beatId = `${ci}:${bi}`;
       const isGlobalFirst = ci === 0 && bi === 0;
@@ -507,7 +550,7 @@ export function buildStubVisualPlan(params: PlanVisualsParams): PlanVisualsResul
       const stillPrompt = `Clean schematic cross-section for ${ch.title}: ${clauseText.slice(0, 140)}`;
       let stubMotionDiagram: MotionDiagramSpec | undefined;
 
-      if (!wantsVideo && bi === 1) {
+      if (!wantsVideo && !placedDiagramInChapter) {
         visualStrategy = 'motion-diagram';
         cameraIntent = 'static-diagram';
         stubMotionDiagram =
@@ -516,6 +559,12 @@ export function buildStubVisualPlan(params: PlanVisualsParams): PlanVisualsResul
                 kind: 'chamber-and-barrier',
                 title: ch.title.slice(0, 48),
                 tone: 'light',
+                cameraFocus: {
+                  fromBox: { x: 0, y: 0, w: 1000, h: 562 },
+                  toBox: { x: 40, y: 50, w: 700, h: 405 },
+                  startAt: 0.25,
+                  endAt: 0.85,
+                },
                 zones: [
                   { id: 'base', label: 'Base', rect: { x: 40, y: 380, w: 920, h: 140 }, tone: 'substrate' },
                   { id: 'chamber', label: 'Chamber', rect: { x: 60, y: 140, w: 420, h: 240 }, tone: 'ambient' },
@@ -548,6 +597,19 @@ export function buildStubVisualPlan(params: PlanVisualsParams): PlanVisualsResul
                     tone: 'fluid',
                   },
                 ],
+                dimensions: [
+                  {
+                    id: 'span-dim',
+                    x1: 60,
+                    y1: 120,
+                    x2: 480,
+                    y2: 120,
+                    label: '420 m span',
+                    offsetPx: -22,
+                    revealAt: 0.2,
+                    tone: 'accent',
+                  },
+                ],
               }
             : {
                 kind: 'dynamic-chart',
@@ -576,8 +638,35 @@ export function buildStubVisualPlan(params: PlanVisualsParams): PlanVisualsResul
         if (!layoutCheck.ok) {
           stubMotionDiagram = undefined;
           visualStrategy = 'ai-still';
+        } else {
+          placedDiagramInChapter = true;
         }
       }
+
+      const stubDetailLoupe: DetailLoupeSpec | undefined =
+        visualStrategy === 'motion-diagram' && stubMotionDiagram && !placedLoupeInChapter
+          ? {
+              anchorX: 0.32,
+              anchorY: 0.56,
+              cxPct: 0.72,
+              cyPct: 0.42,
+              radiusPx: 145,
+              zoomFactor: 2.4,
+              label: 'Critical seam detail',
+              revealAt: 0.25,
+              accentTone: 'accent',
+            }
+          : undefined;
+      const validStubLoupe =
+        stubDetailLoupe &&
+        validateDetailLoupeLayout(stubDetailLoupe, {
+          format: 'long',
+          hasHeaderTitle: Boolean(stubMotionDiagram?.title || stubMotionDiagram?.subtitle),
+          diagram: stubMotionDiagram,
+        }).ok
+          ? stubDetailLoupe
+          : undefined;
+      if (validStubLoupe) placedLoupeInChapter = true;
 
       beats.push({
         beatId,
@@ -591,6 +680,7 @@ export function buildStubVisualPlan(params: PlanVisualsParams): PlanVisualsResul
         estimatedDurationSec,
         continuityRefs: [entityId],
         ...(stubMotionDiagram && { motionDiagram: stubMotionDiagram as unknown as Record<string, unknown> }),
+        ...(validStubLoupe && { detailLoupe: validStubLoupe }),
         ...(visualStrategy === 'generative-video' && {
           videoPrompt: `Smooth silent physical motion showing ${chapterArch?.mechanismVisualAnchor ?? clauseText.slice(0, 120)}`,
           videoMode: isGlobalFirst ? ('text-to-video' as const) : ('image-to-video' as const),

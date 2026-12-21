@@ -24,7 +24,17 @@ import {
   shouldShowRegionalLocator,
 } from '../math';
 import { buildProjectedVectorMapLayers } from '../map-geometry';
+import {
+  DEFAULT_VISUAL_SKIN,
+  resolveStudioVisualSkin,
+  type StudioVisualSkinConfig,
+  type VisualSkinKey,
+} from '../../motion-diagrams/skins';
 import type { ExplainerWordTiming } from '../types';
+
+const VisualSkinContext = React.createContext<StudioVisualSkinConfig>(
+  resolveStudioVisualSkin(DEFAULT_VISUAL_SKIN),
+);
 
 const SANS_FONT = `'Montserrat ExtraBold', 'Montserrat', 'Segoe UI', system-ui, sans-serif`;
 const MONO_FONT = `'IBM Plex Mono', 'Cascadia Mono', 'Consolas', monospace`;
@@ -45,6 +55,7 @@ const CardPlate: React.FC<{
   height: number;
   children: React.ReactNode;
 }> = ({ palette, compositeMode, width, height, children }) => {
+  const skin = React.useContext(VisualSkinContext);
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const enter = spring({
@@ -64,6 +75,7 @@ const CardPlate: React.FC<{
 
     return (
       <div
+        data-visual-skin={skin.key}
         style={{
           position: 'absolute',
           inset: 0,
@@ -77,10 +89,12 @@ const CardPlate: React.FC<{
           style={{
             width: cardW,
             height: cardH,
-            borderRadius: 20,
+            borderRadius: Math.max(12, skin.plateBorderRadiusPx + 6),
             backgroundColor: hexToRgba(palette.bg, 0.92),
             border: `2px solid ${palette.border}`,
-            boxShadow: '0 22px 54px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.08)',
+            boxShadow: skin.papercraftShadow
+              ? '0 24px 58px rgba(15, 23, 42, 0.2), 0 4px 12px rgba(15, 23, 42, 0.1)'
+              : '0 22px 54px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.08)',
             backdropFilter: 'blur(6px)',
             padding: '38px 46px',
             boxSizing: 'border-box',
@@ -106,15 +120,30 @@ const CardPlate: React.FC<{
 
   return (
     <div
+      data-visual-skin={skin.key}
       style={{
         position: 'absolute',
         inset: 0,
-        background: `linear-gradient(145deg, ${palette.bg} 0%, ${palette.surface} 100%)`,
+        background: skin.spotlightVignette
+          ? `radial-gradient(circle at 50% 44%, ${palette.surface} 0%, ${palette.bg} 78%)`
+          : `linear-gradient(145deg, ${palette.bg} 0%, ${palette.surface} 100%)`,
         fontFamily: SANS_FONT,
         color: palette.text,
         opacity: fade,
       }}
     >
+      {skin.halftoneDots && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            backgroundImage: `radial-gradient(${hexToRgba(skin.halftoneColor, 0.12)} 1.5px, transparent 1.5px)`,
+            backgroundSize: '14px 14px',
+            opacity: 0.45,
+            pointerEvents: 'none',
+          }}
+        />
+      )}
       {/* Architectural field-plate inner border */}
       <div
         style={{
@@ -124,7 +153,10 @@ const CardPlate: React.FC<{
           right: inset,
           bottom: inset,
           border: `1.5px solid ${palette.border}`,
-          borderRadius: 8,
+          borderRadius: skin.plateBorderRadiusPx,
+          boxShadow: skin.papercraftShadow
+            ? '0 14px 36px rgba(30, 41, 59, 0.12), 0 3px 10px rgba(30, 41, 59, 0.08)'
+            : undefined,
           padding: '44px 56px',
           boxSizing: 'border-box',
           display: 'flex',
@@ -1453,33 +1485,39 @@ const SplitCompareView: React.FC<{
 export const EditorialCardOverlay: React.FC<{
   card: EditorialCardSpec;
   palette: EditorialCardPalette;
+  visualSkin?: VisualSkinKey;
   compositeMode?: CardCompositeMode;
   width: number;
   height: number;
   words?: ExplainerWordTiming[];
-}> = ({ card, palette, compositeMode, width, height }) => {
+}> = ({ card, palette, visualSkin, compositeMode, width, height }) => {
   const mode = resolveCardCompositeMode(card, compositeMode);
+  const skin = resolveStudioVisualSkin(visualSkin);
 
-  switch (card.kind) {
-    case 'chapter-slate':
-      return <ChapterSlateView card={card} palette={palette} compositeMode={mode} width={width} height={height} />;
-    case 'place-date-lower-third':
-      return <PlaceDateLowerThirdView card={card} palette={palette} width={width} height={height} />;
-    case 'quote-highlight':
-      return <QuoteHighlightView card={card} palette={palette} compositeMode={mode} width={width} height={height} />;
-    case 'prompt-output':
-      return <PromptOutputView card={card} palette={palette} compositeMode={mode} width={width} height={height} />;
-    case 'timeline':
-      return <TimelineView card={card} palette={palette} compositeMode={mode} width={width} height={height} />;
-    case 'map-route':
-      return <MapRouteView card={card} palette={palette} compositeMode={mode} width={width} height={height} />;
-    case 'stat-chart':
-      return <StatChartView card={card} palette={palette} compositeMode={mode} width={width} height={height} />;
-    case 'split-compare':
-      return <SplitCompareView card={card} palette={palette} compositeMode={mode} width={width} height={height} />;
-    default: {
-      const _exhaustive: never = card;
-      return _exhaustive;
+  const inner = (() => {
+    switch (card.kind) {
+      case 'chapter-slate':
+        return <ChapterSlateView card={card} palette={palette} compositeMode={mode} width={width} height={height} />;
+      case 'place-date-lower-third':
+        return <PlaceDateLowerThirdView card={card} palette={palette} width={width} height={height} />;
+      case 'quote-highlight':
+        return <QuoteHighlightView card={card} palette={palette} compositeMode={mode} width={width} height={height} />;
+      case 'prompt-output':
+        return <PromptOutputView card={card} palette={palette} compositeMode={mode} width={width} height={height} />;
+      case 'timeline':
+        return <TimelineView card={card} palette={palette} compositeMode={mode} width={width} height={height} />;
+      case 'map-route':
+        return <MapRouteView card={card} palette={palette} compositeMode={mode} width={width} height={height} />;
+      case 'stat-chart':
+        return <StatChartView card={card} palette={palette} compositeMode={mode} width={width} height={height} />;
+      case 'split-compare':
+        return <SplitCompareView card={card} palette={palette} compositeMode={mode} width={width} height={height} />;
+      default: {
+        const _exhaustive: never = card;
+        return _exhaustive;
+      }
     }
-  }
+  })();
+
+  return <VisualSkinContext.Provider value={skin}>{inner}</VisualSkinContext.Provider>;
 };

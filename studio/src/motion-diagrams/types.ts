@@ -42,11 +42,41 @@ const PointXYSchema = z.tuple([
   z.number().finite().min(0).max(MOTION_DIAGRAM_WORKSPACE.height),
 ]);
 
+export const MotionDiagramCameraBoxSchema = z.object({
+  x: z.number().finite().min(0).max(MOTION_DIAGRAM_WORKSPACE.width),
+  y: z.number().finite().min(0).max(MOTION_DIAGRAM_WORKSPACE.height),
+  w: z.number().finite().min(260).max(MOTION_DIAGRAM_WORKSPACE.width),
+  h: z.number().finite().min(146).max(MOTION_DIAGRAM_WORKSPACE.height),
+});
+export type MotionDiagramCameraBox = z.infer<typeof MotionDiagramCameraBoxSchema>;
+
+export const MotionDiagramCameraFocusSchema = z.object({
+  fromBox: MotionDiagramCameraBoxSchema,
+  toBox: MotionDiagramCameraBoxSchema,
+  startAt: z.number().finite().min(0).max(1).optional(),
+  endAt: z.number().finite().min(0).max(1).optional(),
+});
+export type MotionDiagramCameraFocus = z.infer<typeof MotionDiagramCameraFocusSchema>;
+
+export const DetailLoupeSpecSchema = z.object({
+  anchorX: z.number().finite().min(0.05).max(0.95),
+  anchorY: z.number().finite().min(0.05).max(0.95),
+  cxPct: z.number().finite().min(0.16).max(0.84),
+  cyPct: z.number().finite().min(0.18).max(0.78),
+  radiusPx: z.number().finite().min(110).max(210).optional(),
+  zoomFactor: z.number().finite().min(1.8).max(4.0).optional(),
+  label: z.string().trim().min(1).max(32).optional(),
+  revealAt: z.number().finite().min(0.10).max(0.70).optional(),
+  accentTone: z.enum(['accent', 'danger', 'fluid']).optional(),
+});
+export type DetailLoupeSpec = z.infer<typeof DetailLoupeSpecSchema>;
+
 const BaseDiagramFields = {
   title: z.string().trim().min(1).max(64).optional(),
   subtitle: z.string().trim().min(1).max(96).optional(),
   tone: z.enum(MOTION_DIAGRAM_TONES).optional(),
   phases: z.array(MotionDiagramPhaseSchema).max(5).optional(),
+  cameraFocus: MotionDiagramCameraFocusSchema.optional(),
 };
 
 // ---------------------------------------------------------------------------
@@ -151,6 +181,19 @@ export const ChamberCalloutSchema = z.object({
 });
 export type ChamberCallout = z.infer<typeof ChamberCalloutSchema>;
 
+export const ChamberDimensionSchema = z.object({
+  id: z.string().trim().min(1).max(32).optional(),
+  x1: z.number().finite().min(0).max(MOTION_DIAGRAM_WORKSPACE.width),
+  y1: z.number().finite().min(0).max(MOTION_DIAGRAM_WORKSPACE.height),
+  x2: z.number().finite().min(0).max(MOTION_DIAGRAM_WORKSPACE.width),
+  y2: z.number().finite().min(0).max(MOTION_DIAGRAM_WORKSPACE.height),
+  label: z.string().trim().min(1).max(24),
+  offsetPx: z.number().finite().min(-45).max(45).optional(),
+  revealAt: z.number().finite().min(0).max(1).optional(),
+  tone: z.enum(['accent', 'danger', 'neutral']).optional(),
+});
+export type ChamberDimension = z.infer<typeof ChamberDimensionSchema>;
+
 export const ChamberAndBarrierDiagramSchema = z.object({
   kind: z.literal('chamber-and-barrier'),
   ...BaseDiagramFields,
@@ -160,6 +203,7 @@ export const ChamberAndBarrierDiagramSchema = z.object({
   flows: z.array(ChamberFlowSchema).max(4).optional(),
   rotors: z.array(ChamberRotorSchema).max(2).optional(),
   callouts: z.array(ChamberCalloutSchema).max(6).optional(),
+  dimensions: z.array(ChamberDimensionSchema).max(3).optional(),
 });
 export type ChamberAndBarrierDiagram = z.infer<typeof ChamberAndBarrierDiagramSchema>;
 

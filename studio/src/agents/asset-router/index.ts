@@ -141,7 +141,7 @@ const KEYFRAME_NEGATIVE_ADDON =
 const SINGLE_FRAME_COMPOSITION_RULE =
   'Single unified full-frame composition spanning the entire 16:9 canvas with zero panel dividers, gutters, or collages.';
 const SINGLE_FRAME_NEGATIVE_ADDON =
-  'no multi-panel grids, no split screens, no diptychs, no triptychs, no inset boxes, no storyboard contact sheets, no collages';
+  'no multi-panel grids, no split screens, no diptychs, no triptychs, no inset boxes, no circular magnifier insets, no zoom loupes, no storyboard contact sheets, no collages';
 
 function buildContinuityEnrichedPrompt(params: {
   beat: VisualPlanBeat;

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { EditorialCardSpec } from '../src/editorial-cards';
+import type { VisualSkinKey } from '../src/motion-diagrams/skins';
 
 export const BENCHMARK_STAGES = [
   'intake',
@@ -110,6 +111,7 @@ type CliOptions = {
   noRepair: boolean;
   stub: boolean;
   renderer?: 'ffmpeg' | 'remotion';
+  visualSkin?: VisualSkinKey;
   ttsProvider?: 'openai' | 'elevenlabs';
   renderOnly: boolean;
   repairExisting: boolean;
@@ -328,6 +330,21 @@ function parseCliArgs(argv: string[]): CliOptions {
       i += 1;
       continue;
     }
+    if (arg === '--visual-skin') {
+      const validSkins = [
+        'warm-drafting-plate',
+        'blueprint-force-slate',
+        'halftone-editorial',
+        'noir-dossier',
+        'playful-papercraft',
+      ] as const;
+      if (!next || !(validSkins as readonly string[]).includes(next)) {
+        throw new Error(`Invalid --visual-skin "${next}". Expected: ${validSkins.join(' | ')}`);
+      }
+      opts.visualSkin = next as VisualSkinKey;
+      i += 1;
+      continue;
+    }
     if (arg === '--tts-provider') {
       if (next !== 'openai' && next !== 'elevenlabs') {
         throw new Error(`Invalid --tts-provider "${next}". Expected: openai | elevenlabs`);
@@ -422,6 +439,7 @@ Options:
   --manifest <path>      Saved checkpoint.json / manifest.json / run-summary.json path
   --profile <jsonPath>   Optional ChannelProfileData JSON override (default: docs/NORTH_STAR.md)
   --renderer <engine>    Video render backend: ffmpeg | remotion (default: ffmpeg, or remotion with --render-only)
+  --visual-skin <key>    Visual skin override: warm-drafting-plate | blueprint-force-slate | halftone-editorial | noir-dossier | playful-papercraft
   --tts-provider <name>  Narration provider: openai | elevenlabs (default: elevenlabs if ELEVENLABS_API_KEY is set, else openai)
   --render-only          Zero-API-spend replay: re-render saved narration, stills, and plan from --manifest
   --burn-captions        Optional burnt-in captions overlay (Remotion renderer only)
@@ -737,7 +755,13 @@ async function run(): Promise<void> {
     { qualityProfileFor },
     { AUDIO_LAYERS, ProductionPlanSchema },
     { parseBriefVisualDirectives, resolveCardCompositeMode },
-    { MotionDiagramSpecSchema, summarizeMotionDiagram, validateMotionDiagramLayout },
+    {
+      DetailLoupeSpecSchema,
+      MotionDiagramSpecSchema,
+      summarizeMotionDiagram,
+      validateDetailLoupeLayout,
+      validateMotionDiagramWithFallback,
+    },
     { evaluateExplainerVideo, reviewVideo, runDeterministicChecks, runTechnicalEvidenceChecks },
     { runSurgicalRepairLoop },
     {
@@ -834,7 +858,16 @@ async function run(): Promise<void> {
     const northStarMd = await fs.readFile(northStarPath, 'utf8');
     rawProfile = extractNorthStarProfileJson(northStarMd);
   }
-  const profile = ChannelProfileDataSchema.parse(rawProfile);
+  const baseProfile = ChannelProfileDataSchema.parse(rawProfile);
+  const profile = opts.visualSkin
+    ? ChannelProfileDataSchema.parse({
+        ...baseProfile,
+        visual: {
+          ...(baseProfile.visual ?? {}),
+          visualSkin: opts.visualSkin,
+        },
+      })
+    : baseProfile;
   const config = resolveChannelConfig({
     profile,
     runOverrideTargetSeconds: targetSeconds,
@@ -1761,6 +1794,7 @@ async function run(): Promise<void> {
       focalBox?: { x0: number; y0: number; x1: number; y1: number };
       cardSpec?: Record<string, unknown>;
       motionDiagram?: Record<string, unknown>;
+      detailLoupe?: Record<string, unknown>;
       videoPrompt?: string;
       stillPrompt?: string;
       pacingIntent?: string;
@@ -2038,13 +2072,15 @@ async function run(): Promise<void> {
             asset.strategy === 'motion-diagram' && beat.motionDiagram
               ? MotionDiagramSpecSchema.safeParse(beat.motionDiagram)
               : null;
-          const diagram = parsedDiagram?.success ? parsedDiagram.data : null;
-          const diagramLayout = diagram
-            ? validateMotionDiagramLayout(diagram, {
+          const rawDiagram = parsedDiagram?.success ? parsedDiagram.data : null;
+          const checkedDiagram = rawDiagram
+            ? validateMotionDiagramWithFallback(rawDiagram, {
                 format: 'long',
-                durationSeconds: item.endSec - item.startSec,
+                durationSeconds: Math.max(1.5, item.endSec - item.startSec),
               })
             : null;
+          const diagram = checkedDiagram ? checkedDiagram.diagram : null;
+          const diagramLayout = checkedDiagram ? checkedDiagram.layout : null;
           const compositeMode = card ? resolveCardCompositeMode(card) : undefined;
           const visualKind =
             asset.strategy === 'generative-video'
@@ -2056,6 +2092,19 @@ async function run(): Promise<void> {
                   : asset.strategy === 'motion-diagram' && diagram
                     ? ('motion-diagram' as const)
                     : ('ai-still' as const);
+          const parsedLoupe =
+            visualKind === 'motion-diagram' && beat.detailLoupe
+              ? DetailLoupeSpecSchema.safeParse(beat.detailLoupe)
+              : null;
+          const validDetailLoupe =
+            parsedLoupe?.success &&
+            validateDetailLoupeLayout(parsedLoupe.data, {
+              format: 'long',
+              hasHeaderTitle: Boolean(diagram?.title || diagram?.subtitle),
+              diagram: diagram ?? undefined,
+            }).ok
+              ? parsedLoupe.data
+              : undefined;
           const sceneWords = input.validatedWords.filter(
             (w) => w.endMs / 1000 >= item.startSec - 0.1 && w.startMs / 1000 <= item.endSec + 0.1,
           );
@@ -2116,6 +2165,7 @@ async function run(): Promise<void> {
                   motionDiagramAdjustments: diagramLayout.resolvedAdjustments,
                 }),
             }),
+            ...(validDetailLoupe && { detailLoupe: validDetailLoupe }),
             ...(sceneWords.length > 0 && { words: sceneWords }),
             ...(sceneTransitionOut && { transitionOut: sceneTransitionOut }),
             isChapterStart: isFirstInChapter,
@@ -2253,6 +2303,7 @@ async function run(): Promise<void> {
           ...(resolvedSfxCues.length > 0 && { sfxCues: resolvedSfxCues }),
           speechWords: input.validatedWords,
           palette: config.visualCardPalette ?? undefined,
+          visualSkin: config.visualSkin ?? undefined,
           captions: {
             enabled: opts.burnCaptions,
             cues: srtCues,
@@ -2288,6 +2339,7 @@ async function run(): Promise<void> {
                 motionDiagram: summarizeMotionDiagram(rs.motionDiagram),
                 motionDiagramSpec: rs.motionDiagram,
               }),
+              ...(rs.detailLoupe && { detailLoupe: rs.detailLoupe }),
               startSec: rs.startSec,
               endSec: rs.endSec,
               matchKind: item.matchKind,
@@ -2424,9 +2476,23 @@ async function run(): Promise<void> {
         const savedTranscriptPath = savedVideo?.transcriptJsonPath
           ? await resolveAsset(savedVideo.transcriptJsonPath)
           : await resolveAsset(path.join(savedVideoDir, '1.transcript.json'));
-        const narrationAudioPath = await resolveAsset(path.join(savedVideoDir, 'work', 'narration-repair.mp3')).catch(
-          () => resolveAsset(path.join(savedVideoDir, 'work', 'narration-1.mp3')),
-        );
+        const bibleAudioPath = (
+          bible.renderedAssets as { narrationSegments?: Array<{ audioPath?: string }> } | undefined
+        )?.narrationSegments?.[0]?.audioPath;
+        const chunkDerivedAudioPath =
+          savedVideo?.chunkPaths?.[0]
+            ? path.resolve(path.dirname(savedVideo.chunkPaths[0]), '..', 'narration-1.mp3')
+            : undefined;
+        const narrationAudioPath = await resolveAsset(path.join(savedVideoDir, 'work', 'narration-repair.mp3'))
+          .catch(() => resolveAsset(path.join(savedVideoDir, 'work', 'narration-1.mp3')))
+          .catch(async () => {
+            for (const candidate of [bibleAudioPath, chunkDerivedAudioPath]) {
+              if (!candidate) continue;
+              const hit = await resolveAsset(candidate).catch(() => null);
+              if (hit) return hit;
+            }
+            throw new Error(`Missing narration audio in ${savedVideoDir}`);
+          });
 
         const savedMapping = savedMappingPath
           ? (JSON.parse(await fs.readFile(savedMappingPath, 'utf8')) as {
@@ -2585,6 +2651,8 @@ async function run(): Promise<void> {
           const hasExistingNarrDir = await fs.access(existingNarrDir).then(() => true).catch(() => false);
           if (hasExistingNarrDir) {
             sourceAudioWorkDir = existingNarrDir;
+          } else if (resolvedChunkPaths[0]) {
+            sourceAudioWorkDir = path.dirname(resolvedChunkPaths[0]);
           }
           // Populate bible.renderedAssets with resolved host paths so repair-controller preserves passing shots at $0.00.
           const curRendered = (bible.renderedAssets ?? {}) as Record<string, unknown>;
@@ -2811,6 +2879,7 @@ async function run(): Promise<void> {
           ...(resolvedSfxCues.length > 0 && { sfxCues: resolvedSfxCues }),
           speechWords: words,
           palette: config.visualCardPalette ?? undefined,
+          visualSkin: config.visualSkin ?? undefined,
           captions: {
             enabled: opts.burnCaptions,
             cues: srtCues,

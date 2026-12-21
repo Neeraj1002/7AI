@@ -1,10 +1,22 @@
-import type { MotionDiagramSpec } from '../types';
+import type { DetailLoupeSpec, MotionDiagramSpec } from '../types';
 
 export type DomainFixtureEntry = {
   id: string;
   domain: 'civil-hydraulics' | 'finance-liquidity' | 'compute-power' | 'biology-circulation';
   diagram: MotionDiagramSpec;
   expectedDurationSec: number;
+};
+
+export const DETAIL_LOUPE_STRESS_FIXTURE: DetailLoupeSpec = {
+  anchorX: 0.34,
+  anchorY: 0.56,
+  cxPct: 0.72,
+  cyPct: 0.38,
+  radiusPx: 155,
+  zoomFactor: 2.6,
+  label: 'Joint tolerance 1.2 mm',
+  revealAt: 0.22,
+  accentTone: 'accent',
 };
 
 /**
@@ -23,6 +35,12 @@ export const FOUR_DOMAIN_STRESS_FIXTURES: readonly DomainFixtureEntry[] = [
       kind: 'chamber-and-barrier',
       title: 'Basin vs Exterior Head',
       tone: 'light',
+      cameraFocus: {
+        fromBox: { x: 0, y: 0, w: 1000, h: 562 },
+        toBox: { x: 440, y: 80, w: 540, h: 310 },
+        startAt: 0.25,
+        endAt: 0.85,
+      },
       phases: [
         { id: 'p1', label: 'Seepage', atFraction: 0.1, triggerPhrase: 'seepage' },
         { id: 'p2', label: 'Rotor lift', atFraction: 0.45, triggerPhrase: 'lifts' },
@@ -478,6 +496,19 @@ export const FOUR_DOMAIN_STRESS_FIXTURES: readonly DomainFixtureEntry[] = [
           activeFrom: 0.52,
           activeTo: 0.95,
           tone: 'danger',
+        },
+      ],
+      dimensions: [
+        {
+          id: 'chamber-span',
+          x1: 80,
+          y1: 140,
+          x2: 400,
+          y2: 140,
+          label: '320 mm span',
+          offsetPx: -26,
+          revealAt: 0.2,
+          tone: 'accent',
         },
       ],
     },
