@@ -1069,6 +1069,29 @@ export async function runSurgicalRepairLoop(
         }
       } else {
         beat.visualStrategy = 'ai-still';
+        const hasLoupeDefect =
+          Boolean(beat.detailLoupe) &&
+          group.defects.some((d) =>
+            /\b(?:loupe|magnif|inset|zoom(?:\s+circle)?|circle|anchor)\b/i.test(
+              `${d.category} ${d.detail} ${d.fixGuidance ?? ''}`,
+            ),
+          );
+        const hasUnderlyingStillIssue = group.defects.some((d) =>
+          /\b(?:text|label|garbl|collage|panel|split|warped|anatomy|ghost|bleed|contradict|scale|style)\b/i.test(
+            `${d.category} ${d.detail} ${d.fixGuidance ?? ''}`,
+          ),
+        );
+        if (hasLoupeDefect && !hasUnderlyingStillIssue) {
+          delete beat.detailLoupe;
+          const idxInMedia = mediaBeatIds.lastIndexOf(beatId);
+          if (idxInMedia >= 0) mediaBeatIds.splice(idxInMedia, 1);
+          delete repairNoncesByBeatId[beatId];
+          actionSummaries.push(`drop detailLoupe:${beatId}`);
+          continue;
+        }
+        if (hasLoupeDefect) {
+          delete beat.detailLoupe;
+        }
         const hasCompositeOrGhostDefect = group.defects.some((d) =>
           /(compositing|double[- ]expos|bleed|dissolve|ghost|translucent)/i.test(
             `${d.category} ${d.detail} ${d.fixGuidance ?? ''}`,
@@ -1078,9 +1101,12 @@ export async function runSurgicalRepairLoop(
           beat.stillPrompt ?? beat.videoPrompt ?? beat.clauseText,
           hasCompositeOrGhostDefect,
         );
-        const effectiveGuidance = hasCompositeOrGhostDefect
-          ? `${guidance} Single crisp opaque illustration with zero double exposure, zero transparent bleed, and zero ghost overlays.`
+        const sanitizedGuidance = hasLoupeDefect
+          ? `${guidance.replace(/\b(?:loupe|magnif(?:ying|ier)?|inset|zoom\s+circle)\b[^.|]*/gi, '').trim()} Single unified full-frame illustration with zero circular inset callouts.`
           : guidance;
+        const effectiveGuidance = hasCompositeOrGhostDefect
+          ? `${sanitizedGuidance} Single crisp opaque illustration with zero double exposure, zero transparent bleed, and zero ghost overlays.`
+          : sanitizedGuidance;
         beat.stillPrompt = appendRepairGuidance(baseStillPrompt, effectiveGuidance);
         if (hasCompositeOrGhostDefect) {
           beat.transitionOut = 'cut';
@@ -1089,7 +1115,7 @@ export async function runSurgicalRepairLoop(
             prevBeat.transitionOut = 'cut';
           }
         }
-        actionSummaries.push(`regen still:${beatId}`);
+        actionSummaries.push(hasLoupeDefect ? `drop detailLoupe+regen still:${beatId}` : `regen still:${beatId}`);
       }
     }
 

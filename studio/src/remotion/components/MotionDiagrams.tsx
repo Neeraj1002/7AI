@@ -9,14 +9,20 @@ import React from 'react';
 import { useCurrentFrame, useVideoConfig } from 'remotion';
 import type { EditorialCardPalette } from '../../editorial-cards/types';
 import {
+  clampCameraBox,
   computeMotionDiagramPlateGeometry,
   resolveSystemFlowNodeCenters,
   type MotionDiagramLayoutAdjustment,
 } from '../../motion-diagrams/layout';
 import {
+  resolveSkinMotionDiagramTheme,
+  type StudioVisualSkinConfig,
+  type VisualSkinKey,
+} from '../../motion-diagrams/skins';
+import {
   MOTION_DIAGRAM_WORKSPACE,
-  resolveMotionDiagramTheme,
   type ChamberBarrier,
+  type ChamberDimension,
   type ChamberFlow,
   type ChamberLevel,
   type ChamberRotor,
@@ -26,6 +32,7 @@ import {
   type DynamicChartDiagram,
   type MotionDiagramPhase,
   type MotionDiagramSpec,
+  type ResolvedMotionDiagramTheme,
   type SequencedMatrixDiagram,
   type SystemFlowDiagram,
 } from '../../motion-diagrams/types';
@@ -130,37 +137,60 @@ function springStampMetrics(progress: number, triggerAt: number): { scale: numbe
 // Tactile Vector Backdrop + Pure-SVG 2.5D Isometric Prism Helpers (MIT-adapted)
 // ---------------------------------------------------------------------------
 
-const TactilePlateBackdrop: React.FC<{ isDark: boolean }> = ({ isDark }) => {
+const TactilePlateBackdrop: React.FC<{
+  isDark: boolean;
+  skin: StudioVisualSkinConfig;
+  paletteBg: string;
+}> = ({ isDark, skin, paletteBg }) => {
   const vigId = isDark ? 'md-vignette-dark' : 'md-vignette-light';
   const grainId = 'md-paper-grain-light';
+  const halftoneId = `md-halftone-${skin.key}`;
   return (
-    <g pointerEvents="none" data-tactile-vignette={isDark ? 'dark' : 'light'} data-tactile-paper={isDark ? 'none' : 'grain'}>
+    <g
+      pointerEvents="none"
+      data-tactile-vignette={isDark ? 'dark' : 'light'}
+      data-tactile-paper={isDark ? 'none' : 'grain'}
+      data-skin-halftone={skin.halftoneDots ? 'true' : undefined}
+      data-skin-spotlight={skin.spotlightVignette ? 'true' : undefined}
+    >
       <defs>
         <radialGradient id={vigId} cx="50%" cy="46%" r="68%">
           {isDark ? (
             <>
-              <stop offset="0%" stopColor="#1E293B" stopOpacity={0.35} />
-              <stop offset="72%" stopColor="#0F172A" stopOpacity={0.12} />
-              <stop offset="100%" stopColor="#020617" stopOpacity={0.42} />
+              <stop offset="0%" stopColor={skin.spotlightVignette ? '#334155' : '#1E293B'} stopOpacity={skin.spotlightVignette ? 0.42 : 0.35} />
+              <stop offset="72%" stopColor={paletteBg} stopOpacity={0.12} />
+              <stop offset="100%" stopColor="#020617" stopOpacity={skin.spotlightVignette ? 0.54 : 0.42} />
             </>
           ) : (
             <>
               <stop offset="0%" stopColor="#FFFFFF" stopOpacity={0.22} />
-              <stop offset="75%" stopColor="#F6F2E9" stopOpacity={0} />
+              <stop offset="75%" stopColor={paletteBg} stopOpacity={0} />
               <stop offset="100%" stopColor="#142030" stopOpacity={0.055} />
             </>
           )}
         </radialGradient>
-        {!isDark && (
+        {!isDark && skin.paperGrainOpacity > 0 && (
           <filter id={grainId} x="0%" y="0%" width="100%" height="100%">
             <feTurbulence type="fractalNoise" baseFrequency="0.82" numOctaves={2} seed={42} result="noise" />
             <feColorMatrix type="saturate" values="0" in="noise" result="gray" />
           </filter>
         )}
+        {skin.halftoneDots && (
+          <pattern id={halftoneId} width="12" height="12" patternUnits="userSpaceOnUse">
+            <circle cx="3" cy="3" r="1.6" fill={skin.halftoneColor} opacity={0.14} />
+            <circle cx="9" cy="9" r="1.1" fill={skin.halftoneColor} opacity={0.1} />
+          </pattern>
+        )}
       </defs>
       <rect x={0} y={0} width={W} height={H} fill={`url(#${vigId})`} />
-      {!isDark && (
-        <rect x={0} y={0} width={W} height={H} filter={`url(#${grainId})`} opacity={0.04} />
+      {!isDark && skin.paperGrainOpacity > 0 && (
+        <rect x={0} y={0} width={W} height={H} filter={`url(#${grainId})`} opacity={skin.paperGrainOpacity} />
+      )}
+      {skin.halftoneDots && (
+        <>
+          <rect x={0} y={0} width={W} height={74} fill={`url(#${halftoneId})`} />
+          <rect x={W - 220} y={H - 130} width={220} height={130} fill={`url(#${halftoneId})`} />
+        </>
       )}
     </g>
   );
@@ -221,13 +251,13 @@ const IsoBlockSvg: React.FC<{
 // Architectural Grid Background (opacity <= 0.14)
 // ---------------------------------------------------------------------------
 
-const ArchitecturalGrid: React.FC<{ color: string }> = ({ color }) => {
+const ArchitecturalGrid: React.FC<{ color: string; opacity?: number }> = ({ color, opacity = 0.11 }) => {
   const cols: number[] = [];
   for (let x = 50; x < W; x += 50) cols.push(x);
   const rows: number[] = [];
   for (let y = 50; y < H; y += 50) rows.push(y);
   return (
-    <g opacity={0.11}>
+    <g opacity={opacity}>
       {cols.map((x) => (
         <line key={`gx-${x}`} x1={x} y1={0} x2={x} y2={H} stroke={color} strokeWidth={1} />
       ))}
@@ -245,11 +275,12 @@ const ArchitecturalGrid: React.FC<{ color: string }> = ({ color }) => {
 const ChamberAndBarrierSvg: React.FC<{
   diagram: Extract<MotionDiagramSpec, { kind: 'chamber-and-barrier' }>;
   progress: number;
-  theme: ReturnType<typeof resolveMotionDiagramTheme>;
+  theme: ResolvedMotionDiagramTheme;
+  skin: StudioVisualSkinConfig;
   adjustments?: MotionDiagramLayoutAdjustment[];
   scaleX: number;
   scaleY: number;
-}> = ({ diagram, progress, theme, adjustments, scaleX, scaleY }) => {
+}> = ({ diagram, progress, theme, skin, adjustments, scaleX, scaleY }) => {
   const adjMap = new Map((adjustments ?? []).map((a) => [a.targetId, a]));
 
   const renderZone = (z: ChamberZone) => {
@@ -308,7 +339,7 @@ const ChamberAndBarrierSvg: React.FC<{
               width={hlW * hlT}
               height={26}
               rx={6}
-              fill={hexToRgba('#F59E0B', 0.34)}
+              fill={hexToRgba(skin.highlightHex, skin.highlightAlpha)}
               data-highlight-sweep={hlT.toFixed(2)}
             />
           )}
@@ -510,19 +541,35 @@ const ChamberAndBarrierSvg: React.FC<{
               />
             );
           })}
-        {b.label && (
-          <text
-            x={b.x + b.width / 2}
-            y={Math.max(20, b.y - 12)}
-            textAnchor="middle"
-            fill={theme.palette.text}
-            fontSize={16}
-            fontWeight={800}
-            fontFamily={SANS_FONT}
-          >
-            {b.label}
-          </text>
-        )}
+        {b.label && (() => {
+          const labelY = b.y >= 38 ? b.y - 18 : Math.min(H - 16, b.y + b.height + 22);
+          const boxW = Math.min(190, Math.max(64, b.label.length * 10.5 + 16));
+          const cx = b.x + b.width / 2;
+          return (
+            <g data-barrier-label={b.id}>
+              <rect
+                x={clamp(cx - boxW / 2, 6, W - boxW - 6)}
+                y={labelY - 12}
+                width={boxW}
+                height={22}
+                rx={4}
+                fill={hexToRgba(theme.palette.bg, 0.88)}
+              />
+              <text
+                x={clamp(cx, boxW / 2 + 6, W - boxW / 2 - 6)}
+                y={labelY}
+                textAnchor="middle"
+                dominantBaseline="middle"
+                fill={theme.palette.text}
+                fontSize={16}
+                fontWeight={800}
+                fontFamily={SANS_FONT}
+              >
+                {b.label}
+              </text>
+            </g>
+          );
+        })()}
       </g>
     );
   };
@@ -727,7 +774,7 @@ const ChamberAndBarrierSvg: React.FC<{
                   width={(boxW - 20) * hlT}
                   height={24}
                   rx={4}
-                  fill={hexToRgba('#F59E0B', 0.30)}
+                  fill={hexToRgba(skin.highlightHex, skin.highlightAlpha)}
                   data-highlight-band={hlT.toFixed(2)}
                 />
               )}
@@ -747,6 +794,102 @@ const ChamberAndBarrierSvg: React.FC<{
           </g>
         );
       })}
+      {(diagram.dimensions ?? []).map((d: ChamberDimension, idx: number) => {
+        const revealAt = clamp(d.revealAt ?? 0.2, 0.05, 0.45);
+        const dimT = windowProgress(progress, revealAt, Math.min(1, revealAt + 0.16));
+        const dx = d.x2 - d.x1;
+        const dy = d.y2 - d.y1;
+        const len = Math.max(1, Math.hypot(dx, dy));
+        const nx = -dy / len;
+        const ny = dx / len;
+        const ux = dx / len;
+        const uy = dy / len;
+        const off = d.offsetPx ?? 0;
+        const sx1 = clamp(d.x1 + nx * off, 8, W - 8);
+        const sy1 = clamp(d.y1 + ny * off, 8, H - 8);
+        const sx2 = clamp(d.x2 + nx * off, 8, W - 8);
+        const sy2 = clamp(d.y2 + ny * off, 8, H - 8);
+        const extSign = off === 0 ? 1 : Math.sign(off);
+        const ex1 = clamp(sx1 + nx * extSign * 6, 4, W - 4);
+        const ey1 = clamp(sy1 + ny * extSign * 6, 4, H - 4);
+        const ex2 = clamp(sx2 + nx * extSign * 6, 4, W - 4);
+        const ey2 = clamp(sy2 + ny * extSign * 6, 4, H - 4);
+        const midX = (sx1 + sx2) / 2;
+        const midY = (sy1 + sy2) / 2;
+        const dColor =
+          d.tone === 'danger'
+            ? theme.semantic.danger
+            : d.tone === 'neutral'
+              ? theme.palette.muted
+              : theme.palette.accent;
+        // Tick marks angled cleanly along dimension endpoints
+        const tickHalf = 6;
+        const tx = (nx + ux) * 0.707 * tickHalf;
+        const ty = (ny + uy) * 0.707 * tickHalf;
+        const labelW = Math.min(220, Math.max(54, d.label.length * 9.6 + 14));
+        const labelH = 24;
+        return (
+          <g
+            key={`dim-${d.id ?? idx}`}
+            data-dimension-id={d.id ?? String(idx)}
+            data-dimension-progress={dimT.toFixed(2)}
+            opacity={dimT <= 0.01 ? 0 : clamp(dimT * 1.4, 0, 1)}
+          >
+            {Math.abs(off) >= 3 && (
+              <>
+                <line
+                  x1={d.x1}
+                  y1={d.y1}
+                  x2={ex1}
+                  y2={ey1}
+                  stroke={dColor}
+                  strokeWidth={1.5}
+                  opacity={0.65}
+                />
+                <line
+                  x1={d.x2}
+                  y1={d.y2}
+                  x2={ex2}
+                  y2={ey2}
+                  stroke={dColor}
+                  strokeWidth={1.5}
+                  opacity={0.65}
+                />
+              </>
+            )}
+            <line
+              x1={sx1}
+              y1={sy1}
+              x2={sx1 + (sx2 - sx1) * dimT}
+              y2={sy1 + (sy2 - sy1) * dimT}
+              stroke={dColor}
+              strokeWidth={1.75}
+            />
+            <line x1={sx1 - tx} y1={sy1 - ty} x2={sx1 + tx} y2={sy1 + ty} stroke={dColor} strokeWidth={2} />
+            <line x1={sx2 - tx} y1={sy2 - ty} x2={sx2 + tx} y2={sy2 + ty} stroke={dColor} strokeWidth={2} />
+            <rect
+              x={clamp(midX - labelW / 2, 6, W - labelW - 6)}
+              y={clamp(midY - labelH / 2, 6, H - labelH - 6)}
+              width={labelW}
+              height={labelH}
+              rx={4}
+              fill={theme.palette.bg}
+            />
+            <text
+              x={clamp(midX, labelW / 2 + 6, W - labelW / 2 - 6)}
+              y={clamp(midY + 1, labelH / 2 + 6, H - labelH / 2 - 6)}
+              textAnchor="middle"
+              dominantBaseline="middle"
+              fill={dColor}
+              fontSize={14}
+              fontWeight={800}
+              fontFamily={MONO_FONT}
+            >
+              {d.label}
+            </text>
+          </g>
+        );
+      })}
     </>
   );
 };
@@ -758,7 +901,7 @@ const ChamberAndBarrierSvg: React.FC<{
 const SystemFlowSvg: React.FC<{
   diagram: SystemFlowDiagram;
   progress: number;
-  theme: ReturnType<typeof resolveMotionDiagramTheme>;
+  theme: ResolvedMotionDiagramTheme;
 }> = ({ diagram, progress, theme }) => {
   const centers = resolveSystemFlowNodeCenters(diagram.layout, diagram.nodes);
   const centerMap = new Map(centers.map((c) => [c.id, c]));
@@ -929,7 +1072,7 @@ const SystemFlowSvg: React.FC<{
 const DynamicChartSvg: React.FC<{
   diagram: DynamicChartDiagram;
   progress: number;
-  theme: ReturnType<typeof resolveMotionDiagramTheme>;
+  theme: ResolvedMotionDiagramTheme;
 }> = ({ diagram, progress, theme }) => {
   if (diagram.mode === 'stacked-threshold' && diagram.columns) {
     const cols = diagram.columns;
@@ -1251,7 +1394,7 @@ const DynamicChartSvg: React.FC<{
 const CorridorMotionSvg: React.FC<{
   diagram: CorridorMotionDiagram;
   progress: number;
-  theme: ReturnType<typeof resolveMotionDiagramTheme>;
+  theme: ResolvedMotionDiagramTheme;
 }> = ({ diagram, progress, theme }) => {
   const hasSteps = Boolean(diagram.steps && diagram.steps.length > 0);
   const laneAreaH = hasSteps ? H - 115 : H;
@@ -1537,7 +1680,7 @@ const CorridorMotionSvg: React.FC<{
 const SequencedMatrixView: React.FC<{
   diagram: SequencedMatrixDiagram;
   progress: number;
-  theme: ReturnType<typeof resolveMotionDiagramTheme>;
+  theme: ResolvedMotionDiagramTheme;
 }> = ({ diagram, progress, theme }) => {
   const statusColor = (status?: 'pass' | 'fail' | 'neutral' | 'warn') => {
     switch (status) {
@@ -1666,9 +1809,45 @@ const SequencedMatrixView: React.FC<{
 // Pure Stateless View + Remotion Hook Wrapper
 // ---------------------------------------------------------------------------
 
+export const MotionDiagramSvgCanvas: React.FC<{
+  diagram: MotionDiagramSpec;
+  progress: number;
+  theme: ResolvedMotionDiagramTheme;
+  skin: StudioVisualSkinConfig;
+  adjustments?: MotionDiagramLayoutAdjustment[];
+  scaleX: number;
+  scaleY: number;
+}> = ({ diagram, progress, theme, skin, adjustments, scaleX, scaleY }) => (
+  <>
+    <TactilePlateBackdrop isDark={theme.tone === 'dark'} skin={skin} paletteBg={theme.palette.bg} />
+    <ArchitecturalGrid color={skin.gridColor} opacity={skin.gridOpacity} />
+    {diagram.kind === 'chamber-and-barrier' && (
+      <ChamberAndBarrierSvg
+        diagram={diagram}
+        progress={progress}
+        theme={theme}
+        skin={skin}
+        adjustments={adjustments}
+        scaleX={scaleX}
+        scaleY={scaleY}
+      />
+    )}
+    {diagram.kind === 'system-flow' && (
+      <SystemFlowSvg diagram={diagram} progress={progress} theme={theme} />
+    )}
+    {diagram.kind === 'dynamic-chart' && (
+      <DynamicChartSvg diagram={diagram} progress={progress} theme={theme} />
+    )}
+    {diagram.kind === 'corridor-motion' && (
+      <CorridorMotionSvg diagram={diagram} progress={progress} theme={theme} />
+    )}
+  </>
+);
+
 export const MotionDiagramView: React.FC<{
   diagram: MotionDiagramSpec;
   palette: EditorialCardPalette;
+  visualSkin?: VisualSkinKey;
   width: number;
   height: number;
   progress: number;
@@ -1676,8 +1855,12 @@ export const MotionDiagramView: React.FC<{
   startSec?: number;
   endSec?: number;
   adjustments?: MotionDiagramLayoutAdjustment[];
-}> = ({ diagram, palette, width, height, progress, words, startSec, endSec, adjustments }) => {
-  const theme = resolveMotionDiagramTheme(diagram.tone, palette);
+}> = ({ diagram, palette, visualSkin, width, height, progress, words, startSec, endSec, adjustments }) => {
+  const { skin, theme } = resolveSkinMotionDiagramTheme({
+    skin: visualSkin,
+    diagramTone: diagram.tone,
+    paletteOverride: palette,
+  });
   const geometry = computeMotionDiagramPlateGeometry(diagram, 'long', { width, height });
   const inset = Math.round(Math.min(width, height) * 0.028);
 
@@ -1688,10 +1871,30 @@ export const MotionDiagramView: React.FC<{
     endSec,
   });
 
+  let vbX = 0;
+  let vbY = 0;
+  let vbW = W;
+  let vbH = H;
+  if (diagram.cameraFocus) {
+    const from = clampCameraBox(diagram.cameraFocus.fromBox);
+    const to = clampCameraBox(diagram.cameraFocus.toBox);
+    const camT = windowProgress(
+      progress,
+      diagram.cameraFocus.startAt ?? 0.25,
+      diagram.cameraFocus.endAt ?? 0.85,
+    );
+    vbX = from.x + (to.x - from.x) * camT;
+    vbY = from.y + (to.y - from.y) * camT;
+    vbW = from.w + (to.w - from.w) * camT;
+    vbH = from.h + (to.h - from.h) * camT;
+  }
+  const viewBoxStr = `${vbX.toFixed(1)} ${vbY.toFixed(1)} ${vbW.toFixed(1)} ${vbH.toFixed(1)}`;
+
   return (
     <div
       data-diagram-kind={diagram.kind}
       data-diagram-tone={theme.tone}
+      data-visual-skin={skin.key}
       data-progress={progress.toFixed(3)}
       style={{
         position: 'absolute',
@@ -1710,7 +1913,10 @@ export const MotionDiagramView: React.FC<{
           right: inset,
           bottom: inset,
           border: `1.5px solid ${theme.palette.border}`,
-          borderRadius: 10,
+          borderRadius: skin.plateBorderRadiusPx,
+          boxShadow: skin.papercraftShadow
+            ? '0 14px 36px rgba(30, 41, 59, 0.12), 0 3px 10px rgba(30, 41, 59, 0.08)'
+            : undefined,
           padding: '28px 42px',
           boxSizing: 'border-box',
           display: 'flex',
@@ -1741,7 +1947,7 @@ export const MotionDiagramView: React.FC<{
                       data-phase-at={ph.resolvedAtFraction.toFixed(3)}
                       style={{
                         padding: '4px 12px',
-                        borderRadius: 8,
+                        borderRadius: skin.borderRadiusPx,
                         fontSize: 16,
                         fontWeight: 800,
                         backgroundColor: isActive ? hexToRgba(theme.palette.accent, 0.18) : theme.palette.surface,
@@ -1763,31 +1969,20 @@ export const MotionDiagramView: React.FC<{
         ) : (
           <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
             <svg
-              viewBox={`0 0 ${W} ${H}`}
+              viewBox={viewBoxStr}
+              data-camera-viewbox={viewBoxStr}
               preserveAspectRatio="xMidYMid meet"
               style={{ width: '100%', height: '100%', display: 'block' }}
             >
-              <TactilePlateBackdrop isDark={theme.tone === 'dark'} />
-              <ArchitecturalGrid color={theme.palette.muted} />
-              {diagram.kind === 'chamber-and-barrier' && (
-                <ChamberAndBarrierSvg
-                  diagram={diagram}
-                  progress={progress}
-                  theme={theme}
-                  adjustments={adjustments}
-                  scaleX={geometry.scaleX}
-                  scaleY={geometry.scaleY}
-                />
-              )}
-              {diagram.kind === 'system-flow' && (
-                <SystemFlowSvg diagram={diagram} progress={progress} theme={theme} />
-              )}
-              {diagram.kind === 'dynamic-chart' && (
-                <DynamicChartSvg diagram={diagram} progress={progress} theme={theme} />
-              )}
-              {diagram.kind === 'corridor-motion' && (
-                <CorridorMotionSvg diagram={diagram} progress={progress} theme={theme} />
-              )}
+              <MotionDiagramSvgCanvas
+                diagram={diagram}
+                progress={progress}
+                theme={theme}
+                skin={skin}
+                adjustments={adjustments}
+                scaleX={geometry.scaleX}
+                scaleY={geometry.scaleY}
+              />
             </svg>
           </div>
         )}
@@ -1799,6 +1994,7 @@ export const MotionDiagramView: React.FC<{
 export const MotionDiagramOverlay: React.FC<{
   diagram: MotionDiagramSpec;
   palette: EditorialCardPalette;
+  visualSkin?: VisualSkinKey;
   width: number;
   height: number;
   words?: ExplainerWordTiming[];

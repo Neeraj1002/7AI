@@ -24,11 +24,15 @@ import { resolveAiVisualsPurpose } from '../ai-visuals';
 import { pickAudioBedTracks, type MoodTag } from '../audio-bed';
 import { resolveCardCompositeMode, type EditorialCardSpec } from '../editorial-cards';
 import {
+  DetailLoupeSpecSchema,
   MotionDiagramSpecSchema,
   summarizeMotionDiagram,
+  validateDetailLoupeLayout,
   validateMotionDiagramLayout,
+  type DetailLoupeSpec,
   type MotionDiagramLayoutAdjustment,
   type MotionDiagramSpec,
+  type VisualSkinKey,
 } from '../motion-diagrams';
 import { resolveBriefParts } from '../intake/brief-sections';
 import { extractUrlsFromText } from './brief-preflight';
@@ -1094,6 +1098,7 @@ async function buildAndRenderFromBible(params: {
   validatedWords: TranscriptSegment[];
   chapterBedTracks: Array<{ chapterIndex: number; startSec: number; endSec: number; track: import('../audio-bed').AudioBedTrack }>;
   palette?: import('../editorial-cards').EditorialCardPalette | null;
+  visualSkin?: VisualSkinKey | null;
   targetSecondsPerStill?: number | null;
   presetKey: string;
   outputMp4Path: string;
@@ -1242,6 +1247,17 @@ async function buildAndRenderFromBible(params: {
             : asset?.strategy === 'editorial-card'
               ? ('editorial-card' as const)
               : ('ai-still' as const);
+    let detailLoupe: DetailLoupeSpec | undefined;
+    if ((visualKind === 'ai-still' || visualKind === 'motion-diagram') && beat.detailLoupe) {
+      const parsedLoupe = DetailLoupeSpecSchema.safeParse(beat.detailLoupe);
+      if (parsedLoupe.success) {
+        const hasHeaderTitle =
+          visualKind === 'motion-diagram' && Boolean(motionDiagram?.title || motionDiagram?.subtitle);
+        if (validateDetailLoupeLayout(parsedLoupe.data, { format: 'long', hasHeaderTitle }).ok) {
+          detailLoupe = parsedLoupe.data;
+        }
+      }
+    }
     const frameCount = frames[idx];
     const frameStart = runningFrame;
     runningFrame += frameCount;
@@ -1287,6 +1303,7 @@ async function buildAndRenderFromBible(params: {
           motionDiagram,
           ...(motionDiagramAdjustments && { motionDiagramAdjustments }),
         }),
+      ...(detailLoupe && { detailLoupe }),
       isChapterStart: isFirstInChapter,
       ...(isFirstInChapter && { chapterTransitionIn: transitionIn }),
       ...(isLastInChapter && { chapterTransitionOut: transitionOut }),
@@ -1419,6 +1436,7 @@ async function buildAndRenderFromBible(params: {
     ...(sfxCuesForRender.length > 0 && { sfxCues: sfxCuesForRender }),
     speechWords: validatedWords,
     palette: params.palette ?? undefined,
+    visualSkin: params.visualSkin ?? undefined,
     captions: { enabled: false, cues: srtCues },
     signal: params.signal,
     onProgress: (p) => {
@@ -1741,6 +1759,7 @@ export async function runPathBVideoGenerationStage(runId: string): Promise<Pipel
       validatedWords: narration.words,
       chapterBedTracks,
       palette: config.visualCardPalette,
+      visualSkin: config.visualSkin,
       targetSecondsPerStill: config.visualSecondsPerStill,
       presetKey: config.direction.presetKey,
       outputMp4Path,
@@ -1984,6 +2003,7 @@ export async function runPathBVideoReviewStage(runId: string): Promise<PipelineR
             validatedWords: nextWords,
             chapterBedTracks,
             palette: config.visualCardPalette,
+            visualSkin: config.visualSkin,
             targetSecondsPerStill: config.visualSecondsPerStill,
             presetKey: config.direction.presetKey,
             outputMp4Path: repairMp4,

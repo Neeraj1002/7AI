@@ -295,7 +295,8 @@ export async function renderExplainerWithRemotion(
   const height = params.height ?? REMOTION_VIDEO_HEIGHT;
   const fps = params.fps ?? REMOTION_VIDEO_FPS;
   const tailSeconds = params.tailSeconds ?? END_TAIL_SECONDS;
-  const palette = resolveExplainerPalette(params.palette);
+  const visualSkin = params.visualSkin ?? undefined;
+  const palette = resolveExplainerPalette(params.palette, visualSkin);
 
   await fsp.mkdir(params.workDir, { recursive: true });
   await fsp.mkdir(path.dirname(params.outputPath), { recursive: true });
@@ -436,6 +437,7 @@ export async function renderExplainerWithRemotion(
       fps,
       durationInFrames: totalFrames,
       palette,
+      ...(visualSkin && { visualSkin }),
       scenes: resolvedScenes,
       narrationUrl,
       narrationDurationSec: params.narrationDurationSeconds,

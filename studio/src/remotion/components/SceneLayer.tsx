@@ -10,31 +10,47 @@ import {
 } from 'remotion';
 import type { EditorialCardPalette } from '../../editorial-cards/types';
 import { resolveCardCompositeMode } from '../../editorial-cards/types';
+import type { VisualSkinKey } from '../../motion-diagrams/skins';
 import { computeFocalFramingTransform, resolveVideoClipTiming } from '../math';
 import type { ExplainerSceneInput } from '../types';
+import { DetailLoupeOverlay } from './DetailLoupe';
 import { EditorialCardOverlay } from './EditorialCards';
 import { MotionDiagramOverlay } from './MotionDiagrams';
 
 export const SceneLayer: React.FC<{
   scene: ExplainerSceneInput;
   palette: EditorialCardPalette;
+  visualSkin?: VisualSkinKey;
   width: number;
   height: number;
   crossfadeFrames: number;
   sequenceDurationInFrames?: number;
-}> = ({ scene, palette, width, height, crossfadeFrames, sequenceDurationInFrames }) => {
+}> = ({ scene, palette, visualSkin, width, height, crossfadeFrames, sequenceDurationInFrames }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const seqFrames = Math.max(1, sequenceDurationInFrames ?? scene.frameCount);
 
   const card = scene.editorialCard ?? undefined;
   const diagram = scene.motionDiagram ?? undefined;
+  const loupe = scene.detailLoupe ?? undefined;
   const compositeMode = card ? resolveCardCompositeMode(card, scene.cardCompositeMode) : undefined;
   const isStandaloneCard = Boolean(card && compositeMode === 'standalone') || Boolean(diagram);
   const isOverStillCard = Boolean(card && compositeMode === 'over-still');
   const isVideoClip =
     (scene.visualKind === 'stock-clip' || scene.visualKind === 'video-clip') &&
     Boolean(scene.videoClipUrl || scene.assetUrl);
+  const imgSrc = !isStandaloneCard && !isVideoClip ? (scene.assetUrl ?? scene.assetPath) : undefined;
+  const stillTransform =
+    !isStandaloneCard && !isVideoClip
+      ? computeFocalFramingTransform({
+          frame,
+          durationInFrames: scene.frameCount,
+          fps,
+          move: isOverStillCard ? 'hold' : scene.move,
+          focalBox: scene.focalBox,
+          disclosureOffsetMs: scene.disclosureOffsetMs,
+        })
+      : undefined;
 
   // Smooth entry fade for cross-dissolve scenes (first frame of episode starts opaque at 1.0)
   const enterOpacity =
@@ -104,20 +120,11 @@ export const SceneLayer: React.FC<{
       );
     }
 
-    const imgSrc = scene.assetUrl ?? scene.assetPath;
-    const effectiveMove = isOverStillCard ? 'hold' : scene.move;
-    const xform = computeFocalFramingTransform({
-      frame,
-      durationInFrames: scene.frameCount,
-      fps,
-      move: effectiveMove,
-      focalBox: scene.focalBox,
-      disclosureOffsetMs: scene.disclosureOffsetMs,
-    });
+    const xform = stillTransform ?? { scale: 1, translateXPct: 0, translateYPct: 0 };
 
     return (
       <Img
-        src={imgSrc}
+        src={imgSrc ?? ''}
         style={{
           width: '100%',
           height: '100%',
@@ -137,6 +144,7 @@ export const SceneLayer: React.FC<{
         <EditorialCardOverlay
           card={card}
           palette={palette}
+          visualSkin={visualSkin}
           compositeMode={compositeMode}
           width={width}
           height={height}
@@ -148,12 +156,25 @@ export const SceneLayer: React.FC<{
         <MotionDiagramOverlay
           diagram={diagram}
           palette={palette}
+          visualSkin={visualSkin}
           width={width}
           height={height}
           words={scene.words}
           startSec={scene.startSec}
           endSec={scene.endSec}
           adjustments={scene.motionDiagramAdjustments}
+        />
+      )}
+
+      {loupe && (diagram || imgSrc) && (
+        <DetailLoupeOverlay
+          loupe={loupe}
+          palette={palette}
+          visualSkin={visualSkin}
+          width={width}
+          height={height}
+          {...(imgSrc ? { imgSrc, imgTransform: stillTransform } : {})}
+          {...(diagram ? { diagram, diagramAdjustments: scene.motionDiagramAdjustments } : {})}
         />
       )}
 

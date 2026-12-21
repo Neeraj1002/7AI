@@ -956,4 +956,58 @@ describe('Surgical Self-Healing Loop (P3-T2)', () => {
     expect(res.bible.visualPlan?.beats[3].visualStrategy).toBe('ai-still');
     expect(res.bible.visualPlan?.beats[3].cameraIntent).toBe('push-in');
   });
+
+  it('drops off-target detailLoupe on ai-still at $0.00 media cost instead of regenerating conflicting inset stills', async () => {
+    const { bible } = make20BeatBible();
+    bible.visualPlan!.beats[2].detailLoupe = {
+      anchorX: 0.2,
+      anchorY: 0.55,
+      cxPct: 0.7,
+      cyPct: 0.35,
+      radiusPx: 150,
+      zoomFactor: 2.4,
+      label: 'Pivot joint',
+      revealAt: 0.25,
+      accentTone: 'fluid',
+    };
+
+    const generateStillsFn = vi.fn();
+    const renderAndCritiqueFn = vi.fn(async (): Promise<RenderAndCritiqueResult> => ({
+      mp4Path: '/tmp/out-loupe-fixed.mp4',
+      verdict: makePassVerdict(9),
+      criticCostUsd: 0.02,
+    }));
+
+    const res = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRunCostUsd: 2.0,
+      priorSpentUsd: 0.1,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-loupe-r0.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Loupe anchor misses target.',
+          defects: [
+            {
+              beatId: '0:2',
+              chapterIndex: 0,
+              timestampSec: 8,
+              category: 'visual_mismatch',
+              severity: 'blocking',
+              repairTarget: 'still',
+              detail: 'Circular detail loupe inset points at open water instead of the pivot.',
+              fixGuidance: 'Remove or reposition the circular loupe inset.',
+            },
+          ],
+          evaluatedAt: '2026-12-21T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn: vi.fn() },
+    });
+
+    expect(res.status).toBe('repaired_and_passed');
+    expect(generateStillsFn).not.toHaveBeenCalled();
+    expect(res.bible.visualPlan?.beats[2].detailLoupe).toBeUndefined();
+    expect(res.history[0].action).toContain('drop detailLoupe:0:2');
+  });
 });

@@ -3,7 +3,7 @@ import type { callLLM, LLMResponse } from '../../llm';
 import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
 import type { ProductionBible } from '../../types/production-bible';
 import { buildStubVisualPlan, planVisualsForBible, splitIntoSemanticClauses } from './index';
-import { buildVisualDirectorSystemPrompt } from '../../prompts/system-prompts';
+import { buildStoryArchitectSystemPrompt, buildVisualDirectorSystemPrompt } from '../../prompts/system-prompts';
 
 function makeApprovedBible(overrides?: Partial<ProductionBible>): ProductionBible {
   return {
@@ -573,5 +573,126 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
 
     expect(res.visualPlan.beats[2].visualStrategy).toBe('ai-still');
     expect(res.visualPlan.beats[2].stillPrompt).toBe('Fallback tilted canal schematic');
+  });
+
+  it('validates detailLoupe, drops colliding loupes cleanly, and includes P3-T5 retention hook blueprints in prompts', async () => {
+    const vdPrompt = buildVisualDirectorSystemPrompt({});
+    const saPrompt = buildStoryArchitectSystemPrompt();
+    for (const pattern of ['Scale / Metric Paradox', 'Divergence Gap', 'Myth Redaction', 'Scale Shock', 'Chokepoint Zoom']) {
+      expect(vdPrompt).toContain(pattern);
+      expect(saPrompt).toContain(pattern);
+    }
+    expect(vdPrompt).toContain('"detailLoupe"');
+    expect(vdPrompt).toContain('cameraFocus');
+    expect(vdPrompt).toContain('dimensions[]');
+
+    const stubRes = buildStubVisualPlan({
+      bible: makeApprovedBible({
+        script: {
+          status: 'approved',
+          sanctionedScriptText:
+            'First beat starts fast. Second beat shows the chamber mechanism in motion. Third beat explains the structural load path. Fourth beat reveals the hairline seam tolerance.',
+          sanctionedChapters: [
+            {
+              title: 'Seam Stress',
+              text: 'First beat starts fast. Second beat shows the chamber mechanism in motion. Third beat explains the structural load path. Fourth beat reveals the hairline seam tolerance.',
+            },
+          ],
+          drafts: [],
+        },
+      }),
+    });
+    expect(stubRes.visualPlan.beats.some((b) => Boolean(b.motionDiagram))).toBe(true);
+    expect(stubRes.visualPlan.beats.some((b) => Boolean(b.detailLoupe))).toBe(true);
+
+    const bible = makeApprovedBible();
+    const mockComplete = vi.fn(async (req: { messages: Array<{ content: string }> }) => {
+      const isCh0 = (req.messages[0]?.content ?? '').includes('Chapter 1 of 2');
+      return {
+        text: JSON.stringify({
+          continuityBible: {
+            paletteTokens: ['warm-ivory'],
+            eraSetting: 'modern',
+            scaleRules: ['left-to-right'],
+            recurringEntities: [],
+          },
+          ...(isCh0 && { audioLayer: 'calm' }),
+          beats: isCh0
+            ? [
+                {
+                  clauseText: 'Every year, the ground beneath the district drops several centimeters.',
+                  spokenAnchor: 'Every year, the ground beneath',
+                  estimatedDurationSec: 4.5,
+                  pacingIntent: 'standard',
+                  visualStrategy: 'ai-still',
+                  cameraIntent: 'static-diagram',
+                  transitionOut: 'cut',
+                  focalBox: null,
+                  continuityRefs: [],
+                  cardSpec: null,
+                  motionDiagramSpec: null,
+                  detailLoupe: {
+                    anchorX: 0.28,
+                    anchorY: 0.55,
+                    cxPct: 0.72,
+                    cyPct: 0.36,
+                    radiusPx: 145,
+                    zoomFactor: 2.5,
+                    label: 'Seam tolerance',
+                    revealAt: 0.25,
+                    accentTone: 'accent',
+                  },
+                  stillPrompt: 'Architectural cross-section of basin floor.',
+                },
+                {
+                  clauseText: 'Water leaves the microscopic clay pores; the soil skeleton collapses permanently.',
+                  spokenAnchor: 'Water leaves the microscopic clay',
+                  estimatedDurationSec: 4.5,
+                  pacingIntent: 'standard',
+                  visualStrategy: 'ai-still',
+                  cameraIntent: 'static-diagram',
+                  transitionOut: 'cut',
+                  focalBox: null,
+                  continuityRefs: [],
+                  cardSpec: null,
+                  motionDiagramSpec: null,
+                  // Invalid: center sits right on top of anchor -> dropped without failing beat!
+                  detailLoupe: {
+                    anchorX: 0.5,
+                    anchorY: 0.5,
+                    cxPct: 0.51,
+                    cyPct: 0.51,
+                    radiusPx: 150,
+                  },
+                  stillPrompt: 'Close view of pore structure.',
+                },
+              ]
+            : [
+                {
+                  clauseText: 'Decades later, the main drainage canal actually slopes uphill.',
+                  spokenAnchor: 'Decades later, the main drainage',
+                  estimatedDurationSec: 4.5,
+                  pacingIntent: 'standard',
+                  visualStrategy: 'ai-still',
+                  cameraIntent: 'push-in',
+                  transitionOut: 'cut',
+                  focalBox: null,
+                  continuityRefs: [],
+                  cardSpec: null,
+                  stillPrompt: 'Tilted drainage channel.',
+                },
+              ],
+        }),
+        model: 'claude-sonnet-test',
+        usage: { inputTokens: 50, outputTokens: 50 },
+        stopReason: 'stop',
+        costUsd: '0.005000',
+      } as unknown as LLMResponse;
+    });
+
+    const res = await planVisualsForBible({ bible }, mockComplete as unknown as typeof callLLM);
+    expect(res.visualPlan.beats[0].detailLoupe?.label).toBe('Seam tolerance');
+    expect(res.visualPlan.beats[1].visualStrategy).toBe('ai-still');
+    expect(res.visualPlan.beats[1].detailLoupe).toBeUndefined();
   });
 });

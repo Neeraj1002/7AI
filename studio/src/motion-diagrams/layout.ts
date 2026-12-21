@@ -15,9 +15,127 @@ import type { CardBox, CardFormat } from '../editorial-cards/types';
 import {
   MOTION_DIAGRAM_WORKSPACE,
   type ChamberZone,
+  type DetailLoupeSpec,
+  type MotionDiagramCameraBox,
   type MotionDiagramSpec,
   type SystemFlowNode,
 } from './types';
+
+export function clampCameraBox(box: MotionDiagramCameraBox): MotionDiagramCameraBox {
+  const w = Math.max(260, Math.min(MOTION_DIAGRAM_WORKSPACE.width, box.w));
+  const h = Math.max(146, Math.min(MOTION_DIAGRAM_WORKSPACE.height, box.h));
+  const x = Math.max(0, Math.min(MOTION_DIAGRAM_WORKSPACE.width - w, box.x));
+  const y = Math.max(0, Math.min(MOTION_DIAGRAM_WORKSPACE.height - h, box.y));
+  return { x, y, w, h };
+}
+
+export type DetailLoupeLayoutResult =
+  | {
+      ok: true;
+      circleBox: CardBox;
+      labelBox?: CardBox;
+      resolvedRadiusPx: number;
+    }
+  | {
+      ok: false;
+      reason: string;
+    };
+
+export function validateDetailLoupeLayout(
+  loupe: DetailLoupeSpec,
+  options: {
+    format: CardFormat;
+    width?: number;
+    height?: number;
+    captionsEnabled?: boolean;
+    hasHeaderTitle?: boolean;
+  },
+): DetailLoupeLayoutResult {
+  const base = CARD_DIMENSIONS[options.format];
+  const width = options.width ?? base.width;
+  const height = options.height ?? base.height;
+  const scale = Math.min(width / 1920, height / 1080);
+  const resolvedRadiusPx = Math.round((loupe.radiusPx ?? 150) * scale);
+  const cx = Math.round(loupe.cxPct * width);
+  const cy = Math.round(loupe.cyPct * height);
+
+  const circleBox: CardBox = {
+    x: cx - resolvedRadiusPx,
+    y: cy - resolvedRadiusPx,
+    width: resolvedRadiusPx * 2,
+    height: resolvedRadiusPx * 2,
+  };
+
+  if (
+    circleBox.x < 12 ||
+    circleBox.x + circleBox.width > width - 12 ||
+    circleBox.y < 12 ||
+    circleBox.y + circleBox.height > height - 12
+  ) {
+    return { ok: false, reason: 'detailLoupe circle extends outside viewport safe margins' };
+  }
+
+  const zones = getCardSafeZones({
+    width,
+    height,
+    format: options.format,
+    captionsEnabled: options.captionsEnabled,
+  });
+
+  const checkSafe = (box: CardBox, part: string): string | null => {
+    if (boxesOverlap(box, zones.topControlBand) || boxesOverlap(box, zones.bottomControlBand)) {
+      return `detailLoupe ${part} overlaps player control safe zone`;
+    }
+    if (zones.captionBand && boxesOverlap(box, zones.captionBand)) {
+      return `detailLoupe ${part} overlaps caption safe zone`;
+    }
+    if (zones.hookBand && boxesOverlap(box, zones.hookBand)) {
+      return `detailLoupe ${part} overlaps hook safe zone`;
+    }
+    return null;
+  };
+
+  const circleSafeErr = checkSafe(circleBox, 'circle');
+  if (circleSafeErr) return { ok: false, reason: circleSafeErr };
+
+  if (options.hasHeaderTitle && circleBox.y < (options.format === 'long' ? 140 : 110)) {
+    return { ok: false, reason: 'detailLoupe circle overlaps diagram header title band' };
+  }
+
+  const anchorPxX = loupe.anchorX * width;
+  const anchorPxY = loupe.anchorY * height;
+  const anchorDist = Math.hypot(cx - anchorPxX, cy - anchorPxY);
+  if (anchorDist < resolvedRadiusPx * 0.55) {
+    return {
+      ok: false,
+      reason: `detailLoupe center is too close to anchor (${anchorDist.toFixed(0)}px < ${(resolvedRadiusPx * 0.55).toFixed(0)}px)`,
+    };
+  }
+
+  let labelBox: CardBox | undefined;
+  if (loupe.label?.trim()) {
+    const labelW = Math.round(Math.min(340 * scale, Math.max(100 * scale, loupe.label.trim().length * 14 * scale + 28 * scale)));
+    const labelH = Math.round(36 * scale);
+    labelBox = {
+      x: Math.round(cx - labelW / 2),
+      y: circleBox.y + circleBox.height + Math.round(10 * scale),
+      width: labelW,
+      height: labelH,
+    };
+    if (labelBox.y + labelBox.height > height - 12) {
+      return { ok: false, reason: 'detailLoupe label extends below viewport safe margin' };
+    }
+    const labelSafeErr = checkSafe(labelBox, 'label');
+    if (labelSafeErr) return { ok: false, reason: labelSafeErr };
+  }
+
+  return {
+    ok: true,
+    circleBox,
+    ...(labelBox && { labelBox }),
+    resolvedRadiusPx,
+  };
+}
 
 export type MotionDiagramLayoutAdjustment = {
   targetId: string;
@@ -141,6 +259,7 @@ export function countMotionDiagramWords(diagram: MotionDiagramSpec): number {
       for (const b of diagram.barriers ?? []) count += countWordsInText(b.label);
       for (const r of diagram.rotors ?? []) count += countWordsInText(r.label);
       for (const c of diagram.callouts ?? []) count += countWordsInText(c.text);
+      for (const d of diagram.dimensions ?? []) count += countWordsInText(d.label);
       return count;
     case 'system-flow':
       for (const n of diagram.nodes) {
@@ -527,6 +646,31 @@ export function validateMotionDiagramLayout(
         maxCharsPerLine: 22,
       });
       labelEntries.push({ id: `callout:${ci}`, box: rawBox });
+    }
+
+    for (let di = 0; di < (diagram.dimensions ?? []).length; di += 1) {
+      const d = diagram.dimensions![di];
+      const dWrap = wrapWordsDeterministic(d.label, isLong ? 24 : 16, 1);
+      if (!dWrap.ok) {
+        return { ok: false, reason: `dimensions[${di}].label: ${dWrap.reason}`, wordCount, minReadableSec };
+      }
+      const dx = d.x2 - d.x1;
+      const dy = d.y2 - d.y1;
+      const len = Math.max(1, Math.hypot(dx, dy));
+      const nx = -dy / len;
+      const ny = dx / len;
+      const off = d.offsetPx ?? 0;
+      const midPt = projectLogicalPoint((d.x1 + d.x2) / 2 + nx * off, (d.y1 + d.y2) / 2 + ny * off, geometry);
+      const dBox = estimateWrappedLabelBox({
+        text: d.label,
+        anchorX: midPt.x,
+        anchorY: midPt.y,
+        fontPx: bodyBaseFontPx,
+        maxCharsPerLine: 24,
+        padX: 8,
+        padY: 4,
+      });
+      labelEntries.push({ id: `dimension:${d.id ?? di}`, box: dBox });
     }
 
     // Check B: Datum / threshold labels vs structural obstacles with one bounded nudge
@@ -958,7 +1102,74 @@ export function validateMotionDiagramLayout(
     }
   }
 
-  // Check D: Mobile legibility (360px preview)
+  // Check D: Mobile legibility (360px preview) & cameraFocus bounds
+  if (diagram.cameraFocus) {
+    const startAt = diagram.cameraFocus.startAt ?? 0.25;
+    const endAt = diagram.cameraFocus.endAt ?? 0.85;
+    if (endAt <= startAt) {
+      return {
+        ok: false,
+        reason: `cameraFocus endAt (${endAt}) must be greater than startAt (${startAt})`,
+        wordCount,
+        minReadableSec,
+      };
+    }
+    const clampedFrom = clampCameraBox(diagram.cameraFocus.fromBox);
+    const clampedTo = clampCameraBox(diagram.cameraFocus.toBox);
+    if (
+      diagram.cameraFocus.fromBox.x + diagram.cameraFocus.fromBox.w > MOTION_DIAGRAM_WORKSPACE.width + 0.5 ||
+      diagram.cameraFocus.fromBox.y + diagram.cameraFocus.fromBox.h > MOTION_DIAGRAM_WORKSPACE.height + 0.5 ||
+      diagram.cameraFocus.toBox.x + diagram.cameraFocus.toBox.w > MOTION_DIAGRAM_WORKSPACE.width + 0.5 ||
+      diagram.cameraFocus.toBox.y + diagram.cameraFocus.toBox.h > MOTION_DIAGRAM_WORKSPACE.height + 0.5
+    ) {
+      return {
+        ok: false,
+        reason: `cameraFocus boxes must stay within [0..${MOTION_DIAGRAM_WORKSPACE.width}, 0..${MOTION_DIAGRAM_WORKSPACE.height}]`,
+        wordCount,
+        minReadableSec,
+      };
+    }
+    void clampedFrom;
+    const zoomScale = Math.min(
+      MOTION_DIAGRAM_WORKSPACE.width / clampedTo.w,
+      MOTION_DIAGRAM_WORKSPACE.height / clampedTo.h,
+    );
+    const zoomedPhonePx = effectivePhone360Px(minFontPx * zoomScale, geometry.width);
+    if (zoomedPhonePx < MIN_PHONE_360_BODY_PX) {
+      return {
+        ok: false,
+        reason: `Zoomed cameraFocus phone legibility ${zoomedPhonePx.toFixed(1)}px is below minimum ${MIN_PHONE_360_BODY_PX}px`,
+        wordCount,
+        minReadableSec,
+      };
+    }
+    const toBoxPx = projectLogicalRect(clampedTo, geometry);
+    for (const entry of labelEntries) {
+      const cx = entry.box.x + entry.box.width / 2;
+      const cy = entry.box.y + entry.box.height / 2;
+      const centerInsideToBox =
+        cx >= toBoxPx.x &&
+        cx <= toBoxPx.x + toBoxPx.width &&
+        cy >= toBoxPx.y &&
+        cy <= toBoxPx.y + toBoxPx.height;
+      if (centerInsideToBox) {
+        const clipped =
+          entry.box.x < toBoxPx.x - 16 ||
+          entry.box.x + entry.box.width > toBoxPx.x + toBoxPx.width + 16 ||
+          entry.box.y < toBoxPx.y - 16 ||
+          entry.box.y + entry.box.height > toBoxPx.y + toBoxPx.height + 16;
+        if (clipped) {
+          return {
+            ok: false,
+            reason: `cameraFocus toBox clips label "${entry.id}" placed inside zoomed frame`,
+            wordCount,
+            minReadableSec,
+          };
+        }
+      }
+    }
+  }
+
   const phone360Px = effectivePhone360Px(minFontPx, geometry.width);
   if (phone360Px < MIN_PHONE_360_BODY_PX) {
     return {

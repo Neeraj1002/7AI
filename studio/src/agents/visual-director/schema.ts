@@ -72,6 +72,7 @@ export const VisualDirectorBeatReplySchema = z.object({
   continuityRefs: z.array(z.string().trim().min(1)).default([]),
   cardSpec: z.record(z.string(), z.unknown()).nullable().optional(),
   motionDiagramSpec: z.record(z.string(), z.unknown()).nullable().optional(),
+  detailLoupe: z.record(z.string(), z.unknown()).nullable().optional(),
   videoPrompt: z.string().trim().min(1).nullable().optional(),
   videoMode: z.enum(['text-to-video', 'image-to-video']).nullable().optional(),
   videoDurationSec: z.number().positive().max(12).nullable().optional(),

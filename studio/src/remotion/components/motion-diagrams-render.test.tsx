@@ -1,13 +1,18 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { FOUR_DOMAIN_STRESS_FIXTURES } from '../../motion-diagrams/__fixtures__/four-domain-stress';
-import { validateMotionDiagramLayout } from '../../motion-diagrams';
+import {
+  DETAIL_LOUPE_STRESS_FIXTURE,
+  FOUR_DOMAIN_STRESS_FIXTURES,
+} from '../../motion-diagrams/__fixtures__/four-domain-stress';
+import { validateMotionDiagramLayout, VISUAL_SKIN_KEYS } from '../../motion-diagrams';
 import {
   encodeTestPngRgba,
+  runRemotionDetailLoupeReadcheck,
   runRemotionMotionDiagramReadcheck,
   verifyRenderedMotionDiagramFrames,
 } from '../render-qa';
 import { EXPLAINER_IVORY_PALETTE } from '../types';
+import { DetailLoupeView } from './DetailLoupe';
 import { MotionDiagramView } from './MotionDiagrams';
 
 describe('Remotion MotionDiagramView multi-frame render assertions', () => {
@@ -361,5 +366,117 @@ describe('Remotion MotionDiagramView multi-frame render assertions', () => {
       }
     },
     90_000,
+  );
+
+  it('interpolates cameraFocus viewBox, renders CAD dimensions, tightens barrier cap clearance, and renders DetailLoupe + all 5 visualSkins', () => {
+    const basin = FOUR_DOMAIN_STRESS_FIXTURES.find((f) => f.id === 'hydraulics-basin-drainage')!.diagram;
+    const b0 = renderToStaticMarkup(
+      <MotionDiagramView diagram={basin} palette={EXPLAINER_IVORY_PALETTE} width={1920} height={1080} progress={0} />,
+    );
+    const b1 = renderToStaticMarkup(
+      <MotionDiagramView diagram={basin} palette={EXPLAINER_IVORY_PALETTE} width={1920} height={1080} progress={1} />,
+    );
+    expect(b0).toContain('data-camera-viewbox="0.0 0.0 1000.0 562.0"');
+    expect(b1).toContain('data-camera-viewbox="360.0 80.0 620.0 348.0"');
+
+    const valve = FOUR_DOMAIN_STRESS_FIXTURES.find((f) => f.id === 'biology-valve-pump')!.diagram;
+    const vHtml = renderToStaticMarkup(
+      <MotionDiagramView diagram={valve} palette={EXPLAINER_IVORY_PALETTE} width={1920} height={1080} progress={0.6} />,
+    );
+    expect(vHtml).toContain('data-dimension-id="chamber-span"');
+    expect(vHtml).toContain('320 mm span');
+    expect(vHtml).toContain('data-barrier-label="inlet-valve"');
+    // Top barrier label sits 18 SVG units above barrier cap (y=210 -> 192)
+    expect(vHtml).toContain('y="192"');
+
+    // DetailLoupe on ai-still & motion-diagram
+    const lEarly = renderToStaticMarkup(
+      <DetailLoupeView
+        loupe={DETAIL_LOUPE_STRESS_FIXTURE}
+        palette={EXPLAINER_IVORY_PALETTE}
+        width={1920}
+        height={1080}
+        progress={0.1}
+        imgSrc="https://example.com/test.png"
+      />,
+    );
+    const lOpen = renderToStaticMarkup(
+      <DetailLoupeView
+        loupe={DETAIL_LOUPE_STRESS_FIXTURE}
+        palette={EXPLAINER_IVORY_PALETTE}
+        visualSkin="blueprint-force-slate"
+        width={1920}
+        height={1080}
+        progress={0.65}
+        imgSrc="https://example.com/test.png"
+      />,
+    );
+    expect(lEarly).toContain('data-loupe-open="0.00"');
+    expect(lOpen).toContain('data-loupe-open="1.00"');
+    expect(lOpen).toContain('Joint tolerance 1.2 mm');
+    expect(lOpen).toContain('data-visual-skin="blueprint-force-slate"');
+
+    const lDiag = renderToStaticMarkup(
+      <DetailLoupeView
+        loupe={DETAIL_LOUPE_STRESS_FIXTURE}
+        palette={EXPLAINER_IVORY_PALETTE}
+        visualSkin="halftone-editorial"
+        width={1920}
+        height={1080}
+        progress={0.7}
+        diagram={valve}
+      />,
+    );
+    expect(lDiag).toContain('data-loupe-open="1.00"');
+    expect(lDiag).toContain('data-skin-halftone="true"');
+
+    for (const skin of VISUAL_SKIN_KEYS) {
+      const diagHtml = renderToStaticMarkup(
+        <MotionDiagramView
+          diagram={valve}
+          palette={EXPLAINER_IVORY_PALETTE}
+          visualSkin={skin}
+          width={1920}
+          height={1080}
+          progress={0.5}
+        />,
+      );
+      expect(diagHtml).toContain(`data-visual-skin="${skin}"`);
+    }
+  });
+
+  it(
+    'verifies all 5 visualSkins and DetailLoupe pass Chromium render-qa pixelStd >= 4.5 and maxMotionDiff >= 1.2',
+    async () => {
+      const valve = FOUR_DOMAIN_STRESS_FIXTURES.find((f) => f.id === 'biology-valve-pump')!;
+      for (const skin of VISUAL_SKIN_KEYS) {
+        const qa = await runRemotionMotionDiagramReadcheck({
+          diagram: valve.diagram,
+          visualSkin: skin,
+          durationSeconds: valve.expectedDurationSec,
+          width: 960,
+          height: 540,
+          progressSamples: [0, 0.5, 1.0],
+        });
+        expect(qa.failures, `skin=${skin}`).toEqual([]);
+        expect(qa.passed).toBe(true);
+        expect(qa.minObservedStd).toBeGreaterThanOrEqual(4.5);
+        expect(qa.maxMotionDiff).toBeGreaterThanOrEqual(1.2);
+      }
+
+      const loupeQa = await runRemotionDetailLoupeReadcheck({
+        loupe: DETAIL_LOUPE_STRESS_FIXTURE,
+        visualSkin: 'noir-dossier',
+        durationSeconds: 4.5,
+        width: 960,
+        height: 540,
+        progressSamples: [0, 0.5, 1.0],
+      });
+      expect(loupeQa.failures).toEqual([]);
+      expect(loupeQa.passed).toBe(true);
+      expect(loupeQa.minObservedStd).toBeGreaterThanOrEqual(4.5);
+      expect(loupeQa.maxMotionDiff).toBeGreaterThanOrEqual(1.2);
+    },
+    180_000,
   );
 });
