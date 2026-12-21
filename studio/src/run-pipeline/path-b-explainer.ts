@@ -1248,11 +1248,10 @@ async function buildAndRenderFromBible(params: {
               ? ('editorial-card' as const)
               : ('ai-still' as const);
     let detailLoupe: DetailLoupeSpec | undefined;
-    if ((visualKind === 'ai-still' || visualKind === 'motion-diagram') && beat.detailLoupe) {
+    if (visualKind === 'motion-diagram' && beat.detailLoupe) {
       const parsedLoupe = DetailLoupeSpecSchema.safeParse(beat.detailLoupe);
       if (parsedLoupe.success) {
-        const hasHeaderTitle =
-          visualKind === 'motion-diagram' && Boolean(motionDiagram?.title || motionDiagram?.subtitle);
+        const hasHeaderTitle = Boolean(motionDiagram?.title || motionDiagram?.subtitle);
         if (validateDetailLoupeLayout(parsedLoupe.data, { format: 'long', hasHeaderTitle }).ok) {
           detailLoupe = parsedLoupe.data;
         }

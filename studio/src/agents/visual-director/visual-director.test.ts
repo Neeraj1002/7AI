@@ -622,20 +622,37 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
                 {
                   clauseText: 'Every year, the ground beneath the district drops several centimeters.',
                   spokenAnchor: 'Every year, the ground beneath',
-                  estimatedDurationSec: 4.5,
+                  estimatedDurationSec: 5.5,
                   pacingIntent: 'standard',
-                  visualStrategy: 'ai-still',
+                  visualStrategy: 'motion-diagram',
                   cameraIntent: 'static-diagram',
                   transitionOut: 'cut',
                   focalBox: null,
                   continuityRefs: [],
                   cardSpec: null,
-                  motionDiagramSpec: null,
+                  motionDiagramSpec: {
+                    kind: 'chamber-and-barrier',
+                    title: 'Basin Elevation',
+                    tone: 'light',
+                    zones: [{ id: 'z1', label: 'Basin', rect: { x: 40, y: 120, w: 900, h: 360 }, tone: 'ambient' }],
+                    levels: [
+                      {
+                        id: 'lv1',
+                        x: 120,
+                        width: 300,
+                        yBase: 420,
+                        fillFromFraction: 0.3,
+                        fillToFraction: 0.8,
+                        maxHeight: 240,
+                        tone: 'fluid',
+                      },
+                    ],
+                  },
                   detailLoupe: {
                     anchorX: 0.28,
                     anchorY: 0.55,
                     cxPct: 0.72,
-                    cyPct: 0.36,
+                    cyPct: 0.42,
                     radiusPx: 145,
                     zoomFactor: 2.5,
                     label: 'Seam tolerance',
@@ -656,13 +673,15 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
                   continuityRefs: [],
                   cardSpec: null,
                   motionDiagramSpec: null,
-                  // Invalid: center sits right on top of anchor -> dropped without failing beat!
+                  // Gated to motion-diagram only -> dropped on ai-still without failing beat!
                   detailLoupe: {
-                    anchorX: 0.5,
-                    anchorY: 0.5,
-                    cxPct: 0.51,
-                    cyPct: 0.51,
-                    radiusPx: 150,
+                    anchorX: 0.28,
+                    anchorY: 0.55,
+                    cxPct: 0.72,
+                    cyPct: 0.42,
+                    radiusPx: 145,
+                    zoomFactor: 2.4,
+                    label: 'Blind still loupe',
                   },
                   stillPrompt: 'Close view of pore structure.',
                 },
@@ -671,14 +690,27 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
                 {
                   clauseText: 'Decades later, the main drainage canal actually slopes uphill.',
                   spokenAnchor: 'Decades later, the main drainage',
-                  estimatedDurationSec: 4.5,
+                  estimatedDurationSec: 5.5,
                   pacingIntent: 'standard',
-                  visualStrategy: 'ai-still',
-                  cameraIntent: 'push-in',
+                  visualStrategy: 'motion-diagram',
+                  cameraIntent: 'static-diagram',
                   transitionOut: 'cut',
                   focalBox: null,
                   continuityRefs: [],
                   cardSpec: null,
+                  motionDiagramSpec: {
+                    kind: 'chamber-and-barrier',
+                    tone: 'light',
+                    zones: [{ id: 'z2', label: 'Canal', rect: { x: 40, y: 120, w: 900, h: 360 }, tone: 'ambient' }],
+                  },
+                  // Invalid: center sits right on top of anchor -> dropped without failing beat!
+                  detailLoupe: {
+                    anchorX: 0.5,
+                    anchorY: 0.5,
+                    cxPct: 0.51,
+                    cyPct: 0.51,
+                    radiusPx: 150,
+                  },
                   stillPrompt: 'Tilted drainage channel.',
                 },
               ],
@@ -691,8 +723,11 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
     });
 
     const res = await planVisualsForBible({ bible }, mockComplete as unknown as typeof callLLM);
+    expect(res.visualPlan.beats[0].visualStrategy).toBe('motion-diagram');
     expect(res.visualPlan.beats[0].detailLoupe?.label).toBe('Seam tolerance');
     expect(res.visualPlan.beats[1].visualStrategy).toBe('ai-still');
     expect(res.visualPlan.beats[1].detailLoupe).toBeUndefined();
+    expect(res.visualPlan.beats[2].visualStrategy).toBe('motion-diagram');
+    expect(res.visualPlan.beats[2].detailLoupe).toBeUndefined();
   });
 });

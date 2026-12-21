@@ -404,27 +404,31 @@ function resolveStrategyAndNormalizeBeat(params: {
   const anchorWords = extractSpokenAnchor(raw.clauseText);
 
   let detailLoupe: DetailLoupeSpec | undefined;
-  if ((strategy === 'ai-still' || strategy === 'motion-diagram') && raw.detailLoupe) {
-    const parsedLoupe = DetailLoupeSpecSchema.safeParse(raw.detailLoupe);
-    if (!parsedLoupe.success) {
+  if (raw.detailLoupe) {
+    if (strategy !== 'motion-diagram') {
       console.warn(
-        `[visual-director] ${beatId} detailLoupe schema invalid -> dropped: ${parsedLoupe.error.issues[0]?.message ?? 'invalid spec'}`,
+        `[visual-director] ${beatId} detailLoupe dropped: gated strictly to motion-diagram beats (strategy=${strategy})`,
       );
     } else {
-      const hasHeaderTitle =
-        strategy === 'motion-diagram' &&
-        Boolean(
+      const parsedLoupe = DetailLoupeSpecSchema.safeParse(raw.detailLoupe);
+      if (!parsedLoupe.success) {
+        console.warn(
+          `[visual-director] ${beatId} detailLoupe schema invalid -> dropped: ${parsedLoupe.error.issues[0]?.message ?? 'invalid spec'}`,
+        );
+      } else {
+        const hasHeaderTitle = Boolean(
           (motionDiagram as { title?: unknown; subtitle?: unknown } | undefined)?.title ||
             (motionDiagram as { title?: unknown; subtitle?: unknown } | undefined)?.subtitle,
         );
-      const loupeLayout = validateDetailLoupeLayout(parsedLoupe.data, {
-        format: 'long',
-        hasHeaderTitle,
-      });
-      if (!loupeLayout.ok) {
-        console.warn(`[visual-director] ${beatId} detailLoupe layout invalid -> dropped: ${loupeLayout.reason}`);
-      } else {
-        detailLoupe = parsedLoupe.data;
+        const loupeLayout = validateDetailLoupeLayout(parsedLoupe.data, {
+          format: 'long',
+          hasHeaderTitle,
+        });
+        if (!loupeLayout.ok) {
+          console.warn(`[visual-director] ${beatId} detailLoupe layout invalid -> dropped: ${loupeLayout.reason}`);
+        } else {
+          detailLoupe = parsedLoupe.data;
+        }
       }
     }
   }
@@ -634,12 +638,12 @@ export function buildStubVisualPlan(params: PlanVisualsParams): PlanVisualsResul
       }
 
       const stubDetailLoupe: DetailLoupeSpec | undefined =
-        visualStrategy === 'ai-still' && !placedLoupeInChapter
+        visualStrategy === 'motion-diagram' && stubMotionDiagram && !placedLoupeInChapter
           ? {
               anchorX: 0.32,
               anchorY: 0.56,
               cxPct: 0.72,
-              cyPct: 0.38,
+              cyPct: 0.42,
               radiusPx: 145,
               zoomFactor: 2.4,
               label: 'Critical seam detail',
@@ -648,7 +652,11 @@ export function buildStubVisualPlan(params: PlanVisualsParams): PlanVisualsResul
             }
           : undefined;
       const validStubLoupe =
-        stubDetailLoupe && validateDetailLoupeLayout(stubDetailLoupe, { format: 'long' }).ok
+        stubDetailLoupe &&
+        validateDetailLoupeLayout(stubDetailLoupe, {
+          format: 'long',
+          hasHeaderTitle: Boolean(stubMotionDiagram?.title || stubMotionDiagram?.subtitle),
+        }).ok
           ? stubDetailLoupe
           : undefined;
       if (validStubLoupe) placedLoupeInChapter = true;

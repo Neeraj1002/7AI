@@ -141,8 +141,8 @@ describe('Remotion MotionDiagramView multi-frame render assertions', () => {
     const dg1 = renderToStaticMarkup(
       <MotionDiagramView diagram={damGateSpec} palette={EXPLAINER_IVORY_PALETTE} width={1920} height={1080} progress={1} />,
     );
-    expect(dg0).toContain('data-barrier-val="0.00" transform="translate(0, -140.0)"');
-    expect(dg1).toContain('data-barrier-val="1.00" transform="translate(0, 0.0)"');
+    expect(dg0).toContain('data-barrier-val="0.00"><g transform="translate(0, -140.0)"');
+    expect(dg1).toContain('data-barrier-val="1.00"><g transform="translate(0, 0.0)"');
   });
 
   it('locks phase timestamps dynamically to spoken triggerPhrase words inside the scene window', () => {
@@ -478,5 +478,74 @@ describe('Remotion MotionDiagramView multi-frame render assertions', () => {
       expect(loupeQa.maxMotionDiff).toBeGreaterThanOrEqual(1.2);
     },
     180_000,
+  );
+
+  it(
+    'keeps tall slide-y barrier label unclipped inside [0..1000, 0..562] across full travel and passes Chromium render-qa',
+    async () => {
+      const tallSlideYBarrier = {
+        kind: 'chamber-and-barrier' as const,
+        tone: 'light' as const,
+        zones: [
+          { id: 'left', label: 'Outer Basin', rect: { x: 40, y: 150, w: 380, h: 330 }, tone: 'fluid' as const },
+          { id: 'right', label: 'Inner Basin', rect: { x: 480, y: 150, w: 480, h: 330 }, tone: 'ambient' as const },
+        ],
+        barriers: [
+          {
+            id: 'solid-dam',
+            label: 'Solid dam',
+            x: 420,
+            y: 150,
+            width: 60,
+            height: 330,
+            motion: 'slide-y' as const,
+            fromValue: 0,
+            toValue: 1,
+            startAt: 0.2,
+            endAt: 0.5,
+            tone: 'structure' as const,
+          },
+        ],
+      };
+
+      const htmlStart = renderToStaticMarkup(
+        <MotionDiagramView
+          diagram={tallSlideYBarrier}
+          palette={EXPLAINER_IVORY_PALETTE}
+          visualSkin="blueprint-force-slate"
+          width={1920}
+          height={1080}
+          progress={0}
+        />,
+      );
+      const htmlEnd = renderToStaticMarkup(
+        <MotionDiagramView
+          diagram={tallSlideYBarrier}
+          palette={EXPLAINER_IVORY_PALETTE}
+          visualSkin="blueprint-force-slate"
+          width={1920}
+          height={1080}
+          progress={1}
+        />,
+      );
+      // Label sits outside transformed <g>, clamped safely at y=18.0 (rect y=6) at t=0 and 132.0 at t=1
+      expect(htmlStart).toContain('data-barrier-label="solid-dam" data-barrier-label-y="18.0"');
+      expect(htmlStart).not.toContain('data-barrier-label-y="-');
+      expect(htmlEnd).toContain('data-barrier-label="solid-dam" data-barrier-label-y="132.0"');
+
+      const qa = await runRemotionMotionDiagramReadcheck({
+        diagram: tallSlideYBarrier,
+        visualSkin: 'blueprint-force-slate',
+        durationSeconds: 5,
+        width: 960,
+        height: 540,
+        progressSamples: [0, 0.35, 1.0],
+      });
+      expect(qa.failures).toEqual([]);
+      expect(qa.passed).toBe(true);
+      expect(qa.minObservedStd).toBeGreaterThanOrEqual(4.5);
+      expect(qa.maxMotionDiff).toBeGreaterThanOrEqual(1.2);
+    },
+    90_000,
   );
 });

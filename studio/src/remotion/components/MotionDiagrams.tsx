@@ -502,74 +502,84 @@ const ChamberAndBarrierSvg: React.FC<{
     const val = b.motion === 'fixed' ? b.fromValue : b.fromValue + (b.toValue - b.fromValue) * localT;
     const color = theme.semantic[b.tone];
     let transform = '';
+    let dxPx = 0;
+    let dyPx = 0;
     if (b.motion === 'slide-y') {
       const shift = Math.min(140, b.height);
-      transform = `translate(0, ${(-((1 - val) * shift)).toFixed(1)})`;
+      dyPx = -((1 - val) * shift);
+      transform = `translate(0, ${dyPx.toFixed(1)})`;
     } else if (b.motion === 'slide-x') {
       const shift = Math.min(140, b.width);
-      transform = `translate(${(-((1 - val) * shift)).toFixed(1)}, 0)`;
+      dxPx = -((1 - val) * shift);
+      transform = `translate(${dxPx.toFixed(1)}, 0)`;
     } else if (b.motion === 'rotate') {
       const deg = (val * 68).toFixed(1);
       transform = `rotate(${deg} ${b.x + b.width / 2} ${b.y})`;
     }
 
     const slats = b.slattedCount && b.slattedCount > 1 ? b.slattedCount : 0;
+    const renderedTop = clamp(b.y + dyPx, 0, H);
+    const renderedBottom = clamp(b.y + dyPx + b.height, 0, H);
+    const labelY =
+      renderedTop < 38 && b.height <= 120 && renderedBottom <= H - 38
+        ? renderedBottom + 18
+        : clamp(renderedTop - 18, 18, H - 20);
+    const labelBoxW = b.label ? Math.min(190, Math.max(64, b.label.length * 10.5 + 16)) : 0;
+    const labelCx = b.x + dxPx + b.width / 2;
+
     return (
-      <g key={`barrier-${b.id}`} data-barrier-id={b.id} data-barrier-val={val.toFixed(2)} transform={transform}>
-        <rect
-          x={b.x}
-          y={b.y}
-          width={b.width}
-          height={b.height}
-          rx={4}
-          fill={hexToRgba(color, 0.9)}
-          stroke={theme.palette.text}
-          strokeWidth={2}
-        />
-        {slats > 0 &&
-          Array.from({ length: slats - 1 }, (_, si) => {
-            const sy = b.y + ((si + 1) / slats) * b.height;
-            return (
-              <line
-                key={si}
-                x1={b.x + 3}
-                y1={sy}
-                x2={b.x + b.width - 3}
-                y2={sy}
-                stroke={theme.palette.bg}
-                strokeWidth={1.5}
-              />
-            );
-          })}
-        {b.label && (() => {
-          const labelY = b.y >= 38 ? b.y - 18 : Math.min(H - 16, b.y + b.height + 22);
-          const boxW = Math.min(190, Math.max(64, b.label.length * 10.5 + 16));
-          const cx = b.x + b.width / 2;
-          return (
-            <g data-barrier-label={b.id}>
-              <rect
-                x={clamp(cx - boxW / 2, 6, W - boxW - 6)}
-                y={labelY - 12}
-                width={boxW}
-                height={22}
-                rx={4}
-                fill={hexToRgba(theme.palette.bg, 0.88)}
-              />
-              <text
-                x={clamp(cx, boxW / 2 + 6, W - boxW / 2 - 6)}
-                y={labelY}
-                textAnchor="middle"
-                dominantBaseline="middle"
-                fill={theme.palette.text}
-                fontSize={16}
-                fontWeight={800}
-                fontFamily={SANS_FONT}
-              >
-                {b.label}
-              </text>
-            </g>
-          );
-        })()}
+      <g key={`barrier-${b.id}`} data-barrier-id={b.id} data-barrier-val={val.toFixed(2)}>
+        <g transform={transform}>
+          <rect
+            x={b.x}
+            y={b.y}
+            width={b.width}
+            height={b.height}
+            rx={4}
+            fill={hexToRgba(color, 0.9)}
+            stroke={theme.palette.text}
+            strokeWidth={2}
+          />
+          {slats > 0 &&
+            Array.from({ length: slats - 1 }, (_, si) => {
+              const sy = b.y + ((si + 1) / slats) * b.height;
+              return (
+                <line
+                  key={si}
+                  x1={b.x + 3}
+                  y1={sy}
+                  x2={b.x + b.width - 3}
+                  y2={sy}
+                  stroke={theme.palette.bg}
+                  strokeWidth={1.5}
+                />
+              );
+            })}
+        </g>
+        {b.label && (
+          <g data-barrier-label={b.id} data-barrier-label-y={labelY.toFixed(1)}>
+            <rect
+              x={clamp(labelCx - labelBoxW / 2, 6, W - labelBoxW - 6)}
+              y={labelY - 12}
+              width={labelBoxW}
+              height={22}
+              rx={4}
+              fill={hexToRgba(theme.palette.bg, 0.9)}
+            />
+            <text
+              x={clamp(labelCx, labelBoxW / 2 + 6, W - labelBoxW / 2 - 6)}
+              y={labelY}
+              textAnchor="middle"
+              dominantBaseline="middle"
+              fill={theme.palette.text}
+              fontSize={16}
+              fontWeight={800}
+              fontFamily={SANS_FONT}
+            >
+              {b.label}
+            </text>
+          </g>
+        )}
       </g>
     );
   };

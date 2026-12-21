@@ -2091,14 +2091,14 @@ async function run(): Promise<void> {
                     ? ('motion-diagram' as const)
                     : ('ai-still' as const);
           const parsedLoupe =
-            (visualKind === 'ai-still' || visualKind === 'motion-diagram') && beat.detailLoupe
+            visualKind === 'motion-diagram' && beat.detailLoupe
               ? DetailLoupeSpecSchema.safeParse(beat.detailLoupe)
               : null;
           const validDetailLoupe =
             parsedLoupe?.success &&
             validateDetailLoupeLayout(parsedLoupe.data, {
               format: 'long',
-              hasHeaderTitle: visualKind === 'motion-diagram' && Boolean(diagram?.title || diagram?.subtitle),
+              hasHeaderTitle: Boolean(diagram?.title || diagram?.subtitle),
             }).ok
               ? parsedLoupe.data
               : undefined;
