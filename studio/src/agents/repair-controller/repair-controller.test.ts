@@ -1077,4 +1077,107 @@ describe('Surgical Self-Healing Loop (P3-T2)', () => {
     expect(res.bible.visualPlan?.beats[2].detailLoupe).toBeUndefined();
     expect(res.history[0].action).toContain('drop detailLoupe:0:2');
   });
+
+  it('regenerates the background still while preserving place-date-lower-third when Critic flags an era anachronism on card or still target', async () => {
+    const { bible } = make20BeatBible();
+    bible.visualPlan!.beats[4] = {
+      beatId: '0:4',
+      chapterIndex: 0,
+      clauseText: 'That is the difference from 1953.',
+      spokenAnchor: 'That is the difference',
+      visualStrategy: 'editorial-card',
+      cardSpec: {
+        kind: 'place-date-lower-third',
+        place: 'North Sea coast',
+        date: '1953',
+        position: 'bottom',
+      },
+      stillPrompt: 'Side-elevation of a coastal dike under storm surge on warm ivory',
+      estimatedDurationSec: 3.0,
+    };
+
+    const generateStillsFn = vi.fn(async (params: GenerateStillsParams): Promise<GeneratedStillsResult> => {
+      const p = path.join(tmpDir, 'repaired-1953-dike.png');
+      await fs.writeFile(p, Buffer.from('repaired-1953'));
+      expect(params.scenePrompts[0]).toContain('North Sea coast — 1953');
+      expect(params.repairNonces?.[0]).toBeTruthy();
+      return {
+        imagePaths: [p],
+        provider: 'openai',
+        model: 'gpt-image-2.5-flare-2026-09-08',
+        costUsd: '0.013000',
+        promptIndexes: [0],
+      };
+    });
+
+    const renderAndCritiqueFn = vi.fn(async (): Promise<RenderAndCritiqueResult> => ({
+      mp4Path: '/tmp/out-1953-fixed.mp4',
+      verdict: makePassVerdict(9),
+      criticCostUsd: 0.02,
+    }));
+
+    const resCardTarget = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRunCostUsd: 2.0,
+      priorSpentUsd: 0.1,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-1953-r0.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Lower-third card cites 1953 over modern cranes.',
+          defects: [
+            {
+              beatId: '0:4',
+              chapterIndex: 0,
+              timestampSec: 16,
+              category: 'factual_contradiction',
+              severity: 'blocking',
+              repairTarget: 'card',
+              detail: 'Lower-third card reads 1953, but background depicts modern 1990s container cranes.',
+              fixGuidance: 'Replace background with a 1953-era stormy coastal dike illustration.',
+            },
+          ],
+          evaluatedAt: '2026-12-21T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn: vi.fn() },
+    });
+
+    expect(resCardTarget.status).toBe('repaired_and_passed');
+    expect(generateStillsFn).toHaveBeenCalledTimes(1);
+    expect(resCardTarget.bible.visualPlan?.beats[4].visualStrategy).toBe('editorial-card');
+    expect(resCardTarget.history[0].action).toContain('card+over_still_regen:0:4');
+
+    const resStillTarget = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRunCostUsd: 2.0,
+      priorSpentUsd: 0.1,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-1953-r0b.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Background still anachronism.',
+          defects: [
+            {
+              beatId: '0:4',
+              chapterIndex: 0,
+              timestampSec: 16,
+              category: 'visual_physics_error',
+              severity: 'blocking',
+              repairTarget: 'still',
+              detail: 'Background still depicts modern container cranes under a 1953 lower-third.',
+              fixGuidance: 'Show a 1953-era earthen dike.',
+            },
+          ],
+          evaluatedAt: '2026-12-21T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn: vi.fn() },
+    });
+
+    expect(resStillTarget.status).toBe('repaired_and_passed');
+    expect(generateStillsFn).toHaveBeenCalledTimes(2);
+    expect(resStillTarget.bible.visualPlan?.beats[4].visualStrategy).toBe('editorial-card');
+    expect(resStillTarget.history[0].action).toContain('regen over_still:0:4');
+  });
 });

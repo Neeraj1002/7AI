@@ -55,6 +55,54 @@ import {
 export * from './schema';
 
 const DEFAULT_VIDEO_CLIP_SEC = 4;
+const MAX_WORDS_PER_VISUAL_BATCH = 195;
+
+export function splitChapterTextForVisualBatch(
+  text: string,
+  maxWords = MAX_WORDS_PER_VISUAL_BATCH,
+): string[] {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized) return [];
+  const totalWords = normalized.split(/\s+/).length;
+  if (totalWords <= maxWords + 15) return [normalized];
+
+  const sentences = (normalized.match(/[^.!?…]+(?:[.!?…]+["'”’)\]]*|$)/g) ?? [normalized])
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (sentences.length <= 1) return [normalized];
+
+  const batches: string[] = [];
+  let current: string[] = [];
+  let currentWords = 0;
+
+  for (let i = 0; i < sentences.length; i += 1) {
+    const s = sentences[i];
+    const w = s.split(/\s+/).length;
+    if (current.length > 0 && currentWords + w > maxWords) {
+      batches.push(current.join(' '));
+      current = [s];
+      currentWords = w;
+    } else {
+      current.push(s);
+      currentWords += w;
+    }
+  }
+  if (current.length > 0) {
+    // Avoid leaving a tiny 1-sentence orphan batch if merging stays within modest slack
+    if (batches.length > 0 && currentWords < 45) {
+      const prev = batches[batches.length - 1];
+      if (prev.split(/\s+/).length + currentWords <= maxWords + 45) {
+        batches[batches.length - 1] = `${prev} ${current.join(' ')}`;
+      } else {
+        batches.push(current.join(' '));
+      }
+    } else {
+      batches.push(current.join(' '));
+    }
+  }
+
+  return batches;
+}
 
 export type PlanVisualsParams = {
   bible: ProductionBible;
@@ -230,15 +278,24 @@ function buildChapterUserMessage(params: {
   emittedCardsSummary: string[];
   briefVisualDirectives?: string[];
   isFirstChapter: boolean;
+  partIndex?: number;
+  partCount?: number;
 }): string {
   const arch = params.bible.storyArchitecture;
   const chapterArch = arch?.chapters.find((c) => c.chapterIndex === params.chapterIndex);
   const channelMemoryBlock = formatChannelMemoryBlock(
     params.channelMemory ?? params.bible.channelMemory,
   );
+  const partSuffix =
+    params.partCount && params.partCount > 1
+      ? ` (Part ${(params.partIndex ?? 0) + 1} of ${params.partCount})`
+      : '';
 
   const blocks = [
-    `Chapter ${params.chapterIndex + 1} of ${params.chapterCount}: "${params.chapterTitle}"`,
+    `Chapter ${params.chapterIndex + 1} of ${params.chapterCount}${partSuffix}: "${params.chapterTitle}"`,
+    params.partCount && params.partCount > 1 && (params.partIndex ?? 0) > 0
+      ? `Continuation of Chapter ${params.chapterIndex + 1}: pick up directly from the prior beats without repeating already-emitted cards or diagrams.`
+      : '',
     `Target video length: ${params.bible.targetSeconds}s | Remaining generative-video seconds budget: ${params.remainingVideoBudgetSec}s`,
     arch
       ? `Story architecture:\n- Hook paradox: ${arch.hookParadox}\n- Central question: ${arch.centralQuestion}${
@@ -775,85 +832,94 @@ export async function planVisualsForBible(
 
   for (let ci = 0; ci < chapters.length; ci += 1) {
     const ch = chapters[ci];
-    const userMessage = buildChapterUserMessage({
-      bible,
-      channelMemory: params.channelMemory,
-      chapterIndex: ci,
-      chapterCount: chapters.length,
-      chapterTitle: ch.title,
-      chapterText: ch.text,
-      continuityBible,
-      remainingVideoBudgetSec: remainingVideoBudgetSec.value,
-      emittedCardsSummary,
-      briefVisualDirectives: params.briefVisualDirectives,
-      isFirstChapter: ci === 0,
-    });
+    const chapterParts = splitChapterTextForVisualBatch(ch.text);
+    let chapterBeatOffset = 0;
 
-    const ledger = new CallLedger({ guard: params.retryGuard });
-    const invoke = async (messages: Array<{ role: 'user' | 'assistant'; content: string }>): Promise<LLMResponse> => {
-      await params.beforeCall?.();
-      try {
-        const llm = await complete({
-          purpose: 'visual-director',
-          system,
-          messages,
-          ledger,
-        });
-        calls.push(llm);
-        await params.onCall?.(llm, ci);
-        return llm;
-      } catch (error) {
-        if (error instanceof LLMCutOffError) {
-          calls.push(error.response);
-          await params.onCall?.(error.response, ci);
-        }
-        throw error;
-      }
-    };
-
-    const first = await invoke([{ role: 'user', content: userMessage }]);
-    let parsed = parseChapterReply(first);
-    if (!parsed.ok) {
-      const taken = await ledger.take('visual-director', 'bad-json');
-      if (!taken.ok) {
-        throw new NonTransientStageError(
-          `VisualDirector chapter ${ci + 1} reply could not be parsed: ${parsed.parseError}`,
-          parsed.cause,
-        );
-      }
-      const second = await invoke(
-        buildJsonRepairMessages(userMessage, { what: parsed.what, parseError: parsed.parseError }, first.text),
-      );
-      parsed = parseChapterReply(second);
-      if (!parsed.ok) {
-        throw new NonTransientStageError(
-          `VisualDirector chapter ${ci + 1} reply failed schema validation after repair: ${parsed.parseError}`,
-          parsed.cause,
-        );
-      }
-    }
-
-    const reply = parsed.reply;
-    continuityBible = mergeContinuityBible(continuityBible, reply.continuityBible, ci);
-    if (ci === 0 && reply.audioLayer && audioLayerOverride === undefined) {
-      resolvedAudioLayer = reply.audioLayer;
-    }
-
-    reply.beats.forEach((rawBeat, bi) => {
-      const beat = resolveStrategyAndNormalizeBeat({
-        raw: rawBeat,
-        beatId: `${ci}:${bi}`,
+    for (let partIdx = 0; partIdx < chapterParts.length; partIdx += 1) {
+      const partText = chapterParts[partIdx];
+      const userMessage = buildChapterUserMessage({
+        bible,
+        channelMemory: params.channelMemory,
         chapterIndex: ci,
-        isGlobalFirstBeat: ci === 0 && bi === 0,
-        defaultVideoModel,
-        remainingVideoBudgetSec,
-        seenCardFingerprints,
-        seenDiagramFingerprints,
+        chapterCount: chapters.length,
+        chapterTitle: ch.title,
+        chapterText: partText,
+        continuityBible,
+        remainingVideoBudgetSec: remainingVideoBudgetSec.value,
         emittedCardsSummary,
-        stylePrompt: config.visualStylePrompt,
+        briefVisualDirectives: params.briefVisualDirectives,
+        isFirstChapter: ci === 0 && partIdx === 0,
+        partIndex: partIdx,
+        partCount: chapterParts.length,
       });
-      allBeats.push(beat);
-    });
+
+      const ledger = new CallLedger({ guard: params.retryGuard });
+      const invoke = async (messages: Array<{ role: 'user' | 'assistant'; content: string }>): Promise<LLMResponse> => {
+        await params.beforeCall?.();
+        try {
+          const llm = await complete({
+            purpose: 'visual-director',
+            system,
+            messages,
+            ledger,
+          });
+          calls.push(llm);
+          await params.onCall?.(llm, ci);
+          return llm;
+        } catch (error) {
+          if (error instanceof LLMCutOffError) {
+            calls.push(error.response);
+            await params.onCall?.(error.response, ci);
+          }
+          throw error;
+        }
+      };
+
+      const first = await invoke([{ role: 'user', content: userMessage }]);
+      let parsed = parseChapterReply(first);
+      if (!parsed.ok) {
+        const taken = await ledger.take('visual-director', 'bad-json');
+        if (!taken.ok) {
+          throw new NonTransientStageError(
+            `VisualDirector chapter ${ci + 1} reply could not be parsed: ${parsed.parseError}`,
+            parsed.cause,
+          );
+        }
+        const second = await invoke(
+          buildJsonRepairMessages(userMessage, { what: parsed.what, parseError: parsed.parseError }, first.text),
+        );
+        parsed = parseChapterReply(second);
+        if (!parsed.ok) {
+          throw new NonTransientStageError(
+            `VisualDirector chapter ${ci + 1} reply failed schema validation after repair: ${parsed.parseError}`,
+            parsed.cause,
+          );
+        }
+      }
+
+      const reply = parsed.reply;
+      continuityBible = mergeContinuityBible(continuityBible, reply.continuityBible, ci);
+      if (ci === 0 && partIdx === 0 && reply.audioLayer && audioLayerOverride === undefined) {
+        resolvedAudioLayer = reply.audioLayer;
+      }
+
+      reply.beats.forEach((rawBeat, bi) => {
+        const beat = resolveStrategyAndNormalizeBeat({
+          raw: rawBeat,
+          beatId: `${ci}:${chapterBeatOffset + bi}`,
+          chapterIndex: ci,
+          isGlobalFirstBeat: ci === 0 && partIdx === 0 && bi === 0,
+          defaultVideoModel,
+          remainingVideoBudgetSec,
+          seenCardFingerprints,
+          seenDiagramFingerprints,
+          emittedCardsSummary,
+          stylePrompt: config.visualStylePrompt,
+        });
+        allBeats.push(beat);
+      });
+      chapterBeatOffset += reply.beats.length;
+    }
   }
 
   const generativeVideoSecondsPlanned = maxVideoSec - remainingVideoBudgetSec.value;

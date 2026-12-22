@@ -108,3 +108,9 @@ it('retains hedge checks and rejects unsupported prose beside a citation', () =>
   expect(result.violations.join(' ')).toContain('SR-1: unmatched number "99"');
   expect(result.violations.join(' ')).not.toContain('unmatched number "4023228"');
 });
+
+it('normalizes past century / a decade equivalence without treating ordinal centuries as 100', () => {
+  expect(numericVerdicts('Over the past century the street dropped.', 'It covers about a hundred years across the past century.').violations).toEqual([]);
+  expect(numericVerdicts('Over the past decade rates rose.', 'About ten years of rising rates followed over the past decade.').violations).toEqual([]);
+  expect(numericVerdicts('Built in the 19th century.', 'It covers a hundred years.').violations).toHaveLength(1);
+});

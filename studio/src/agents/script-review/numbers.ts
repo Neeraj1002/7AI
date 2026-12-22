@@ -65,6 +65,10 @@ export function numberMentions(text: string): NumberMention[] {
   }
   for (const m of text.matchAll(/\b(?:a|an|per)\s+(?:pint|day|year|army[- ]measure)\b/gi)) if (!occupied.some(([a,b])=>m.index!>=a&&m.index!<b))
     output.push({value:1,unit:null,text:m[0],index:m.index!,end:m.index!+m[0].length});
+  for (const m of text.matchAll(/\b(?:a|one|per|past|last)\s+century\b/gi)) if (!occupied.some(([a,b])=>m.index!>=a&&m.index!<b))
+    output.push({value:100,unit:null,text:m[0],index:m.index!,end:m.index!+m[0].length});
+  for (const m of text.matchAll(/\b(?:a|one|per|past|last)\s+decade\b/gi)) if (!occupied.some(([a,b])=>m.index!>=a&&m.index!<b))
+    output.push({value:10,unit:null,text:m[0],index:m.index!,end:m.index!+m[0].length});
   return output.filter(n => !urlSpans.some(([start, end]) => n.index < end && n.end > start))
     .sort((a,b)=>a.index-b.index);
 }
@@ -125,7 +129,15 @@ export function numericVerdicts(brief:string,script:string):{violations:string[]
       continue;
     }
     // If a value appears both hedged and unhedged in the brief, leave referent ambiguity to hints/model.
-    const hedged=matches.every(m=>{const s=sourceSpans.find(s=>m.index>=s.start&&m.index<s.end)!;return hedgedFigure(s.text,m.index-s.start,m.end-s.start);});
+    // Ignore calendar-span phrases ("over the past century/decade") where "over" is temporal ("during"), not "> 100".
+    const isTemporalSpan = (m: NumberMention) => /^(?:past|last)\s+(?:century|decade)$/i.test(m.text);
+    const hedged =
+      !isTemporalSpan(n) &&
+      matches.every((m) => {
+        if (isTemporalSpan(m)) return false;
+        const s = sourceSpans.find((sp) => m.index >= sp.start && m.index < sp.end)!;
+        return hedgedFigure(s.text, m.index - s.start, m.end - s.start);
+      });
     if(hedged&&!hedgedFigure(span.text,n.index-span.start,n.end-span.start))violations.push('SR-8: dropped numeric hedge for '+JSON.stringify(n.text)+' in '+JSON.stringify(sentence)+'; matching brief number carries an approximation/limit hedge.');
   }
   return {violations:[...new Set(violations)],derivedHints:[...new Set(derivedHints)]};

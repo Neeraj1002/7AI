@@ -6,6 +6,7 @@ import { resolveAiVisualsPurpose, resolveImagePricing, resolvePlanningStillUsd }
 import {
   compactCardForDwell,
   EditorialCardSpecSchema,
+  resolveCardCompositeMode,
   validateCardLayout,
   type EditorialCardSpec,
 } from '../../editorial-cards';
@@ -776,6 +777,27 @@ async function defaultRepairAudio(params: {
   };
 }
 
+function isOverStillEditorialCard(beat: VisualPlanBeat): EditorialCardSpec | null {
+  if (beat.visualStrategy !== 'editorial-card' || !beat.cardSpec) return null;
+  const parsed = EditorialCardSpecSchema.safeParse(beat.cardSpec);
+  if (!parsed.success) return null;
+  return resolveCardCompositeMode(parsed.data) === 'over-still' ? parsed.data : null;
+}
+
+function hasBackgroundStillMismatchDefect(defects: MultimodalCriticDefect[]): boolean {
+  return defects.some((d) =>
+    /(anachronis|era\b|historical|factual|background|underlying|depicts|contradict|style_rupture|style rupture|\b(?:18|19|20)\d{2}\b)/i.test(
+      `${d.category} ${d.detail} ${d.fixGuidance ?? ''}`,
+    ),
+  );
+}
+
+function buildOverStillAnchorSuffix(card: EditorialCardSpec): string {
+  if (card.kind !== 'place-date-lower-third') return '';
+  const parts = [card.place, card.date].filter(Boolean);
+  return parts.length > 0 ? ` Must depict period-accurate scene for ${parts.join(' — ')}.` : '';
+}
+
 function estimateMediaRepairCostUsd(params: {
   beatsToRepair: VisualPlanBeat[];
   defaultVideoModel: AiVideoModelKey;
@@ -793,7 +815,7 @@ function estimateMediaRepairCostUsd(params: {
       const dur = snapDurationForModel(modelKey, beat.videoDurationSec ?? 4);
       total += Number(estimateVideoClipCostUsd(modelKey, dur, { resolution, audio: false }));
       if (beat.videoMode === 'image-to-video') total += estStillUsd;
-    } else if (beat.visualStrategy === 'ai-still') {
+    } else if (beat.visualStrategy === 'ai-still' || isOverStillEditorialCard(beat)) {
       total += estStillUsd;
     }
   }
@@ -1095,7 +1117,15 @@ export async function runSurgicalRepairLoop(
           }
         }
       } else {
-        beat.visualStrategy = 'ai-still';
+        const overStillCard = isOverStillEditorialCard(beat);
+        const wantsCardRemoved = group.defects.some((d) =>
+          /\b(?:remove|drop|delete)\s+(?:the\s+)?(?:lower[- ]third|card)\b/i.test(
+            `${d.detail} ${d.fixGuidance ?? ''}`,
+          ),
+        );
+        if (!overStillCard || wantsCardRemoved) {
+          beat.visualStrategy = 'ai-still';
+        }
         const { hasLoupeDefect, hasUnderlyingStillIssue } = classifyLoupeDefect(beat, group.defects);
         if (hasLoupeDefect && !hasUnderlyingStillIssue) {
           delete beat.detailLoupe;
@@ -1120,9 +1150,10 @@ export async function runSurgicalRepairLoop(
         const sanitizedGuidance = hasLoupeDefect
           ? stripLoupeGuidance(guidance)
           : guidance;
+        const anchorSuffix = overStillCard && !wantsCardRemoved ? buildOverStillAnchorSuffix(overStillCard) : '';
         const effectiveGuidance = hasCompositeOrGhostDefect
-          ? `${sanitizedGuidance} Single crisp opaque illustration with zero double exposure, zero transparent bleed, and zero ghost overlays.`
-          : sanitizedGuidance;
+          ? `${sanitizedGuidance}${anchorSuffix} Single crisp opaque illustration with zero double exposure, zero transparent bleed, and zero ghost overlays.`
+          : `${sanitizedGuidance}${anchorSuffix}`;
         beat.stillPrompt = appendRepairGuidance(baseStillPrompt, effectiveGuidance);
         if (hasCompositeOrGhostDefect) {
           beat.transitionOut = 'cut';
@@ -1131,7 +1162,13 @@ export async function runSurgicalRepairLoop(
             prevBeat.transitionOut = 'cut';
           }
         }
-        actionSummaries.push(hasLoupeDefect ? `drop detailLoupe+regen still:${beatId}` : `regen still:${beatId}`);
+        actionSummaries.push(
+          hasLoupeDefect
+            ? `drop detailLoupe+regen still:${beatId}`
+            : overStillCard && !wantsCardRemoved
+              ? `regen over_still:${beatId}`
+              : `regen still:${beatId}`,
+        );
       }
     }
 
@@ -1190,7 +1227,17 @@ export async function runSurgicalRepairLoop(
       }
       const res = repairEditorialCardSpec(beat, group.defects);
       beat.cardSpec = res.cardSpec;
-      actionSummaries.push(`card:${beatId} (${res.summary})`);
+      const overStillCard = isOverStillEditorialCard(beat);
+      if (overStillCard && hasBackgroundStillMismatchDefect(group.defects)) {
+        const rawGuidance = group.defects.map((d) => d.fixGuidance ?? d.detail).join(' | ');
+        const effectiveGuidance = `${rawGuidance}${buildOverStillAnchorSuffix(overStillCard)}`;
+        beat.stillPrompt = appendRepairGuidance(beat.stillPrompt ?? beat.clauseText, effectiveGuidance);
+        repairNoncesByBeatId[beatId] = makeRepairNonce(candidateBible.runId, round, beatId, effectiveGuidance);
+        mediaBeatIds.push(beatId);
+        actionSummaries.push(`card+over_still_regen:${beatId} (${res.summary})`);
+      } else {
+        actionSummaries.push(`card:${beatId} (${res.summary})`);
+      }
     }
 
     if (!candidateBible.renderedAssets) {

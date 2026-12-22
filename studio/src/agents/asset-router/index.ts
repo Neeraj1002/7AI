@@ -142,6 +142,10 @@ const SINGLE_FRAME_COMPOSITION_RULE =
   'Single unified full-frame composition spanning the entire 16:9 canvas with zero panel dividers, gutters, or collages.';
 const SINGLE_FRAME_NEGATIVE_ADDON =
   'no multi-panel grids, no split screens, no diptychs, no triptychs, no inset boxes, no circular magnifier insets, no zoom loupes, no storyboard contact sheets, no collages';
+const ILLUSTRATED_STYLE_LOCK_RULE =
+  'Flat 2D hand-drawn architectural engineering field illustration on matte paper (never 3D CGI, never photorealistic)';
+const ILLUSTRATED_NEGATIVE_ADDON =
+  'no photorealistic 3D renders, no CGI architectural visualizations, no raytraced reflections, no aerial satellite photography, no live-action photos';
 
 function buildContinuityEnrichedPrompt(params: {
   beat: VisualPlanBeat;
@@ -152,6 +156,7 @@ function buildContinuityEnrichedPrompt(params: {
 }): string {
   const { beat, continuityBible } = params;
   const isKeyframe = params.purpose === 'i2v-keyframe';
+  const illustrated = isPurelyIllustratedStyle(params.stylePrompt);
   const base = isKeyframe
     ? beat.initialStateStillPrompt?.trim() ||
       beat.stillPrompt?.trim() ||
@@ -174,6 +179,7 @@ function buildContinuityEnrichedPrompt(params: {
   }
   const parts = [base];
   if (refLines.length > 0) parts.push(`Continuity anchors: ${refLines.join('; ')}`);
+  if (illustrated) parts.push(ILLUSTRATED_STYLE_LOCK_RULE);
   parts.push(SINGLE_FRAME_COMPOSITION_RULE);
   if (isKeyframe) parts.push(KEYFRAME_CLEAN_CONSTRAINT);
   const promptWithRefs = parts.join('. ');
@@ -181,6 +187,7 @@ function buildContinuityEnrichedPrompt(params: {
   const mergedNegative = [
     params.negativePrompt?.trim(),
     SINGLE_FRAME_NEGATIVE_ADDON,
+    illustrated ? ILLUSTRATED_NEGATIVE_ADDON : undefined,
     isKeyframe ? KEYFRAME_NEGATIVE_ADDON : undefined,
   ]
     .filter(Boolean)

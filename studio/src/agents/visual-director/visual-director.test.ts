@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { callLLM, LLMResponse } from '../../llm';
 import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
 import type { ProductionBible } from '../../types/production-bible';
-import { buildStubVisualPlan, planVisualsForBible, splitIntoSemanticClauses } from './index';
+import { buildStubVisualPlan, planVisualsForBible, splitChapterTextForVisualBatch, splitIntoSemanticClauses } from './index';
 import { buildStoryArchitectSystemPrompt, buildVisualDirectorSystemPrompt } from '../../prompts/system-prompts';
 
 function makeApprovedBible(overrides?: Partial<ProductionBible>): ProductionBible {
@@ -834,5 +834,93 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
     expect((res.visualPlan.beats[0].motionDiagram as { cameraFocus?: unknown }).cameraFocus).toBeUndefined();
     expect(res.visualPlan.beats[1].visualStrategy).toBe('motion-diagram');
     expect(res.visualPlan.beats[1].detailLoupe).toBeUndefined();
+  });
+
+  it('splits long 600s chapters (>210 words) at sentence boundaries into rolling ContinuityBible sub-batches', async () => {
+    const longChapterText = Array.from(
+      { length: 24 },
+      (_, idx) => `Sentence ${idx + 1} explains how groundwater pumping lowers clay pore pressure across ten distinct structural layers.`,
+    ).join(' ');
+    const batches = splitChapterTextForVisualBatch(longChapterText);
+    expect(batches.length).toBeGreaterThanOrEqual(2);
+    expect(batches.join(' ')).toBe(longChapterText);
+
+    const bible = makeApprovedBible({
+      targetSeconds: 600,
+      channelProfile: {
+        offeredFormatKeys: ['chaptered-explainer'],
+        direction: { preset: 'explainer', note: 'Trace real physical mechanisms.' },
+        visual: {
+          defaultSource: 'hybrid',
+          stylePrompt: 'Architectural field-diagram illustrations on warm ivory and slate backgrounds.',
+          negativePrompt: 'no text in generated images, logos',
+        },
+        audio: { defaultVoice: 'cedar' },
+      },
+      script: {
+        status: 'approved',
+        sanctionedScriptText: longChapterText,
+        sanctionedChapters: [{ title: 'Deep Basin Mechanics', text: longChapterText }],
+        drafts: [],
+      },
+    });
+    const seenMsgs: string[] = [];
+    const mockComplete = vi.fn(async (req: { messages: Array<{ content: string }> }) => {
+      const msg = req.messages[0]?.content ?? '';
+      seenMsgs.push(msg);
+      const isPart1 = msg.includes('(Part 1 of');
+      return {
+        text: JSON.stringify({
+          continuityBible: {
+            paletteTokens: ['warm-ivory'],
+            eraSetting: 'modern',
+            scaleRules: ['left-to-right'],
+            recurringEntities: isPart1
+              ? [
+                  {
+                    id: 'clay_strata',
+                    label: 'Clay Strata',
+                    visualDescriptor: 'Layered volcanic clay cross-section',
+                    orientationRule: 'Left-to-right elevation',
+                    era: 'modern',
+                  },
+                ]
+              : [],
+          },
+          ...(isPart1 && { audioLayer: 'tense' }),
+          beats: [
+            {
+              clauseText: isPart1 ? 'Sentence 1 explains how groundwater pumping lowers clay pore pressure.' : 'Sentence 13 explains how groundwater pumping lowers clay pore pressure.',
+              spokenAnchor: isPart1 ? 'Sentence 1 explains how' : 'Sentence 13 explains how',
+              estimatedDurationSec: 4.5,
+              pacingIntent: isPart1 ? 'hook-fast' : 'standard',
+              visualStrategy: 'ai-still',
+              cameraIntent: 'push-in',
+              transitionOut: 'cut',
+              focalBox: null,
+              continuityRefs: ['clay_strata'],
+              cardSpec: null,
+              motionDiagramSpec: null,
+              stillPrompt: 'Architectural cross-section of clay strata.',
+            },
+          ],
+        }),
+        model: 'claude-sonnet-test',
+        usage: { inputTokens: 50, outputTokens: 50 },
+        stopReason: 'stop',
+        costUsd: '0.005000',
+      } as unknown as LLMResponse;
+    });
+
+    const res = await planVisualsForBible({ bible }, mockComplete as unknown as typeof callLLM);
+    expect(mockComplete).toHaveBeenCalledTimes(batches.length);
+    expect(seenMsgs[0]).toContain('(Part 1 of');
+    expect(seenMsgs[0]).toContain('Opening-hook constraint');
+    expect(seenMsgs[1]).toContain('(Part 2 of');
+    expect(seenMsgs[1]).toContain('Continuation of Chapter 1');
+    expect(seenMsgs[1]).toContain('clay_strata');
+    expect(seenMsgs[1]).not.toContain('Opening-hook constraint');
+    expect(res.visualPlan.beats.map((b) => b.beatId)).toEqual(batches.map((_, idx) => `0:${idx}`));
+    expect((res.visualPlan.audioDirection as { audioLayer?: string })?.audioLayer).toBe('tense');
   });
 });

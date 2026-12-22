@@ -469,6 +469,12 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
     expect(generateStillsFn.mock.calls[0][0].scenePrompts[0]).toContain(
       'Architectural field diagram of a cargo vessel entering steel floodgates',
     );
+    expect(generateStillsFn.mock.calls[0][0].scenePrompts[0]).toContain(
+      'never 3D CGI, never photorealistic',
+    );
+    expect(generateStillsFn.mock.calls[0][0].scenePrompts[0]).toContain(
+      'no photorealistic 3D renders, no CGI architectural visualizations',
+    );
     expect(res.shotAssets[0].strategy).toBe('ai-still');
     expect(res.shotAssets[0].downgradeReason).toBe('illustrated_style_stock_clip_guard');
   });
