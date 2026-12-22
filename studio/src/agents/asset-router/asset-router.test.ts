@@ -367,7 +367,7 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
     expect(path.basename(downgradeRes.shotAssets[0].filePath!)).toMatch(/^fallback-/);
   });
 
-  it('defaults 180s bible generative-video budget to ~16s (4 x 4s clips) when maxGenerativeVideoSeconds is unset', async () => {
+  it('defaults 180s bible generative-video budget to ~9s (2 x 4s clips) when maxGenerativeVideoSeconds is unset', async () => {
     const dir = await makeTempDir('ar-budget180-');
     const bible = makeBibleWithVisualPlan();
     bible.targetSeconds = 180;
@@ -419,10 +419,10 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
       },
     });
 
-    expect(res.generativeVideoSecondsUsed).toBe(16);
-    expect(res.shotAssets.filter((s) => s.strategy === 'generative-video')).toHaveLength(4);
-    expect(res.shotAssets[4].strategy).toBe('ai-still');
-    expect(res.shotAssets[4].downgradeReason).toBe('generative_video_seconds_cap_exceeded');
+    expect(res.generativeVideoSecondsUsed).toBe(8);
+    expect(res.shotAssets.filter((s) => s.strategy === 'generative-video')).toHaveLength(2);
+    expect(res.shotAssets[2].strategy).toBe('ai-still');
+    expect(res.shotAssets[2].downgradeReason).toBe('generative_video_seconds_cap_exceeded');
   });
 
   it('downgrades stock-clip to ai-still using stillPrompt on purely illustrated styles without calling stock search', async () => {

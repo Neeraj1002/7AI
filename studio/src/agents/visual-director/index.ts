@@ -1,3 +1,7 @@
+import crypto from 'crypto';
+import fs from 'fs/promises';
+import path from 'path';
+import { STUDIO_ROOT } from '../../config/paths';
 import { resolveChannelConfig } from '../../channel-profile/resolve';
 import {
   EditorialCardSpecSchema,
@@ -22,6 +26,7 @@ import {
   describeJsonError,
   extractJsonObjectText,
   LLMCutOffError,
+  resolvePurpose,
   type LLMResponse,
   type RetryGuard,
 } from '../../llm';
@@ -113,6 +118,8 @@ export type PlanVisualsParams = {
   /** Optional Layer 5/8 read-only historical telemetry override (defaults to `bible.channelMemory`). */
   channelMemory?: ChannelMemoryData | ChannelMemorySnapshot | null;
   stub?: boolean;
+  /** Optional per-chapter plan-cache directory override (defaults to `studio/data/plan-cache`, `false` disables, omitted in Vitest). */
+  planCacheDir?: string | false;
   retryGuard?: RetryGuard;
   beforeCall?: () => Promise<void>;
   onCall?: (llm: LLMResponse, chapterIndex: number) => Promise<void>;
@@ -688,11 +695,12 @@ export function buildStubVisualPlan(params: PlanVisualsParams): PlanVisualsResul
                   },
                 ],
               };
-        const layoutCheck = validateMotionDiagramLayout(stubMotionDiagram, {
+        const checkedStub = validateMotionDiagramWithFallback(stubMotionDiagram, {
           format: 'long',
           durationSeconds: estimatedDurationSec,
         });
-        if (!layoutCheck.ok) {
+        stubMotionDiagram = checkedStub.diagram;
+        if (!checkedStub.layout.ok) {
           stubMotionDiagram = undefined;
           visualStrategy = 'ai-still';
         } else {
@@ -821,6 +829,11 @@ export async function planVisualsForBible(
     Math.max(8, Math.round(bible.targetSeconds * DEFAULT_GENERATIVE_VIDEO_FRACTION));
   const remainingVideoBudgetSec = { value: maxVideoSec };
   const defaultVideoModel = params.defaultVideoModel ?? 'veo-lite';
+  const vdPurpose = resolvePurpose('visual-director');
+  const planCacheDir =
+    params.planCacheDir === false
+      ? undefined
+      : (params.planCacheDir ?? (process.env.VITEST ? undefined : path.join(STUDIO_ROOT, 'data', 'plan-cache')));
 
   let continuityBible = deriveInitialContinuityBible(bible);
   let resolvedAudioLayer: AudioLayer = audioLayerOverride ?? 'calm';
@@ -833,7 +846,87 @@ export async function planVisualsForBible(
   for (let ci = 0; ci < chapters.length; ci += 1) {
     const ch = chapters[ci];
     const chapterParts = splitChapterTextForVisualBatch(ch.text);
+    const cacheKey = planCacheDir
+      ? crypto
+          .createHash('sha256')
+          .update(
+            JSON.stringify({
+              version: 1,
+              chapterIndex: ci,
+              chapterText: ch.text,
+              subBatchConfig: {
+                maxWordsPerVisualBatch: MAX_WORDS_PER_VISUAL_BATCH,
+                partCount: chapterParts.length,
+                targetSeconds: bible.targetSeconds,
+                maxVideoSec,
+                remainingVideoBudgetSec: remainingVideoBudgetSec.value,
+                defaultVideoModel,
+              },
+              model: vdPurpose.model,
+              reasoning: vdPurpose.reasoning,
+              continuityBible,
+            }),
+          )
+          .digest('hex')
+      : undefined;
+    const cachePath = planCacheDir && cacheKey ? path.join(planCacheDir, `${cacheKey}.json`) : undefined;
+
+    if (cachePath) {
+      try {
+        const rawCached = await fs.readFile(cachePath, 'utf8');
+        const parsedCached = JSON.parse(rawCached) as {
+          version?: number;
+          chapterIndex?: number;
+          beats?: VisualPlanBeat[];
+          nextContinuityBible?: ContinuityBible;
+          audioLayer?: AudioLayer;
+        };
+        if (
+          parsedCached?.version === 1 &&
+          parsedCached.chapterIndex === ci &&
+          Array.isArray(parsedCached.beats) &&
+          parsedCached.nextContinuityBible
+        ) {
+          continuityBible = parsedCached.nextContinuityBible;
+          if (ci === 0 && parsedCached.audioLayer && audioLayerOverride === undefined) {
+            resolvedAudioLayer = parsedCached.audioLayer;
+          }
+          for (const beat of parsedCached.beats) {
+            if (beat.visualStrategy === 'generative-video' && typeof beat.videoDurationSec === 'number') {
+              remainingVideoBudgetSec.value = Math.max(0, remainingVideoBudgetSec.value - beat.videoDurationSec);
+            }
+            if (beat.visualStrategy === 'editorial-card' && beat.cardSpec) {
+              const card = beat.cardSpec as { kind?: unknown; title?: unknown };
+              seenCardFingerprints.add(JSON.stringify(card));
+              emittedCardsSummary.push(
+                `- ${typeof card.kind === 'string' ? card.kind : 'card'}: ${typeof card.title === 'string' && card.title ? card.title : beat.beatId}`,
+              );
+            }
+            if (beat.visualStrategy === 'motion-diagram' && beat.motionDiagram) {
+              const diagram = beat.motionDiagram as MotionDiagramSpec;
+              seenDiagramFingerprints.add(JSON.stringify(diagram));
+              try {
+                const summary = summarizeMotionDiagram(diagram);
+                emittedCardsSummary.push(`- motion-diagram (${summary.kind}): ${summary.summary}`);
+              } catch {
+                emittedCardsSummary.push(`- motion-diagram: ${beat.beatId}`);
+              }
+            }
+            allBeats.push(beat);
+          }
+          console.info(
+            `[visual-director] chapter ${ci + 1}/${chapters.length} plan-cache hit (${cacheKey!.slice(0, 12)}) — skipped LLM calls ($0.00)`,
+          );
+          continue;
+        }
+      } catch {
+        // Cache miss or unreadable cache entry — proceed cleanly to live planning.
+      }
+    }
+
     let chapterBeatOffset = 0;
+    const chapterBeats: VisualPlanBeat[] = [];
+    let chapterAudioLayer: AudioLayer | undefined;
 
     for (let partIdx = 0; partIdx < chapterParts.length; partIdx += 1) {
       const partText = chapterParts[partIdx];
@@ -901,6 +994,7 @@ export async function planVisualsForBible(
       continuityBible = mergeContinuityBible(continuityBible, reply.continuityBible, ci);
       if (ci === 0 && partIdx === 0 && reply.audioLayer && audioLayerOverride === undefined) {
         resolvedAudioLayer = reply.audioLayer;
+        chapterAudioLayer = reply.audioLayer;
       }
 
       reply.beats.forEach((rawBeat, bi) => {
@@ -916,9 +1010,32 @@ export async function planVisualsForBible(
           emittedCardsSummary,
           stylePrompt: config.visualStylePrompt,
         });
+        chapterBeats.push(beat);
         allBeats.push(beat);
       });
       chapterBeatOffset += reply.beats.length;
+    }
+
+    if (cachePath && cacheKey) {
+      try {
+        await fs.mkdir(path.dirname(cachePath), { recursive: true });
+        const tmpPath = `${cachePath}.tmp-${process.pid}`;
+        await fs.writeFile(
+          tmpPath,
+          JSON.stringify({
+            version: 1,
+            cacheKey,
+            chapterIndex: ci,
+            beats: chapterBeats,
+            nextContinuityBible: continuityBible,
+            ...(chapterAudioLayer && { audioLayer: chapterAudioLayer }),
+          }),
+          'utf8',
+        );
+        await fs.rename(tmpPath, cachePath);
+      } catch (err) {
+        console.warn(`[visual-director] Failed to persist plan-cache for chapter ${ci + 1}:`, err);
+      }
     }
   }
 

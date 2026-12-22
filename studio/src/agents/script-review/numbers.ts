@@ -7,7 +7,7 @@ const values: Record<string, number> = Object.fromEntries(names.map((n, i) => [n
 Object.assign(values, { twenty:20, thirty:30, forty:40, fifty:50, sixty:60, seventy:70, eighty:80, ninety:90 });
 const scales: Record<string, number> = { hundred:100, thousand:1000, million:1e6, billion:1e9 };
 const atoms = [...Object.keys(values), ...Object.keys(scales), 'half', 'quarter', 'third', 'thirds', 'tenth'].join('|');
-const quantity = '(?:\\d[\\d,]*(?:\\.\\d+)?(?:st|nd|rd|th|s)?|(?:'+atoms+'))(?:[ -]+(?:(?:and[ -]+)?(?:a[ -]+)?(?:'+atoms+')))*';
+const quantity = '(?:\\d+(?:,\\d{3})*(?:\\.\\d+)?(?:st|nd|rd|th|s)?|(?:'+atoms+'))(?:[ -]+(?:(?:and[ -]+)?(?:a[ -]+)?(?:'+atoms+')))*';
 const numeric = new RegExp('\\b'+quantity+'\\b','gi');
 export function valueOfNumber(raw: string): number {
   const text = raw.toLowerCase().replace(/,/g,'');
@@ -93,7 +93,7 @@ function hedgedFigure(sentence:string,index:number,end:number):boolean{
   if(/\b(?:maximum|minimum|ceiling)\s*[.!?]*\s*$/i.test(sentence.slice(end)))return true;
   let before=sentence.slice(0,index);
   for(let hop=0;hop<2;hop++){
-    const stripped=before.replace(/[$\u00a3\s]+$/,'');
+    const stripped=before.replace(/[$\u00a3\s-]+$/,'').replace(/[-\u2013\u2014]/g,' ');
     if(hedgeDirect.test(stripped)||hedgeReach.test(stripped))return true;
     const joiner=stripped.match(/\s(?:to|and|or)$|[-\u2013\u2014]$/i);
     if(!joiner)return false;

@@ -114,3 +114,14 @@ it('normalizes past century / a decade equivalence without treating ordinal cent
   expect(numericVerdicts('Over the past decade rates rose.', 'About ten years of rising rates followed over the past decade.').violations).toEqual([]);
   expect(numericVerdicts('Built in the 19th century.', 'It covers a hundred years.').violations).toHaveLength(1);
 });
+
+it('recognizes hyphenated hedges such as more-than-half in SR-8 lookback', () => {
+  expect(numericVerdicts('More than half of the country is vulnerable.', 'The more-than-half figure measures flood exposure.').violations).toEqual([]);
+});
+
+it('does not glue a comma-followed year to the next word-number (e.g. "1953, one")', () => {
+  expect(numberMentions('In 1953, one storm hit the coast.').map(n => [n.value, n.text])).toEqual([
+    [1953, '1953'],
+    [1, 'one'],
+  ]);
+});

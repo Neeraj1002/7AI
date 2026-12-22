@@ -99,7 +99,7 @@ describe('estimateRunCost (short)', () => {
 describe('estimateRunCost (Path B Explainer)', () => {
   it('prices Path B Explainer runs with selective generative video, ElevenLabs audio, SFX, and Multimodal Critic within budget cap', () => {
     const e = estimateRunCost({ videoKind: 'long', targetSeconds: 600, presetKey: 'explainer' });
-    expect(e.breakdown.generativeVideoUsd).toBeGreaterThan(1.0);
+    expect(e.breakdown.generativeVideoUsd).toBeCloseTo(0.9, 2);
     expect(e.breakdown.sfxUsd).toBeGreaterThan(0);
     expect(e.breakdown.narrationUsd).toBeGreaterThan(1.0);
     expect(e.estimateUsd).toBeGreaterThan(3.5);

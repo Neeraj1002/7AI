@@ -849,6 +849,27 @@ function collectDiagramLabelsAndObstacles(
         });
         labelEntries.push({ id: `zone:${z.id}`, box });
       }
+      if (z.stampBadge && z.rect) {
+        const badgeW = Math.max(88, Math.round(z.stampBadge.length * 8.6 + 24));
+        const fitsInsideWidth = z.rect.w >= badgeW + 24 && z.rect.h >= (z.label ? 90 : 48);
+        const rawCx = fitsInsideWidth
+          ? z.rect.x + z.rect.w - badgeW / 2 - 14
+          : z.rect.x + z.rect.w / 2;
+        const rawCy = fitsInsideWidth
+          ? z.label
+            ? z.rect.y + z.rect.h - 24
+            : z.rect.y + 24
+          : z.rect.y + z.rect.h + 22 <= MOTION_DIAGRAM_WORKSPACE.height - 20
+            ? z.rect.y + z.rect.h + 22
+            : Math.max(22, z.rect.y - 20);
+        const clampedCx = Math.max(badgeW / 2 + 12, Math.min(MOTION_DIAGRAM_WORKSPACE.width - badgeW / 2 - 12, rawCx));
+        const clampedCy = Math.max(22, Math.min(MOTION_DIAGRAM_WORKSPACE.height - 20, rawCy));
+        const stampBox = projectLogicalRect(
+          { x: clampedCx - badgeW / 2, y: clampedCy - 15, w: badgeW, h: 30 },
+          geometry,
+        );
+        labelEntries.push({ id: `stamp:${z.id}`, box: stampBox });
+      }
     }
 
     for (const b of diagram.barriers ?? []) {
@@ -1574,13 +1595,21 @@ export function validateMotionDiagramLayout(
             h: clampedTo.w / wsRatio,
           };
     const toBoxPx = projectLogicalRect(visibleLogicalTo, geometry);
+    const clipMarginX = Math.round(18 * geometry.scaleX);
+    const clipMarginY = Math.round(8 * geometry.scaleY);
     for (const entry of labelEntries) {
-      if (boxesOverlap(entry.box, toBoxPx)) {
+      const padded = {
+        x: entry.box.x - clipMarginX,
+        y: entry.box.y - clipMarginY,
+        width: entry.box.width + clipMarginX * 2,
+        height: entry.box.height + clipMarginY * 2,
+      };
+      if (boxesOverlap(padded, toBoxPx)) {
         const clipped =
-          entry.box.x < toBoxPx.x - 4 ||
-          entry.box.x + entry.box.width > toBoxPx.x + toBoxPx.width + 4 ||
-          entry.box.y < toBoxPx.y - 4 ||
-          entry.box.y + entry.box.height > toBoxPx.y + toBoxPx.height + 4;
+          padded.x < toBoxPx.x ||
+          padded.x + padded.width > toBoxPx.x + toBoxPx.width ||
+          padded.y < toBoxPx.y ||
+          padded.y + padded.height > toBoxPx.y + toBoxPx.height;
         if (clipped) {
           return {
             ok: false,

@@ -288,7 +288,8 @@ const ChamberAndBarrierSvg: React.FC<{
   adjustments?: MotionDiagramLayoutAdjustment[];
   scaleX: number;
   scaleY: number;
-}> = ({ diagram, progress, theme, skin, adjustments, scaleX, scaleY }) => {
+  hideLabels?: boolean;
+}> = ({ diagram, progress, theme, skin, adjustments, scaleX, scaleY, hideLabels = false }) => {
   const adjMap = new Map((adjustments ?? []).map((a) => [a.targetId, a]));
 
   const hasFlowsOrBarriers =
@@ -341,37 +342,61 @@ const ChamberAndBarrierSvg: React.FC<{
               data-zone-hatch={z.tone}
             />
           )}
-          {z.stampBadge && stamp && stamp.opacity > 0.01 && (
-            <g
-              transform={`translate(${(z.rect.x + z.rect.w - 18).toFixed(1)}, ${(z.rect.y + 24).toFixed(1)}) scale(${stamp.scale.toFixed(3)})`}
-              opacity={stamp.opacity}
-              data-stamp-badge={z.stampBadge}
-              data-stamp-scale={stamp.scale.toFixed(2)}
-            >
-              <rect
-                x={-110}
-                y={-15}
-                width={108}
-                height={30}
-                rx={6}
-                fill={hexToRgba(theme.palette.accent, 0.16)}
-                stroke={theme.palette.accent}
-                strokeWidth={2}
-              />
-              <text
-                x={-56}
-                y={1}
-                textAnchor="middle"
-                dominantBaseline="middle"
-                fill={theme.palette.accent}
-                fontSize={13}
-                fontWeight={800}
-                fontFamily={MONO_FONT}
+          {!hideLabels && z.stampBadge && stamp && stamp.opacity > 0.01 && (() => {
+            const badgeW = Math.max(88, Math.round(z.stampBadge.length * 8.6 + 24));
+            const fitsInsideWidth = z.rect!.w >= badgeW + 24 && z.rect!.h >= (z.label ? 90 : 48);
+            const rawCx = fitsInsideWidth
+              ? z.rect!.x + z.rect!.w - badgeW / 2 - 14
+              : z.rect!.x + z.rect!.w / 2;
+            const rawCy = fitsInsideWidth
+              ? z.label
+                ? z.rect!.y + z.rect!.h - 24
+                : z.rect!.y + 24
+              : z.rect!.y + z.rect!.h + 22 <= H - 20
+                ? z.rect!.y + z.rect!.h + 22
+                : Math.max(22, z.rect!.y - 20);
+            const stampCx = clamp(rawCx, badgeW / 2 + 12, W - badgeW / 2 - 12);
+            const stampCy = clamp(rawCy, 22, H - 20);
+            return (
+              <g
+                transform={`translate(${stampCx.toFixed(1)}, ${stampCy.toFixed(1)}) scale(${stamp.scale.toFixed(3)})`}
+                opacity={stamp.opacity}
+                data-stamp-badge={z.stampBadge}
+                data-stamp-scale={stamp.scale.toFixed(2)}
               >
-                {z.stampBadge}
-              </text>
-            </g>
-          )}
+                <rect
+                  x={-badgeW / 2}
+                  y={-15}
+                  width={badgeW}
+                  height={30}
+                  rx={6}
+                  fill={hexToRgba(theme.palette.bg, 0.94)}
+                />
+                <rect
+                  x={-badgeW / 2}
+                  y={-15}
+                  width={badgeW}
+                  height={30}
+                  rx={6}
+                  fill={hexToRgba(theme.palette.accent, 0.16)}
+                  stroke={theme.palette.accent}
+                  strokeWidth={2}
+                />
+                <text
+                  x={0}
+                  y={1}
+                  textAnchor="middle"
+                  dominantBaseline="middle"
+                  fill={theme.palette.accent}
+                  fontSize={13}
+                  fontWeight={800}
+                  fontFamily={MONO_FONT}
+                >
+                  {z.stampBadge}
+                </text>
+              </g>
+            );
+          })()}
         </g>
       );
     }
@@ -773,9 +798,9 @@ const ChamberAndBarrierSvg: React.FC<{
       {(diagram.barriers ?? []).map(renderBarrierBody)}
       {(diagram.flows ?? []).map(renderFlow)}
       {(diagram.rotors ?? []).map(renderRotor)}
-      {diagram.zones.map(renderZoneLabel)}
-      {(diagram.barriers ?? []).map(renderBarrierLabel)}
-      {(diagram.callouts ?? []).map((c, idx) => {
+      {!hideLabels && diagram.zones.map(renderZoneLabel)}
+      {!hideLabels && (diagram.barriers ?? []).map(renderBarrierLabel)}
+      {!hideLabels && (diagram.callouts ?? []).map((c, idx) => {
         const cColor = c.tone ? theme.semantic[c.tone] : theme.palette.text;
         const boxW = Math.min(260, Math.max(96, c.text.length * 11 + 26));
         const boxX = clamp(c.x - boxW / 2, 12, W - boxW - 12);
@@ -1886,7 +1911,8 @@ export const MotionDiagramSvgCanvas: React.FC<{
   adjustments?: MotionDiagramLayoutAdjustment[];
   scaleX: number;
   scaleY: number;
-}> = ({ diagram, progress, theme, skin, adjustments, scaleX, scaleY }) => (
+  hideLabels?: boolean;
+}> = ({ diagram, progress, theme, skin, adjustments, scaleX, scaleY, hideLabels = false }) => (
   <>
     <TactilePlateBackdrop isDark={theme.tone === 'dark'} skin={skin} paletteBg={theme.palette.bg} />
     <ArchitecturalGrid color={skin.gridColor} opacity={skin.gridOpacity} />
@@ -1899,6 +1925,7 @@ export const MotionDiagramSvgCanvas: React.FC<{
         adjustments={adjustments}
         scaleX={scaleX}
         scaleY={scaleY}
+        hideLabels={hideLabels}
       />
     )}
     {diagram.kind === 'system-flow' && (

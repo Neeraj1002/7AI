@@ -121,6 +121,49 @@ Before running `B1` (`600s`), verified both `AssetRouter` and `RepairController`
 
 ---
 
+## 4B. `B2` (`600s`, Netherlands Delta Works) Staged Checkpoint Summary
+
+### Stage A (`script_review`) — `2026-12-22_15-34-41` (`$0.0684` incremental)
+
+- Fixed `script-review` deterministic grounding bugs (`studio/src/agents/script-review/numbers.ts` hyphenated hedge lookback `"more-than-half"` + comma-grouped digits, and `critic-loop.ts` matching `approved-excerpt` evidence sources such as `"2,551"`).
+- **Result:** `status = 'approved'`, `passed = true`, `stopReason = 'passed'`, `outcome = 'ready'`, `coldReaderVerdict = 'pass'`, `iterationsCompleted = 1`, `1,477` words across `4` chapters (`339 / 350 / 363 / 425`).
+
+### Systemic Cost & Reliability Hardening Before `B2` Stage B / Polish (`$0.00`)
+
+1. **`VisualDirector` reasoning & Veo cap (`studio/src/llm/registry.ts`, `studio/src/agents/visual-director/schema.ts`, `studio/src/run-pipeline/cost-estimate.ts`):** Switched `"visual-director"` from `reasoning: "adaptive"` to `{ effort: "medium" }` (`output_config: { effort }`), tightened `DEFAULT_GENERATIVE_VIDEO_FRACTION` from `0.09` to `0.05` (`<= 30s` Veo on `600s`), and added deterministic per-chapter `sha256` `plan-cache/` checkpointing in `planVisualsForBible` (`studio/src/agents/visual-director/index.ts`).
+2. **`MultimodalCritic` frame-accurate chunking (`studio/src/agents/video-intelligence/multimodal-critic.ts`):** Replaced `-c copy` keyframe-snapping in `extractMp4Segment` (which pulled ~`4.8s` of trailing Chapter 1 video/audio into Chapter 2's review chunk) with frame-accurate `libx264`/`aac` `720p` segmentation.
+3. **ElevenLabs HTTP `401` quota classification (`studio/src/media/elevenlabs-client.ts`):** Classified HTTP `401` `"quota_exceeded"` errors as `recoveryKind = 'provider_capacity'` before the `auth_failed` branch so `allowOpenAiFallback: true` can handle 0-credit responses cleanly.
+4. **Diagram `stampBadge`, `cameraFocus`, & `DetailLoupe` (`studio/src/remotion/components/MotionDiagrams.tsx`, `DetailLoupe.tsx`, `studio/src/motion-diagrams/layout.ts`):** Dynamically sized/positioned narrow-zone `stampBadge`s cleanly below narrow zones (`2:24` `"Short, strong line"`), tracked `stampBadge` boxes in `layout.ts`, padded `cameraFocus` label-clip checks (`3:6`, `3:43`), and added `hideLabels` inside `DetailLoupe` zoom lenses (`3:17`).
+
+### Stage B (`plan`) — `2026-12-22_16-32-52` (`$2.1921`)
+
+- **Plan totals:** `149` beats (`578.6s` estimated across `4` chapters; `0` beats `> 7.2s`): `7` `generative-video` (`28s <= 30s`), `53` `$0` `motion-diagram`s, `7` standalone `editorial-card`s, `82` `ai-still`s, `0` `detailLoupe`s on `ai-still`s, `0` duplicate-unit `stat-chart`s, and rolling `continuityBible` across chapters `0..3`.
+
+### Stage C (`video` -> `r1` Repair -> Polish `--render-only` & `Critic`) — `2026-12-22_16-55-19`, `2026-12-22_18-55-08`, & `2026-12-22_19-16-55`
+
+- **Active Polished `B2` (`600s`) MP4:** [`output.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B2/2026-12-22_18-55-08/output.mp4) (`530.5s` / `8m50.5s`, `1920x1080@30fps`, `150` scenes, `53` motion diagrams, `6` Veo clips (`24s`), `35` SFX cues, `0` zombie `chrome-headless-shell` processes).
+- **Cost Breakdown (`B2`):**
+  - Stage A (`script_review`, `2026-12-22_15-34-41`): `$0.0684` (`scriptReviewUsd=$0.0531`, `coldReaderUsd=$0.0152`).
+  - Stage B (`plan`, `2026-12-22_16-32-52`): `$2.1921`.
+  - Stage C (`2026-12-22_16-55-19` base video `$3.9902` + `r1` repair/Critic): `$5.1725` (`ttsUsd=$1.5163`, `transcriptionUsd=$0.0318`, `sfxUsd=$0.0020`, `stillsUsd=$1.9206`, `aiVideoUsd=$1.2000`, `videoReviewUsd=$0.5018`; Round 2 stopped when ElevenLabs hit `0` credits remaining before the `401` fallback fix).
+  - Polish (`2:27` single still `$0.0053` + `--render-only` `2026-12-22_18-55-08` `$0.0000` + chunked Critic verification `2026-12-22_19-16-55` `$0.2703`): `$0.2756`.
+- **Deterministic Quality Gates (`8/8` PASSED on `2026-12-22_18-55-08/output.mp4`):**
+  - `ffprobe_stream`: `1920x1080@30fps 530.5s` — **pass**
+  - `ebur128_loudness`: `-14.0 LUFS` (`-14 ±1.5 LUFS`) — **pass**
+  - `ebur128_true_peak`: `-1.50 dBTP` (`<= -1 dBTP`) — **pass**
+  - `audio_timeline`: `Zero >0.5s audio packet holes` — **pass**
+  - `audio_qa`: `Audio QA passed (0 non-blocking notes)` — **pass**
+  - `technical_evidence`: `Technical evidence checks passed` — **pass**
+  - `sfx_audibility`: `35 SFX cue(s) within audible loudness & mix range` — **pass**
+  - `video_clip_pacing`: `6 video-clip scene(s) within 0.70x playback stretch range` — **pass**
+- **Chunked `MultimodalCritic` Verification (`2026-12-22_19-16-55`, `gemini-3.8-flash`, `$0.2703`, `verdict=surgical_fix`):**
+  - Scores: `hookPull=7.25`, `visualNarrationSync=6.00`, `visualConsistency=6.25`, `motionQuality=7.50`, `cardLegibility=7.50`, `narrationProsody=8.50`, `musicSfxBalance=7.75`, `pacingVariety=7.50`, `factualConsistency=6.25`, `overallCoherence=6.25` (zero Chapter 2 boundary/SFX/audio-cut defects after the frame-accurate `extractMp4Segment` fix; `narrationProsody` jumped `6.33 -> 8.50`).
+  - Remaining Critic defects flagged for founder watch triage (`17` items total: `11` `blocking`, `6` `acceptable` — notably `0:0` garbled corner box `'EDINE'`, `0:19` cyan bolt artifact, `0:20` reversed arrow, `0:30` clipped Row 3 text, `1:16` red lava-like water, `2:0` pseudo-text on drafting sheet, `2:27` photorealistic style shift, and `3:21`/`3:23`/`3:44` open vs closed barrier state stills).
+- **Visual PNG Audit (`64` extracted tiles across all `53` `motion-diagram`s, `7` `editorial-card`s, and repaired beats):**
+  - Verified clean separation on `2:24` (`"Short, strong line"` pill below `"Dam"`), `2:27` (single continuous wide Eastern Scheldt estuary panorama), `3:6` (`"Estuary"` unclipped), `3:17` (`DetailLoupe` free of giant `"Bank"` label), and `3:43` (`"Sea"` unclipped with zero left-border artifacts); all `64` tiles show crisp typography, zero overlapping labels, and zero baked-in lower-third banners on cards.
+
+---
+
 ## 5. Verification Evidence (Post-Final Code Edit, `$0.00`)
 
 All commands below ran cleanly after the final code edit in `D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio`:
@@ -128,13 +171,15 @@ All commands below ran cleanly after the final code edit in `D:/Study Material/7
 - `npm run lint` (`eslint .`) -> **passed (`0` errors)**
 - `npm run build` (`tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json`) -> **passed (`0` errors)**
 - `npx tsc --noEmit --strict --target ES2022 --module commonjs --moduleResolution node --esModuleInterop --resolveJsonModule --skipLibCheck --baseUrl . scripts/benchmark-explainer.ts` -> **passed (`0` errors)**
-- Targeted Vitest + Chromium `render-qa` (`src/motion-diagrams/`, `src/remotion/`, `src/agents/asset-router/`, `src/agents/repair-controller/`, `src/agents/visual-director/`, `src/run-pipeline/path-b-explainer.test.ts`, `src/agents/prompt-goldens.test.ts`, `src/channel-direction/prompt-neutrality.test.ts`) -> **9 files passed (`77 passed (77)`, `0` skipped; includes Chromium `renderStill` across all 5 `visualSkin`s + regression tests for vertical `corridor-motion`, thin zone `h:4`, `barrier`-vs-`zone`/sweep collision, `DetailLoupe`-vs-barrier collision, `<= 12°` horizontal `rotate`, opaque `iso-block` backing, `over-still` banner stripping, and `buildOverStillAnchorSuffix`)**
-- **Channel-Literal Scan (`STATUS` Rule 4):** `0` hits in `src/motion-diagrams`, `src/remotion`, `src/agents/asset-router`, `src/agents/repair-controller`, `src/prompts`.
+- Targeted Vitest + Chromium `render-qa` suites (`src/llm/`, `src/motion-diagrams/`, `src/remotion/`, `src/media/stt-migration.test.ts`, `src/agents/visual-director/`, `src/agents/asset-router/`, `src/agents/repair-controller/`, `src/agents/script-review/`, `src/agents/video-intelligence/`, `src/run-pipeline/cost-estimate.test.ts`, `src/run-pipeline/path-b-explainer.test.ts`, `src/agents/prompt-goldens.test.ts`, `src/channel-direction/prompt-neutrality.test.ts`) -> **46 files passed, 541 passed (541), 0 skipped** (includes Chromium `render-qa` `14/14` across all `5` `visualSkin`s).
+- **Channel-Literal Scan (`STATUS` Rule 4):** `0` code hits in non-test `studio/src/` (only existing doc comment on `src/llm/canary.ts`).
 
 ---
 
 ## 6. Pause Gate & Next Action
 
-- **Held at Founder Watch Gate:** `B2` and `B3` live `600s` runs have **not** been started.
-- **Recommended next step after founder watch of [`output.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B1/2026-12-22_12-06-05/output.mp4):**
-  1. Once founder approves the polished `B1` (`600s`) cut (`2026-12-22_12-06-05/output.mp4`), proceed to `B2` and `B3` (`600s`) and reserve `B1` (`600s`) MP4 for the Private YouTube `H1` upload check.
+- **Held at `B2` Founder Watch Gate:** `B3` (`600s`) live run has **not** been started.
+- **Founder Review Targets:**
+  - Polished `B1` (`600s`): [`output.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B1/2026-12-22_12-06-05/output.mp4) (`514.0s`)
+  - Polished `B2` (`600s`): [`output.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B2/2026-12-22_18-55-08/output.mp4) (`530.5s`)
+- **Next:** Once founder watches `B2` (`600s`) and either requests localized `--repair-existing` tweaks (`0:30` matrix row padding, `0:0`/`0:19`/`1:16`/`2:0`/`3:21`/`3:23`/`3:44`) or approves moving on, proceed to `B3` (`600s`).

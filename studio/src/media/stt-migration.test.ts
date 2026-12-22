@@ -133,7 +133,7 @@ describe('ElevenLabs TTS, Scribe STT, and SHA-256 SFX adapters', () => {
     });
   });
 
-  it('classifies ElevenLabs 402 quota exhaustion as NonTransientStageError and 429 as TransientStageError', async () => {
+  it('classifies ElevenLabs 402 and 401 quota exhaustion as provider_capacity NonTransientStageError and 429 as TransientStageError', async () => {
     const quotaFetch = vi.fn(
       async () => new Response(JSON.stringify({ detail: { status: 'quota_exceeded' } }), { status: 402 }),
     );
@@ -143,6 +143,20 @@ describe('ElevenLabs TTS, Scribe STT, and SHA-256 SFX adapters', () => {
         { apiKey: 'test-el-key', fetchFn: quotaFetch as unknown as typeof fetch, tmpDir },
       ),
     ).rejects.toBeInstanceOf(NonTransientStageError);
+
+    const quota401Fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ detail: { code: 'quota_exceeded', status: 'quota_exceeded', message: '0 credits remaining' } }),
+          { status: 401 },
+        ),
+    );
+    await expect(
+      synthesizeElevenLabsSpeech(
+        { text: 'Hello' },
+        { apiKey: 'test-el-key', fetchFn: quota401Fetch as unknown as typeof fetch, tmpDir },
+      ),
+    ).rejects.toMatchObject({ context: expect.objectContaining({ recoveryKind: 'provider_capacity' }) });
 
     const rateFetch = vi.fn(async () => new Response('too many requests', { status: 429 }));
     await expect(
