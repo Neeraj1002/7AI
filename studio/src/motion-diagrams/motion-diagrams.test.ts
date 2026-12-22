@@ -527,5 +527,18 @@ describe('MotionDiagram contracts, 4-domain stress suite & layout.ts geometry gu
     const seaEdgeCheck = validateMotionDiagramWithFallback(seaEdgeFocus, { format: 'long', durationSeconds: 4.5 });
     expect(seaEdgeCheck.layout.ok).toBe(true);
     expect(seaEdgeCheck.droppedCameraFocusReason).toContain('cameraFocus');
+
+    // 7. Explicit light VisualSkin locks diagram.tone='dark' (B2 3:32) to light, while dark skin stays dark
+    expect(
+      resolveSkinMotionDiagramTheme({ skin: 'warm-drafting-plate', diagramTone: 'dark' }).theme.tone,
+    ).toBe('light');
+    expect(
+      resolveSkinMotionDiagramTheme({ skin: 'halftone-editorial', diagramTone: 'dark' }).theme.tone,
+    ).toBe('light');
+    expect(
+      resolveSkinMotionDiagramTheme({ skin: 'blueprint-force-slate', diagramTone: 'light' }).theme.tone,
+    ).toBe('dark');
+    // Unset explicit skin preserves standalone dark diagram fixtures for unit tests
+    expect(resolveSkinMotionDiagramTheme({ diagramTone: 'dark' }).theme.tone).toBe('dark');
   });
 });

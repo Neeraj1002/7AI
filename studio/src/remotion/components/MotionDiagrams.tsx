@@ -1838,12 +1838,20 @@ const SequencedMatrixView: React.FC<{
         })}
       </div>
 
-      {/* Sequential rows */}
-      {diagram.rows.map((row, ri) => {
-        const rawAnim = windowProgress(progress, row.revealAt, Math.min(1, row.revealAt + 0.18));
-        const rowAnim = ri === 0 ? Math.max(0.55, rawAnim) : rawAnim;
-        const translateY = (1 - rowAnim) * 14;
-        return (
+      {/* Sequential rows — compress/cap reveal timing so all rows settle before exit cut */}
+      {(() => {
+        const rowFadeSpan = 0.14;
+        const maxRevealEnd = 0.68;
+        const maxRevealStart = maxRevealEnd - rowFadeSpan;
+        const rawMaxStart = diagram.rows.reduce((m, r) => Math.max(m, r.revealAt), 0);
+        const scaleStart = rawMaxStart > maxRevealStart ? maxRevealStart / rawMaxStart : 1;
+        return diagram.rows.map((row, ri) => {
+          const scaledStart = row.revealAt * scaleStart;
+          const effectiveStart = ri === 0 ? scaledStart : Math.max(0.04 * ri, scaledStart);
+          const rawAnim = windowProgress(progress, effectiveStart, Math.min(maxRevealEnd, effectiveStart + rowFadeSpan));
+          const rowAnim = ri === 0 ? Math.max(0.55, rawAnim) : rawAnim;
+          const translateY = (1 - rowAnim) * 14;
+          return (
           <div
             key={`row-${ri}`}
             data-row-opacity={rowAnim.toFixed(2)}
@@ -1894,7 +1902,8 @@ const SequencedMatrixView: React.FC<{
             })}
           </div>
         );
-      })}
+        });
+      })()}
     </div>
   );
 };

@@ -679,5 +679,52 @@ describe('Remotion MotionDiagramView multi-frame render assertions', () => {
       />,
     );
     expect(sysFlowHtml).toContain(`fill="${EXPLAINER_IVORY_PALETTE.surface}"`);
+
+    // 4. Active light VisualSkin locks diagram tone='dark' (B2 3:32) to ivory light + sequenced-matrix settles by progress=0.68 (B2 0:30)
+    const darkFlipGuardHtml = renderToStaticMarkup(
+      <MotionDiagramView
+        diagram={{
+          kind: 'chamber-and-barrier',
+          title: 'Breached in places',
+          tone: 'dark',
+          zones: [{ id: 'sea', label: 'Sea', rect: { x: 40, y: 120, w: 300, h: 300 }, tone: 'fluid' }],
+        }}
+        palette={EXPLAINER_IVORY_PALETTE}
+        visualSkin="warm-drafting-plate"
+        width={1920}
+        height={1080}
+        progress={0.5}
+      />,
+    );
+    expect(darkFlipGuardHtml).toContain('data-diagram-tone="light"');
+    expect(darkFlipGuardHtml).toContain(EXPLAINER_IVORY_PALETTE.bg);
+
+    const polderTradeMatrix: MotionDiagramSpec = {
+      kind: 'sequenced-matrix',
+      title: "The polder's trade",
+      tone: 'light',
+      variant: 'tradeoff-rows',
+      columns: [
+        { id: 'gain', label: 'Gain', tone: 'fluid' },
+        { id: 'cost', label: 'Cost', tone: 'danger' },
+      ],
+      rows: [
+        { label: 'Land', revealAt: 0.15, cells: [{ text: 'Dry' }, { text: 'Embanked' }] },
+        { label: 'Drainage', revealAt: 0.45, cells: [{ text: 'Pumped' }, { text: 'Active' }] },
+        { label: 'Dependence', revealAt: 0.85, cells: [{ text: 'Safe' }, { text: 'Permanent' }] },
+      ],
+    };
+    const matrixMid = renderToStaticMarkup(
+      <MotionDiagramView
+        diagram={polderTradeMatrix}
+        palette={EXPLAINER_IVORY_PALETTE}
+        visualSkin="warm-drafting-plate"
+        width={1920}
+        height={1080}
+        progress={0.68}
+      />,
+    );
+    expect(matrixMid).not.toContain('data-row-opacity="0.00"');
+    expect(matrixMid.match(/data-row-opacity="1\.00"/g)).toHaveLength(3);
   });
 });

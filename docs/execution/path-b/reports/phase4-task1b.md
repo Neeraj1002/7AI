@@ -162,17 +162,33 @@ Before running `B1` (`600s`), verified both `AssetRouter` and `RepairController`
 - **Visual PNG Audit (`64` extracted tiles across all `53` `motion-diagram`s, `7` `editorial-card`s, and repaired beats):**
   - Verified clean separation on `2:24` (`"Short, strong line"` pill below `"Dam"`), `2:27` (single continuous wide Eastern Scheldt estuary panorama), `3:6` (`"Estuary"` unclipped), `3:17` (`DetailLoupe` free of giant `"Bank"` label), and `3:43` (`"Sea"` unclipped with zero left-border artifacts); all `64` tiles show crisp typography, zero overlapping labels, and zero baked-in lower-third banners on cards.
 
+### Targeted `--repair-existing` Polish + `$0.00` Skin-Tone & Matrix Reveal Fixes — `2026-12-22_20-45-24` (`$0.5875`, `$0.00` TTS)
+
+- **Applied Two `$0.00` Remotion/`MotionDiagram` Fixes Before Dispatch:**
+  1. **Skin tone locking (`skins.ts`, `visual-director/index.ts`, `path-b-explainer.ts`, `benchmark-explainer.ts`):** Explicit `VisualSkin`s (`resolveSkinMotionDiagramTheme` + pipeline/VisualDirector normalizers defaulting to `'warm-drafting-plate'`) lock `diagram.tone = skin.baseTone`, eliminating dark-navy flips like `3:32` (`"Polder / Movable barrier"`) while keeping standalone dark-fixture unit tests passing when `skin` is omitted.
+  2. **`SequencedMatrixView` row reveal compression (`MotionDiagrams.tsx`):** Compressed/capped row reveal windows (`rowFadeSpan = 0.14`, `maxRevealEnd = 0.68`) so multi-row matrices (`0:30` `"The polder's trade"`, 3 rows) settle all rows at `1.00` opacity well before the exit cut (`>= 32%` exit dwell).
+  3. **Targeted `--no-audio-repair` / `--repair-beats` support (`repair-controller/index.ts`, `benchmark-explainer.ts`):** Added `noAudioRepair` and `targetBeatIds` options (`--no-audio-repair`, `--repair-beats`, `--max-repair-loops`).
+- **Active Polished `B2` (`600s`) MP4:** [`output-r1.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B2/2026-12-22_20-45-24/output-r1.mp4) (`530.5s` / `8m50.5s`, `1920x1080@30fps`, `150` scenes, `53` motion diagrams, `5` active Veo clips / `20s`, `35` SFX cues, `0` zombie `chrome-headless-shell` processes).
+- **Targeted Pass Cost (`$0.5875 <= $0.80` cap, `$0` ElevenLabs credits):**
+  - `aiVideoUsd=$0.2400` (`0:0`, `0:19`), `stillsUsd=$0.1047` (`0:20`, `1:16`, `2:0`, `2:27`, `3:21`, `3:23`, `3:44`), `videoReviewUsd=$0.2428` (`chunkedCritic`), `ttsUsd=$0.0000`.
+- **Deterministic Quality Gates (`8/8` PASSED):** `ffprobe_stream` (`1920x1080@30fps 530.5s`), `ebur128_loudness` (`-14.0 LUFS`), `ebur128_true_peak` (`-1.50 dBTP`), `audio_timeline` (`0` packet holes), `audio_qa`, `technical_evidence`, `sfx_audibility` (`35` cues), `video_clip_pacing` (`6` clips).
+- **Chunked `MultimodalCritic` Re-Verification (`gemini-3.8-flash`, `$0.2428`):**
+  - Scores jumped across almost every dimension: `hookPull=8.00` (`+0.75`), `visualNarrationSync=7.25` (`+1.25`), `visualConsistency=7.50` (`+1.25`), `motionQuality=8.00` (`+0.50`), `cardLegibility=8.25` (`+0.75`), `narrationProsody=8.25`, `musicSfxBalance=8.50` (`+0.75`), `pacingVariety=8.50` (`+1.00`), `factualConsistency=8.00` (`+1.75`), `overallCoherence=7.25` (`+1.00`).
+  - Of the `9` targeted visual beats, `8/9` (`0:0, 0:20, 1:16, 2:0, 2:27, 3:21, 3:23, 3:44`), plus `0:30` and `3:32`, cleared cleanly; `0:19` remains flagged for Veo bottom-right axis pseudo-text (`"Beatting"` / `"Editiel Card"`), alongside untouched non-targeted items (`1:0`, `1:4`, `1:5`, `1:15`, `3:4`, `3:7`, `3:34`, `3:41`, `3:42`).
+- **11-Frame PNG Visual Inspection (`2026-12-22_20-45-24/output-r1.mp4`):**
+  - Verified clean: `0:0` waves (zero `'EDINE'` box), `0:20` pump intake/outlet arrow direction corrected UP into dike & out to sea, `0:30` (`"The polder's trade"` all 3 rows settled opaque), `1:16` dark slate-blue floodwater (zero molten lava), `2:0` clean 1950s drafting room (zero pseudo-text), `2:27` architectural field-diagram watercolor style, `3:21` Maeslantkering sunk/sealed across channel, `3:23` & `3:44` Oosterscheldekering gates lowered & sealed, and `3:32` locked to warm-ivory `'light'` skin.
+  - Remaining visible defect caught on `0:19`: clean brick pump house animation except Veo rendered synthetic black L-axis + `"Beatting / Editiel Card"` text in lower-right white corner.
+
 ---
 
 ## 5. Verification Evidence (Post-Final Code Edit, `$0.00`)
 
-All commands below ran cleanly after the final code edit in `D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio`:
+All commands below ran cleanly after the final TypeScript code edit in `D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio`:
 - `npm run typecheck` (`tsc --noEmit`) -> **passed (`0` errors)**
 - `npm run lint` (`eslint .`) -> **passed (`0` errors)**
 - `npm run build` (`tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json`) -> **passed (`0` errors)**
 - `npx tsc --noEmit --strict --target ES2022 --module commonjs --moduleResolution node --esModuleInterop --resolveJsonModule --skipLibCheck --baseUrl . scripts/benchmark-explainer.ts` -> **passed (`0` errors)**
-- Targeted Vitest + Chromium `render-qa` suites (`src/llm/`, `src/motion-diagrams/`, `src/remotion/`, `src/media/stt-migration.test.ts`, `src/agents/visual-director/`, `src/agents/asset-router/`, `src/agents/repair-controller/`, `src/agents/script-review/`, `src/agents/video-intelligence/`, `src/run-pipeline/cost-estimate.test.ts`, `src/run-pipeline/path-b-explainer.test.ts`, `src/agents/prompt-goldens.test.ts`, `src/channel-direction/prompt-neutrality.test.ts`) -> **46 files passed, 541 passed (541), 0 skipped** (includes Chromium `render-qa` `14/14` across all `5` `visualSkin`s).
-- **Channel-Literal Scan (`STATUS` Rule 4):** `0` code hits in non-test `studio/src/` (only existing doc comment on `src/llm/canary.ts`).
+- Targeted Vitest + Chromium `render-qa` suites (`src/motion-diagrams/`, `src/remotion/`, `src/agents/visual-director/`, `src/agents/repair-controller/`, `src/agents/asset-router/`, `src/run-pipeline/path-b-explainer.test.ts`) -> **7 files passed, 75 passed (75), 0 skipped** (includes Chromium `render-qa` `14/14` across all `5` `visualSkin`s + new regression tests for `resolveSkinMotionDiagramTheme` tone locking, `SequencedMatrixView` `progress=0.68` full-row settlement, and `noAudioRepair`/`targetBeatIds`).
 
 ---
 
@@ -181,5 +197,5 @@ All commands below ran cleanly after the final code edit in `D:/Study Material/7
 - **Held at `B2` Founder Watch Gate:** `B3` (`600s`) live run has **not** been started.
 - **Founder Review Targets:**
   - Polished `B1` (`600s`): [`output.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B1/2026-12-22_12-06-05/output.mp4) (`514.0s`)
-  - Polished `B2` (`600s`): [`output.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B2/2026-12-22_18-55-08/output.mp4) (`530.5s`)
-- **Next:** Once founder watches `B2` (`600s`) and either requests localized `--repair-existing` tweaks (`0:30` matrix row padding, `0:0`/`0:19`/`1:16`/`2:0`/`3:21`/`3:23`/`3:44`) or approves moving on, proceed to `B3` (`600s`).
+  - Latest Repaired `B2` (`600s`): [`output-r1.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B2/2026-12-22_20-45-24/output-r1.mp4) (`530.5s`)
+- **Next:** Wait for founder confirmation on `B2` (`output-r1.mp4`) before starting `B3` (`600s`).

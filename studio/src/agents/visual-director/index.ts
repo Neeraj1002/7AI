@@ -12,6 +12,7 @@ import {
   buildMotionDiagramPromptSpec,
   DetailLoupeSpecSchema,
   MotionDiagramSpecSchema,
+  resolveStudioVisualSkin,
   summarizeMotionDiagram,
   validateDetailLoupeLayout,
   validateMotionDiagramLayout,
@@ -360,6 +361,7 @@ function resolveStrategyAndNormalizeBeat(params: {
   seenDiagramFingerprints?: Set<string>;
   emittedCardsSummary: string[];
   stylePrompt?: string | null;
+  visualSkin?: string | null;
 }): VisualPlanBeat {
   const { raw, beatId, chapterIndex, isGlobalFirstBeat } = params;
   let strategy: VisualStrategy = raw.visualStrategy;
@@ -406,7 +408,10 @@ function resolveStrategyAndNormalizeBeat(params: {
       if (checked.droppedCameraFocusReason) {
         console.warn(`[visual-director] ${beatId} cameraFocus dropped: ${checked.droppedCameraFocusReason}`);
       }
-      const diagram = checked.diagram;
+      const diagram: MotionDiagramSpec = {
+        ...checked.diagram,
+        tone: resolveStudioVisualSkin(params.visualSkin).baseTone,
+      };
       const layout = checked.layout;
       const fp = diagramFingerprint(diagram);
       const seenDiagrams = params.seenDiagramFingerprints ?? params.seenCardFingerprints;
@@ -699,7 +704,10 @@ export function buildStubVisualPlan(params: PlanVisualsParams): PlanVisualsResul
           format: 'long',
           durationSeconds: estimatedDurationSec,
         });
-        stubMotionDiagram = checkedStub.diagram;
+        stubMotionDiagram = {
+          ...checkedStub.diagram,
+          tone: resolveStudioVisualSkin(config.visualSkin).baseTone,
+        };
         if (!checkedStub.layout.ok) {
           stubMotionDiagram = undefined;
           visualStrategy = 'ai-still';
@@ -1009,6 +1017,7 @@ export async function planVisualsForBible(
           seenDiagramFingerprints,
           emittedCardsSummary,
           stylePrompt: config.visualStylePrompt,
+          visualSkin: config.visualSkin,
         });
         chapterBeats.push(beat);
         allBeats.push(beat);
@@ -1077,26 +1086,29 @@ export async function repairMotionDiagramBeat(
   params: {
     beat: VisualPlanBeat;
     fixGuidance: string;
+    visualSkin?: string | null;
     stub?: boolean;
     retryGuard?: RetryGuard;
   },
   complete: typeof callLLM = callLLM,
 ): Promise<RepairMotionDiagramResult> {
+  const lockedTone = resolveStudioVisualSkin(params.visualSkin).baseTone;
   if (params.stub) {
     const parsed = params.beat.motionDiagram
       ? MotionDiagramSpecSchema.safeParse(params.beat.motionDiagram)
       : null;
     if (parsed?.success) {
-      const layout = validateMotionDiagramLayout(parsed.data, {
+      const normalized = { ...parsed.data, tone: lockedTone };
+      const layout = validateMotionDiagramLayout(normalized, {
         format: 'long',
         durationSeconds: params.beat.estimatedDurationSec,
       });
       if (layout.ok) {
         return {
           ok: true,
-          motionDiagram: parsed.data as unknown as Record<string, unknown>,
+          motionDiagram: normalized as unknown as Record<string, unknown>,
           costUsd: 0,
-          summary: `stub-verified ${parsed.data.kind} (${params.fixGuidance.slice(0, 60)})`,
+          summary: `stub-verified ${normalized.kind} (${params.fixGuidance.slice(0, 60)})`,
         };
       }
     }
@@ -1132,17 +1144,18 @@ export async function repairMotionDiagramBeat(
     if (!specRes.success) {
       return { ok: false, reason: specRes.error.message, costUsd };
     }
-    const layout = validateMotionDiagramLayout(specRes.data, {
+    const normalizedSpec: MotionDiagramSpec = { ...specRes.data, tone: lockedTone };
+    const layout = validateMotionDiagramLayout(normalizedSpec, {
       format: 'long',
       durationSeconds: params.beat.estimatedDurationSec,
     });
     if (!layout.ok) {
       return { ok: false, reason: layout.reason, costUsd };
     }
-    const summary = summarizeMotionDiagram(specRes.data);
+    const summary = summarizeMotionDiagram(normalizedSpec);
     return {
       ok: true,
-      motionDiagram: specRes.data as unknown as Record<string, unknown>,
+      motionDiagram: normalizedSpec as unknown as Record<string, unknown>,
       costUsd,
       summary: `re-directed ${summary.kind}: ${summary.summary}`,
     };

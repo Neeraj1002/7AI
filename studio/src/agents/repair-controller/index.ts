@@ -108,6 +108,8 @@ export type AudioRepairFn = (params: {
 export type SurgicalRepairConfig = {
   maxRepairLoops?: number;
   maxRepairShotFraction?: number;
+  noAudioRepair?: boolean;
+  targetBeatIds?: string[];
   maxRunCostUsd: number;
   priorSpentUsd?: number;
   initialRenderResult?: RenderAndCritiqueResult;
@@ -937,14 +939,25 @@ export async function runSurgicalRepairLoop(
     config.signal?.throwIfAborted();
     const beforeVerdict = currentCut.verdict;
     const beforeScore = scoreCriticVerdict(beforeVerdict);
-    const blockingDefects = beforeVerdict.defects.filter((d) => d.severity === 'blocking');
+    const beats = workingBible.visualPlan?.beats ?? [];
+    const totalBeats = beats.length;
+    const rawBlocking = beforeVerdict.defects.filter((d) => d.severity === 'blocking');
+    const afterAudioFilter = config.noAudioRepair
+      ? rawBlocking.filter((d) => d.repairTarget !== 'audio_line')
+      : rawBlocking;
+    const allowedBeats =
+      config.targetBeatIds && config.targetBeatIds.length > 0 ? new Set(config.targetBeatIds) : null;
+    const blockingDefects = allowedBeats
+      ? afterAudioFilter.filter((d) => {
+          const mappedIdx = resolveBeatIndexForDefect(d, beats, currentCut.sceneMapping);
+          const mappedId = mappedIdx >= 0 ? beats[mappedIdx]?.beatId : undefined;
+          return Boolean((d.beatId && allowedBeats.has(d.beatId)) || (mappedId && allowedBeats.has(mappedId)));
+        })
+      : afterAudioFilter;
 
     if (blockingDefects.length === 0) {
       return finalize(roundsCompleted > 0 ? 'repaired_and_passed' : 'passed');
     }
-
-    const beats = workingBible.visualPlan?.beats ?? [];
-    const totalBeats = beats.length;
 
     // 1. Escalate cleanly if systemic script/architecture rewrite is required.
     const hasScriptRewrite =
@@ -1214,7 +1227,12 @@ export async function runSurgicalRepairLoop(
           actionSummaries.push(`downgrade motion_diagram->ai-still:${beatId} (repeated defect)`);
         } else {
           const repairFn = config.repairMotionDiagramFn ?? repairMotionDiagramBeat;
-          const diagRes = await repairFn({ beat, fixGuidance: guidance, stub });
+          const diagRes = await repairFn({
+            beat,
+            fixGuidance: guidance,
+            visualSkin: candidateBible.channelProfile.visual?.visualSkin,
+            stub,
+          });
           const diagCost = stub ? 0 : roundUsd(diagRes.costUsd);
           roundDeltaCostUsd = roundUsd(roundDeltaCostUsd + diagCost);
           totalSpentUsd = roundUsd(totalSpentUsd + diagCost);

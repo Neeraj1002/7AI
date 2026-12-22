@@ -1182,4 +1182,85 @@ describe('Surgical Self-Healing Loop (P3-T2)', () => {
     expect(resStillTarget.bible.visualPlan?.beats[4].visualStrategy).toBe('editorial-card');
     expect(resStillTarget.history[0].action).toContain('regen over_still:0:4');
   });
+
+  it('respects noAudioRepair and targetBeatIds during targeted single-pass repair', async () => {
+    const { bible, dir, tmpDir } = await (async () => {
+      const base = make20BeatBible();
+      const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'rc-targeted-'));
+      const png = path.join(tmp, 'fixed.png');
+      await fs.writeFile(png, Buffer.from('PNG'));
+      return { bible: base.bible, dir: png, tmpDir: tmp };
+    })();
+    try {
+
+    const generateStillsFn = vi.fn(async (p: { scenePrompts: string[] }) => ({
+      imagePaths: p.scenePrompts.map(() => dir),
+      promptIndexes: p.scenePrompts.map((_, i) => i),
+      provider: 'openai' as const,
+      model: 'gpt-image-2.5-flare-2026-09-08',
+      costUsd: '0.010000',
+    }));
+    const repairAudioFn = vi.fn();
+    const renderAndCritiqueFn = vi.fn(async (): Promise<RenderAndCritiqueResult> => ({
+      mp4Path: '/tmp/out-targeted-r1.mp4',
+      verdict: makePassVerdict(9),
+      criticCostUsd: 0.02,
+    }));
+
+    const res = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRepairLoops: 1,
+      noAudioRepair: true,
+      targetBeatIds: ['0:4'],
+      maxRunCostUsd: 0.8,
+      priorSpentUsd: 0,
+      repairAudioFn,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-targeted-r0.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Audio + two visuals flagged.',
+          defects: [
+            {
+              beatId: '0:1',
+              chapterIndex: 0,
+              timestampSec: 4,
+              category: 'narration_mispronunciation',
+              severity: 'blocking',
+              repairTarget: 'audio_line',
+              detail: 'Audio line mispronounced.',
+            },
+            {
+              beatId: '0:2',
+              chapterIndex: 0,
+              timestampSec: 8,
+              category: 'visual_physics_error',
+              severity: 'blocking',
+              repairTarget: 'still',
+              detail: 'Unselected beat still.',
+            },
+            {
+              beatId: '0:4',
+              chapterIndex: 0,
+              timestampSec: 16,
+              category: 'visual_physics_error',
+              severity: 'blocking',
+              repairTarget: 'still',
+              detail: 'Selected beat still.',
+              fixGuidance: 'Fix 0:4 cleanly.',
+            },
+          ],
+          evaluatedAt: '2026-12-22T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn: vi.fn() },
+    });
+
+    expect(repairAudioFn).not.toHaveBeenCalled();
+    expect(generateStillsFn).toHaveBeenCalledTimes(1);
+    expect(res.touchedBeatIds).toEqual(['0:4']);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

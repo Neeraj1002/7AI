@@ -26,6 +26,7 @@ import { resolveCardCompositeMode, type EditorialCardSpec } from '../editorial-c
 import {
   DetailLoupeSpecSchema,
   MotionDiagramSpecSchema,
+  resolveStudioVisualSkin,
   summarizeMotionDiagram,
   validateDetailLoupeLayout,
   validateMotionDiagramWithFallback,
@@ -1234,7 +1235,8 @@ async function buildAndRenderFromBible(params: {
         format: 'long',
         durationSeconds: Math.max(1.5, item.endSec - item.startSec),
       });
-      motionDiagram = checked.diagram;
+      const lockedTone = resolveStudioVisualSkin(params.visualSkin).baseTone;
+      motionDiagram = { ...checked.diagram, tone: lockedTone };
       if (checked.layout.ok && checked.layout.resolvedAdjustments.length > 0) {
         motionDiagramAdjustments = checked.layout.resolvedAdjustments;
       }
@@ -1443,7 +1445,7 @@ async function buildAndRenderFromBible(params: {
     ...(sfxCuesForRender.length > 0 && { sfxCues: sfxCuesForRender }),
     speechWords: validatedWords,
     palette: params.palette ?? undefined,
-    visualSkin: params.visualSkin ?? undefined,
+    visualSkin: params.visualSkin ?? resolveStudioVisualSkin(params.visualSkin).key,
     captions: { enabled: false, cues: srtCues },
     signal: params.signal,
     onProgress: (p) => {
