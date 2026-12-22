@@ -792,10 +792,20 @@ function hasBackgroundStillMismatchDefect(defects: MultimodalCriticDefect[]): bo
   );
 }
 
+function describeVisualEraCue(dateText?: string): string {
+  const m = (dateText ?? '').match(/\b(1[89]\d{2}|20\d{2})\b/);
+  if (!m) return 'historical architectural engineering scene matching the chapter era';
+  const year = Number(m[1]);
+  if (year < 1900) return '19th-century engineering infrastructure and period architecture';
+  if (year < 1935) return 'early-20th-century industrial engineering and period construction';
+  if (year < 1980) return 'mid-20th-century civil infrastructure and period engineering attire';
+  return 'early-21st-century modern heavy-civil tunneling and portal architecture';
+}
+
 function buildOverStillAnchorSuffix(card: EditorialCardSpec): string {
   if (card.kind !== 'place-date-lower-third') return '';
-  const parts = [card.place, card.date].filter(Boolean);
-  return parts.length > 0 ? ` Must depict period-accurate scene for ${parts.join(' — ')}.` : '';
+  const eraCue = describeVisualEraCue(card.date);
+  return ` Visually depict ${eraCue}; keep bottom-left area clean negative space with zero text, plaques, signage, or lower-third banners.`;
 }
 
 function estimateMediaRepairCostUsd(params: {

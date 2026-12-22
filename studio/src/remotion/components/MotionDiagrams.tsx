@@ -206,7 +206,8 @@ const IsoBlockSvg: React.FC<{
   strokeHex: string;
   fillAlpha: number;
   strokeWidth?: number;
-}> = ({ x, y, width, height, depth = 16, fillHex, strokeHex, fillAlpha, strokeWidth = 2 }) => {
+  opaqueBgHex?: string;
+}> = ({ x, y, width, height, depth = 16, fillHex, strokeHex, fillAlpha, strokeWidth = 2, opaqueBgHex }) => {
   const dx = depth;
   const dy = Math.round(depth * 0.65);
   const clampedX = clamp(x, 0, W);
@@ -219,6 +220,13 @@ const IsoBlockSvg: React.FC<{
 
   return (
     <g data-shape="iso-block">
+      {opaqueBgHex && (
+        <>
+          <polygon points={topPts} fill={opaqueBgHex} />
+          <polygon points={sidePts} fill={opaqueBgHex} />
+          <rect x={clampedX} y={clampedY} width={clampedW} height={clampedH} rx={4} fill={opaqueBgHex} />
+        </>
+      )}
       <polygon
         points={topPts}
         fill={hexToRgba(fillHex, clamp(fillAlpha * 0.72, 0.12, 0.9))}
@@ -283,21 +291,21 @@ const ChamberAndBarrierSvg: React.FC<{
 }> = ({ diagram, progress, theme, skin, adjustments, scaleX, scaleY }) => {
   const adjMap = new Map((adjustments ?? []).map((a) => [a.targetId, a]));
 
-  const renderZone = (z: ChamberZone) => {
+  const hasFlowsOrBarriers =
+    (diagram.flows?.length ?? 0) > 0 ||
+    (diagram.barriers?.length ?? 0) > 0 ||
+    (diagram.levels?.length ?? 0) > 0;
+
+  const renderZoneBase = (z: ChamberZone) => {
     const color = theme.semantic[z.tone];
     const fillAlpha = z.tone === 'structure' ? 0.85 : z.tone === 'substrate' ? 0.45 : 0.22;
     if (z.rect) {
-      const cx = z.rect.x + z.rect.w / 2;
-      const cy = z.rect.y + Math.min(z.rect.h / 2, 34);
       const isIso = z.shape === 'iso-block';
-      const hlT = z.highlightSweep ? windowProgress(progress, 0.18, 0.56) : 0;
-      const hlW = z.label ? Math.min(z.rect.w - 24, z.label.length * 13 + 22) : 0;
       const stamp = z.stampBadge ? springStampMetrics(progress, 0.62) : null;
-      const zonePillW = z.label ? Math.min(Math.max(40, z.rect.w - 8), z.label.length * 13 + 22) : 0;
       const hatchId =
         z.tone === 'structure' || z.tone === 'substrate' ? `md-hatch-${z.tone}` : null;
       return (
-        <g key={`zone-${z.id}`}>
+        <g key={`zone-base-${z.id}`}>
           {isIso ? (
             <IsoBlockSvg
               x={z.rect.x}
@@ -332,42 +340,6 @@ const ChamberAndBarrierSvg: React.FC<{
               pointerEvents="none"
               data-zone-hatch={z.tone}
             />
-          )}
-          {z.label && z.tone === 'structure' && zonePillW > 0 && (
-            <rect
-              x={cx - zonePillW / 2}
-              y={cy - 14}
-              width={zonePillW}
-              height={28}
-              rx={5}
-              fill={hexToRgba(theme.palette.bg, 0.92)}
-              data-zone-label-pill={z.id}
-            />
-          )}
-          {z.highlightSweep && hlW > 0 && (
-            <rect
-              x={cx - hlW / 2}
-              y={cy - 13}
-              width={hlW * hlT}
-              height={26}
-              rx={6}
-              fill={hexToRgba(skin.highlightHex, skin.highlightAlpha)}
-              data-highlight-sweep={hlT.toFixed(2)}
-            />
-          )}
-          {z.label && (
-            <text
-              x={cx}
-              y={cy}
-              textAnchor="middle"
-              dominantBaseline="middle"
-              fill={theme.palette.text}
-              fontSize={20}
-              fontWeight={800}
-              fontFamily={SANS_FONT}
-            >
-              {z.label}
-            </text>
           )}
           {z.stampBadge && stamp && stamp.opacity > 0.01 && (
             <g
@@ -406,11 +378,64 @@ const ChamberAndBarrierSvg: React.FC<{
     const pts = (z.polygon ?? []).map(([px, py]) => `${clamp(px, 0, W)},${clamp(py, 0, H)}`).join(' ');
     const hatchId = z.tone === 'structure' || z.tone === 'substrate' ? `md-hatch-${z.tone}` : null;
     return (
-      <g key={`zone-${z.id}`}>
+      <g key={`zone-base-${z.id}`}>
         <polygon points={pts} fill={hexToRgba(color, fillAlpha)} stroke={color} strokeWidth={2} />
         {hatchId && (
           <polygon points={pts} fill={`url(#${hatchId})`} pointerEvents="none" data-zone-hatch={z.tone} />
         )}
+      </g>
+    );
+  };
+
+  const renderZoneLabel = (z: ChamberZone) => {
+    if (!z.rect || !z.label) return null;
+    const isThin = z.rect.h < 32;
+    const cx = z.rect.x + z.rect.w / 2;
+    const cy = isThin
+      ? z.rect.y < 36
+        ? clamp(z.rect.y + z.rect.h + 16, 18, H - 18)
+        : clamp(z.rect.y - 16, 18, H - 18)
+      : z.rect.y + Math.min(z.rect.h / 2, 34);
+    const hlT = z.highlightSweep ? windowProgress(progress, 0.18, 0.56) : 0;
+    const hlW = Math.min(Math.max(40, z.rect.w - 24), z.label.length * 13 + 22);
+    const zonePillW = Math.min(Math.max(40, z.rect.w - 8), z.label.length * 13 + 22);
+    const needsPill = z.tone === 'structure' || isThin || hasFlowsOrBarriers;
+    return (
+      <g key={`zone-label-${z.id}`}>
+        {needsPill && zonePillW > 0 && (
+          <rect
+            x={clamp(cx - zonePillW / 2, 6, W - zonePillW - 6)}
+            y={cy - 14}
+            width={zonePillW}
+            height={28}
+            rx={5}
+            fill={hexToRgba(theme.palette.bg, 0.92)}
+            data-zone-label-pill={z.id}
+          />
+        )}
+        {z.highlightSweep && z.tone !== 'structure' && hlW > 0 && (
+          <rect
+            x={clamp(cx - hlW / 2, 6, W - hlW - 6)}
+            y={cy - 13}
+            width={hlW * hlT}
+            height={26}
+            rx={6}
+            fill={hexToRgba(skin.highlightHex, skin.highlightAlpha)}
+            data-highlight-sweep={hlT.toFixed(2)}
+          />
+        )}
+        <text
+          x={cx}
+          y={cy}
+          textAnchor="middle"
+          dominantBaseline="middle"
+          fill={theme.palette.text}
+          fontSize={20}
+          fontWeight={800}
+          fontFamily={SANS_FONT}
+        >
+          {z.label}
+        </text>
       </g>
     );
   };
@@ -509,10 +534,9 @@ const ChamberAndBarrierSvg: React.FC<{
     );
   };
 
-  const renderBarrier = (b: ChamberBarrier) => {
+  const computeBarrierState = (b: ChamberBarrier) => {
     const localT = windowProgress(progress, b.startAt, b.endAt);
     const val = b.motion === 'fixed' ? b.fromValue : b.fromValue + (b.toValue - b.fromValue) * localT;
-    const color = theme.semantic[b.tone];
     let transform = '';
     let dxPx = 0;
     let dyPx = 0;
@@ -525,11 +549,13 @@ const ChamberAndBarrierSvg: React.FC<{
       dxPx = -((1 - val) * shift);
       transform = `translate(${dxPx.toFixed(1)}, 0)`;
     } else if (b.motion === 'rotate') {
-      const deg = (val * 68).toFixed(1);
+      const maxDeg =
+        b.width > b.height * 4
+          ? Math.min(12, b.maxDegrees ?? 12)
+          : (b.maxDegrees ?? 68);
+      const deg = (val * maxDeg).toFixed(1);
       transform = `rotate(${deg} ${b.x + b.width / 2} ${b.y})`;
     }
-
-    const slats = b.slattedCount && b.slattedCount > 1 ? b.slattedCount : 0;
     const renderedTop = clamp(b.y + dyPx, 0, H);
     const renderedBottom = clamp(b.y + dyPx + b.height, 0, H);
     const labelY =
@@ -538,6 +564,13 @@ const ChamberAndBarrierSvg: React.FC<{
         : clamp(renderedTop - 18, 18, H - 20);
     const labelBoxW = b.label ? Math.min(190, Math.max(64, b.label.length * 10.5 + 16)) : 0;
     const labelCx = b.x + dxPx + b.width / 2;
+    return { val, transform, labelY, labelBoxW, labelCx };
+  };
+
+  const renderBarrierBody = (b: ChamberBarrier) => {
+    const color = theme.semantic[b.tone];
+    const { val, transform } = computeBarrierState(b);
+    const slats = b.slattedCount && b.slattedCount > 1 ? b.slattedCount : 0;
 
     return (
       <g key={`barrier-${b.id}`} data-barrier-id={b.id} data-barrier-val={val.toFixed(2)}>
@@ -568,30 +601,35 @@ const ChamberAndBarrierSvg: React.FC<{
               );
             })}
         </g>
-        {b.label && (
-          <g data-barrier-label={b.id} data-barrier-label-y={labelY.toFixed(1)}>
-            <rect
-              x={clamp(labelCx - labelBoxW / 2, 6, W - labelBoxW - 6)}
-              y={labelY - 12}
-              width={labelBoxW}
-              height={22}
-              rx={4}
-              fill={hexToRgba(theme.palette.bg, 0.9)}
-            />
-            <text
-              x={clamp(labelCx, labelBoxW / 2 + 6, W - labelBoxW / 2 - 6)}
-              y={labelY}
-              textAnchor="middle"
-              dominantBaseline="middle"
-              fill={theme.palette.text}
-              fontSize={16}
-              fontWeight={800}
-              fontFamily={SANS_FONT}
-            >
-              {b.label}
-            </text>
-          </g>
-        )}
+      </g>
+    );
+  };
+
+  const renderBarrierLabel = (b: ChamberBarrier) => {
+    if (!b.label) return null;
+    const { labelY, labelBoxW, labelCx } = computeBarrierState(b);
+    return (
+      <g key={`barrier-label-${b.id}`} data-barrier-label={b.id} data-barrier-label-y={labelY.toFixed(1)}>
+        <rect
+          x={clamp(labelCx - labelBoxW / 2, 6, W - labelBoxW - 6)}
+          y={labelY - 12}
+          width={labelBoxW}
+          height={22}
+          rx={4}
+          fill={hexToRgba(theme.palette.bg, 0.94)}
+        />
+        <text
+          x={clamp(labelCx, labelBoxW / 2 + 6, W - labelBoxW / 2 - 6)}
+          y={labelY}
+          textAnchor="middle"
+          dominantBaseline="middle"
+          fill={theme.palette.text}
+          fontSize={16}
+          fontWeight={800}
+          fontFamily={SANS_FONT}
+        >
+          {b.label}
+        </text>
       </g>
     );
   };
@@ -730,11 +768,13 @@ const ChamberAndBarrierSvg: React.FC<{
           <line x1="0" y1="0" x2="0" y2="12" stroke={theme.semantic.substrate} strokeWidth="1.5" strokeOpacity="0.26" />
         </pattern>
       </defs>
-      {diagram.zones.map(renderZone)}
+      {diagram.zones.map(renderZoneBase)}
       {(diagram.levels ?? []).map(renderLevel)}
-      {(diagram.barriers ?? []).map(renderBarrier)}
+      {(diagram.barriers ?? []).map(renderBarrierBody)}
       {(diagram.flows ?? []).map(renderFlow)}
       {(diagram.rotors ?? []).map(renderRotor)}
+      {diagram.zones.map(renderZoneLabel)}
+      {(diagram.barriers ?? []).map(renderBarrierLabel)}
       {(diagram.callouts ?? []).map((c, idx) => {
         const cColor = c.tone ? theme.semantic[c.tone] : theme.palette.text;
         const boxW = Math.min(260, Math.max(96, c.text.length * 11 + 26));
@@ -1031,6 +1071,7 @@ const SystemFlowSvg: React.FC<{
                 strokeHex={borderColor}
                 fillAlpha={activeState && activeState !== 'normal' ? 0.24 : 0.92}
                 strokeWidth={activeState && activeState !== 'normal' ? 3.5 : 2}
+                opaqueBgHex={theme.palette.surface}
               />
             ) : (
               <rect
@@ -1427,7 +1468,7 @@ const CorridorMotionSvg: React.FC<{
         const isHoriz = lane.orientation === 'horizontal';
         const hasEdgeLabels = Boolean(lane.startEdgeLabel || lane.endEdgeLabel);
         const horizPad = hasEdgeLabels ? 135 : 60;
-        const vertPad = hasEdgeLabels ? 58 : 45;
+        const vertPad = hasEdgeLabels ? 72 : 45;
         const laneW = isHoriz ? W - horizPad * 2 : lane.widthFraction * W;
         const laneH = isHoriz ? lane.widthFraction * laneAreaH : laneAreaH - vertPad * 2;
         const laneX = isHoriz ? horizPad : lane.centerFraction * W - laneW / 2;
@@ -1437,6 +1478,11 @@ const CorridorMotionSvg: React.FC<{
           (b) => (b.laneId ?? diagram.lanes[0]?.id) === lane.id,
         );
         const laneBodies = diagram.bodies.filter((b) => b.laneId === lane.id);
+        const laneLabelY = isHoriz
+          ? Math.max(22, laneY - 16)
+          : lane.startEdgeLabel
+            ? Math.max(22, laneY - 46)
+            : Math.max(22, laneY - 18);
 
         return (
           <g key={`lane-${lane.id}`}>
@@ -1453,8 +1499,9 @@ const CorridorMotionSvg: React.FC<{
             {lane.label && (
               <text
                 x={laneX + laneW / 2}
-                y={Math.max(24, laneY - 16)}
+                y={laneLabelY}
                 textAnchor="middle"
+                dominantBaseline="middle"
                 fill={theme.palette.text}
                 fontSize={18}
                 fontWeight={800}

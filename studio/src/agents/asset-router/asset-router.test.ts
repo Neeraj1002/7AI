@@ -557,4 +557,58 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
     expect(res.shotAssets[1].strategy).toBe('ai-still');
     expect(res.shotAssets[1].downgradeReason).toContain('motion_diagram_layout_invalid');
   });
+
+  it('strips lower-third/slate/naming/built/quoted banner phrases from over-still editorial-card background prompts', async () => {
+    const dir = await makeTempDir('ar-over-still-strip-');
+    const bible = makeBibleWithVisualPlan();
+    bible.visualPlan!.beats = [
+      {
+        beatId: '3:7',
+        chapterIndex: 0,
+        clauseText: 'They completed the deep interceptor in 1975.',
+        spokenAnchor: 'completed the deep interceptor',
+        visualStrategy: 'editorial-card',
+        cameraIntent: 'none',
+        transitionOut: 'cut',
+        estimatedDurationSec: 4.5,
+        cardSpec: {
+          kind: 'place-date-lower-third',
+          place: 'Emisor Central',
+          date: 'Completed 1975',
+          position: 'bottom',
+        },
+        stillPrompt:
+          'Ivory-and-slate lower-third slate over a quiet tunnel portal elevation, naming a drainage tunnel and its completion year, built 1975 with "Emisor Central — 1975", with wide clean margins.',
+      },
+    ];
+
+    const generateStillsFn = vi.fn(async (params: { scenePrompts: string[] }) => {
+      const p = path.join(dir, 'over-still-clean.png');
+      await fs.writeFile(p, Buffer.from('PNG_CLEAN'));
+      expect(params.scenePrompts[0]).not.toMatch(/\blower[- ]third slate\b/i);
+      expect(params.scenePrompts[0]).not.toMatch(/\bnaming a drainage\b/i);
+      expect(params.scenePrompts[0]).not.toMatch(/\bbuilt 1975\b/i);
+      expect(params.scenePrompts[0]).not.toContain('"Emisor Central — 1975"');
+      expect(params.scenePrompts[0]).toContain(
+        'no lower-third banners, no text labels, no captions anywhere in the illustration, keep bottom-left area clean negative space',
+      );
+      expect(params.scenePrompts[0]).toContain('Ivory-and-slate');
+      return {
+        imagePaths: [p],
+        promptIndexes: [0],
+        provider: 'openai' as const,
+        model: 'gpt-image-2.5-flare-2026-09-08',
+        costUsd: '0.013000',
+      };
+    });
+
+    const res = await resolveAssetsForVisualPlan(bible, {
+      videoCacheDir: path.join(dir, 'vcache'),
+      stillsCacheDir: path.join(dir, 'scache'),
+      generateStillsFn,
+    });
+
+    expect(generateStillsFn).toHaveBeenCalledTimes(1);
+    expect(res.shotAssets[0].strategy).toBe('editorial-card');
+  });
 });

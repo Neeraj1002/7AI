@@ -1099,7 +1099,9 @@ describe('Surgical Self-Healing Loop (P3-T2)', () => {
     const generateStillsFn = vi.fn(async (params: GenerateStillsParams): Promise<GeneratedStillsResult> => {
       const p = path.join(tmpDir, 'repaired-1953-dike.png');
       await fs.writeFile(p, Buffer.from('repaired-1953'));
-      expect(params.scenePrompts[0]).toContain('North Sea coast — 1953');
+      expect(params.scenePrompts[0]).toContain('mid-20th-century');
+      expect(params.scenePrompts[0]).toContain('bottom-left area clean negative space');
+      expect(params.scenePrompts[0]).not.toContain('North Sea coast — 1953');
       expect(params.repairNonces?.[0]).toBeTruthy();
       return {
         imagePaths: [p],

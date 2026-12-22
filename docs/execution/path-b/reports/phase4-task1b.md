@@ -25,11 +25,13 @@
 
 ## 2. Changes Implemented
 
-- **Modified (4 production files + 4 test files):**
-  - [`studio/src/agents/asset-router/index.ts`](file:///D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio/src/agents/asset-router/index.ts) & [`asset-router.test.ts`](file:///D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio/src/agents/asset-router/asset-router.test.ts) — Added `ILLUSTRATED_STYLE_LOCK_RULE` and `ILLUSTRATED_NEGATIVE_ADDON` gated by `isPurelyIllustratedStyle(stylePrompt)`.
-  - [`studio/src/agents/repair-controller/index.ts`](file:///D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio/src/agents/repair-controller/index.ts) & [`repair-controller.test.ts`](file:///D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio/src/agents/repair-controller/repair-controller.test.ts) — Preserved `editorial-card` on `over-still` beats during `still` repair and routed era/visual-anachronism `card` defects on `over-still` cards to regenerate the background still with `place`/`date` anchoring + updated `estimateMediaRepairCostUsd`.
+- **Modified (11 files: 5 production files + 4 test files earlier, plus systemic overlap fixes across 6 production files + 3 test files + prompt rule):**
+  - [`studio/src/agents/asset-router/index.ts`](file:///D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio/src/agents/asset-router/index.ts) & [`asset-router.test.ts`](file:///D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio/src/agents/asset-router/asset-router.test.ts) — Added `ILLUSTRATED_STYLE_LOCK_RULE` / `ILLUSTRATED_NEGATIVE_ADDON` gated by `isPurelyIllustratedStyle(stylePrompt)`, plus `sanitizeOverStillBackgroundPrompt` + `OVER_STILL_CLEAN_RULE` on `over-still` editorial cards (stripping `"lower-third"`, `"slate"`, `"naming the ..."`, `"built ..."`, and quoted banners while preserving clean bottom-left negative space).
+  - [`studio/src/agents/repair-controller/index.ts`](file:///D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio/src/agents/repair-controller/index.ts) & [`repair-controller.test.ts`](file:///D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio/src/agents/repair-controller/repair-controller.test.ts) — Preserved `editorial-card` on `over-still` beats during `still` repair, routed era/anachronism `card` defects on `over-still` cards to regenerate ONLY the background still, and updated `buildOverStillAnchorSuffix` to emit visual era cues + clean bottom-left negative space without literal title/date strings.
   - [`studio/src/agents/script-review/numbers.ts`](file:///D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio/src/agents/script-review/numbers.ts) & [`numbers.test.ts`](file:///D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio/src/agents/script-review/numbers.test.ts) — Normalized `a/one/per/past/last century|decade` (`100`/`10`) and exempted temporal `past/last century|decade` spans from false `SR-8` hedge flags.
   - [`studio/src/agents/visual-director/index.ts`](file:///D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio/src/agents/visual-director/index.ts) & [`visual-director.test.ts`](file:///D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio/src/agents/visual-director/visual-director.test.ts) — Added `splitChapterTextForVisualBatch` (`maxWords = 195` on sentence boundaries when `> 210` words) for `600s` chapters with rolling `ContinuityBible` and sequential `beatId` preservation.
+  - [`studio/src/motion-diagrams/types.ts`](file:///D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio/src/motion-diagrams/types.ts), [`studio/src/remotion/components/MotionDiagrams.tsx`](file:///D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio/src/remotion/components/MotionDiagrams.tsx), [`studio/src/motion-diagrams/layout.ts`](file:///D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio/src/motion-diagrams/layout.ts), [`motion-diagrams.test.ts`](file:///D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio/src/motion-diagrams/motion-diagrams.test.ts), & [`motion-diagrams-render.test.tsx`](file:///D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio/src/remotion/components/motion-diagrams-render.test.tsx) — Added optional `maxDegrees` on `ChamberBarrierSchema` and capped wide horizontal beams (`width > height * 4`) to `<= 12°`; fixed vertical `corridor-motion` `lane.label` vs `startEdgeLabel` collision (`vertPad = 72`); positioned thin `zone` labels (`h < 32`) above the bar with opaque paper pill and suppressed `highlightSweep` staining on `structure` pills; moved zone/barrier labels to the top SVG layer above `levels`/`barriers`/`flows`/`rotors`; added opaque `surface` base backing on `system-flow` `iso-block` nodes; aligned `corridor-motion` & SVG label projections 1:1 in `layout.ts`; checked all `labelEntries` against barrier/rotor sweeps across `[startAt..endAt]` and `structure` zones; and rejected `DetailLoupe` circles/labels overlapping diagram labels or barriers.
+  - [`studio/src/prompts/system-prompts.ts`](file:///D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio/src/prompts/system-prompts.ts) — Added Layer 2 `VisualDirector` rule forbidding duplicate-rate bars across different units on one `stat-chart`.
 
 ---
 
@@ -105,6 +107,18 @@ Before running `B1` (`600s`), verified both `AssetRouter` and `RepairController`
   - `2_29_sewer.png` (`348.5s`): `motion: "rotate"` tilts the `"Sewer"` bar steeply clockwise across the `"Sinking"` zone box, partially overlapping `"Sinking"` (flagged in Round 2 alongside `2:36`).
   - `3_10_card.png` (`419.5s`, **root cause spotted**): Background `gpt-image` still generated its own baked lower-third banner (`"Túnel Emisor Oriente (TEO) / Built 2008 – 2019"`) because `stillPrompt` included `"lower-third slate ... naming the Túnel Emisor Oriente"`, causing Remotion's real `place-date-lower-third` card to double-stack over the baked graphic. (`AssetRouter` should strip `"lower-third"` card phrasing and forbid baked banners on `over-still` cards before a `$0.30` `--repair-existing` pass if desired.)
 
+### Polished `B1` (`output-r2` Checkpoint + Systemic Overlap Fixes) — `2026-12-22_12-06-05` & `2026-12-22_12-29-30`
+
+- **Active Polished B1 MP4:** `D:\Study Material\7AI-PATH_B_P4_T1B_BE\studio\data\benchmarks\B1\2026-12-22_12-06-05\output.mp4` (`514.0s`, `147` scenes, `60` motion diagrams, `8` `generative-video` clips (`48s` -> `32s` active clips after `r2` downgrades <= `54s`), `34` SFX cues)
+- **Copied `output-r2` checkpoint (`2026-12-22_08-45-20-r2-polish`) & incremental spend (`$0.3455` total):**
+  - Applied `$0.00` geometry/diagram/card fixes ONLY to `0:26` (`offsetPx=-28`), `0:28` (`offsetPx=-28`), `1:6` (threshold y/margin), `1:8` (separated `"City"` / `"Collapse"` + dropped overlapping `detailLoupe`), `1:29` (`stat-chart` -> equal-weight `split-compare`), `2:15` (raised `"Rail"`, lowered `slide-y` slabs, right-aligned `"Offset"`), `2:29` (`maxDegrees=8` + lowered `"Stable"`/`"Sinking"`), `3:22` (shifted `"Well"` pipe + flow to `x=241` clear of `"Clay"`/`"Aquifer"`), and `3:28` (separated `"Street"` from dropped block), while `MotionDiagrams.tsx` fixed `1:21`, `1:28`, `2:24`, `2:36`, and `2:37`.
+  - Regenerated ONLY the 2 `over-still` background stills (`3:7` and `3:10`) via `AssetRouter` for **`$0.0373`** (`stillsUsd=$0.037348`, zero baked text, open bottom-left negative space).
+  - Rendered `2026-12-22_12-06-05\output.mp4` via `--render-only` (`$0.0000`, `1,362s` wall time).
+  - Ran ONE chunked `MultimodalCritic` verification (`--from-stage video_review --no-repair --seconds 600`, `2026-12-22_12-29-30`, **`$0.3081`**):
+    - `8/8` deterministic checks **passed** (`-14.0 LUFS`, `-1.50 dBTP`, `0` audio holes, `audio_qa` passed, `technical_evidence` passed, `34` SFX cues, `8/8` `video_clip_pacing`).
+    - Chunked scores: `hookPull=7.88`, `visualNarrationSync=8.38`, `visualConsistency=9.13`, `motionQuality=8.75`, `cardLegibility=9.00`, `narrationProsody=9.00`, `musicSfxBalance=8.75`, `pacingVariety=8.50`, `factualConsistency=8.88`, `overallCoherence=8.63` (zero overlap or card-legibility blocking defects; sole reported blocking item was Chapter 3 chunk-head `audio_bleed` at chunk boundary `3:0`).
+  - Visually inspected all `16` extracted PNG tiles (`0:26`, `0:28`, `1:6`, `1:8`, `1:21`, `1:28`, `1:29`, `2:15`, `2:24`, `2:29`, `2:36`, `2:37`, `3:7`, `3:10`, `3:22`, `3:28`): every overlap, line bleed-through, steep beam rotation, and baked lower-third banner is resolved cleanly.
+
 ---
 
 ## 5. Verification Evidence (Post-Final Code Edit, `$0.00`)
@@ -112,17 +126,15 @@ Before running `B1` (`600s`), verified both `AssetRouter` and `RepairController`
 All commands below ran cleanly after the final code edit in `D:/Study Material/7AI-PATH_B_P4_T1B_BE/studio`:
 - `npm run typecheck` (`tsc --noEmit`) -> **passed (`0` errors)**
 - `npm run lint` (`eslint .`) -> **passed (`0` errors)**
-- `npm run build` (`tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json`) -> **passed**
-- `npx tsc --noEmit --strict --target ES2022 --module commonjs --moduleResolution node --esModuleInterop --resolveJsonModule --skipLibCheck --baseUrl . scripts/benchmark-explainer.ts` -> **passed**
-- `npx vitest run src/agents/asset-router/ src/agents/repair-controller/ src/agents/visual-director/ src/agents/script-review/ src/agents/video-intelligence/ src/remotion/ src/motion-diagrams/ src/run-pipeline/cost-estimate.test.ts src/run-pipeline/path-b-explainer.test.ts src/channel-direction/prompt-neutrality.test.ts src/agents/prompt-goldens.test.ts src/long-form/chapter-bounds.test.ts`:
-  - **Test Files:** `29 passed (29)`
-  - **Tests:** `271 passed (271)` (`0` skipped; includes Chromium `renderStill` `render-qa` across all 5 `visualSkin`s + `DetailLoupe` + `slide-y` barrier clamping)
-- **Channel-Literal Scan (`STATUS` Rule 4):** `0` hits in any file modified by this task (only pre-existing `studio/src/llm/canary.ts` NIYT reference).
+- `npm run build` (`tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json`) -> **passed (`0` errors)**
+- `npx tsc --noEmit --strict --target ES2022 --module commonjs --moduleResolution node --esModuleInterop --resolveJsonModule --skipLibCheck --baseUrl . scripts/benchmark-explainer.ts` -> **passed (`0` errors)**
+- Targeted Vitest + Chromium `render-qa` (`src/motion-diagrams/`, `src/remotion/`, `src/agents/asset-router/`, `src/agents/repair-controller/`, `src/agents/visual-director/`, `src/run-pipeline/path-b-explainer.test.ts`, `src/agents/prompt-goldens.test.ts`, `src/channel-direction/prompt-neutrality.test.ts`) -> **9 files passed (`77 passed (77)`, `0` skipped; includes Chromium `renderStill` across all 5 `visualSkin`s + regression tests for vertical `corridor-motion`, thin zone `h:4`, `barrier`-vs-`zone`/sweep collision, `DetailLoupe`-vs-barrier collision, `<= 12°` horizontal `rotate`, opaque `iso-block` backing, `over-still` banner stripping, and `buildOverStillAnchorSuffix`)**
+- **Channel-Literal Scan (`STATUS` Rule 4):** `0` hits in `src/motion-diagrams`, `src/remotion`, `src/agents/asset-router`, `src/agents/repair-controller`, `src/prompts`.
 
 ---
 
 ## 6. Pause Gate & Next Action
 
 - **Held at Founder Watch Gate:** `B2` and `B3` live `600s` runs have **not** been started.
-- **Recommended next step after founder watch of `output-r1.mp4` / `output-r2.mp4`:**
-  1. If approved as-is or after a targeted `--repair-existing` pass (`~$0.20–$0.40`, fixing `over-still` lower-third prompt sanitization for `3:10` and clamping `MotionDiagrams` `rotate` barrier travel for `2:29`/`2:36`), proceed to `B2` and `B3` (`600s`) and reuse `B1` (`600s`) MP4 for the Private YouTube `H1` upload check.
+- **Recommended next step after founder watch of [`output.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B1/2026-12-22_12-06-05/output.mp4):**
+  1. Once founder approves the polished `B1` (`600s`) cut (`2026-12-22_12-06-05/output.mp4`), proceed to `B2` and `B3` (`600s`) and reserve `B1` (`600s`) MP4 for the Private YouTube `H1` upload check.
