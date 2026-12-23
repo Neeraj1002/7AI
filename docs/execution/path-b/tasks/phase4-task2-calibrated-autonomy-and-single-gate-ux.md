@@ -2,13 +2,13 @@
 
 **Read `docs/execution/templates/TASK_TEMPLATE.md` in full before starting, then `app/AGENTS.md` and `docs/decisions/ADR_004_CHANNEL_MEMORY_AND_HYBRID_ORCHESTRATION.md`.** This file states only Phase 4 Task 2's specifics — the template governs everything else, so do not skip it.
 
-**Revision**: r2, 2026-12-18, added Testing Spend Lock requiring `$0.00` `--stub`/mocked verification and banning unnecessary live `600s` benchmark regenerations in `P4-T2`.  
-*(r1, 2026-12-11, first issue.)*
+**Revision**: r3, 2026-12-23, tightened `new-brief.tsx` to Path-B-only Long-Form Explainer defaults (removing Shorts `Type` default, `Format` chip wall, and `Visuals` switcher behind `Customize`), decoupled `P4-T3` (`Channel Settings + Profile Simplification`) and `P4-T4` (post-`B3` Path A backend retirement), and removed the `P4-T1` `B3` gate block on `$0.00` UX scaffolding per founder decision.  
+*(r2, 2026-12-18; r1, 2026-12-11, first issue.)*
 
 **Objective**: Deliver the differentiated autonomous creator experience envisioned for 7AI once `P4-T1` proves `600s` quality: (1) enable **Calibrated Single-Gate Autonomy** (automatically skipping `paused_angle` and routine `Gate 1` script stops when `ScriptCritic` passes with high confidence on a calibrated channel, leaving one clean final premiere approval or explicit opt-in), (2) extend `ContinuityBible` + `ChannelMemory` to support **cross-episode visual & conceptual continuity** across a channel's Explainer series, and (3) simplify `app/` (`New brief` + `Run detail`) to match an intelligent autonomous system rather than an operator cockpit.
 **Duration**: 4 to 5 days (full-stack `studio/` + `app/` engineer).
-**Depends On**: `P4-T1` (`3/3` `600s` Watch Scorecard PASS and `studio/` orchestrator integration).
-**Owning Component**: Orchestrator Gates (`studio/src/run-pipeline/`), Channel Memory (`studio/src/channel-memory/`), Expo App (`app/app/(app)/new-brief.tsx`, `run/[id].tsx`, `channel/[id]/profile.tsx`).
+**Depends On**: `P4-T1A` (`PR #229`) and `P4-T1B` (`PR #232`, `B1`+`B2` `600s` proven; live `B3` intentionally held until after `P4-T2` + Cost-Cutting PR).
+**Owning Component**: Orchestrator Gates (`studio/src/run-pipeline/`), Channel Memory (`studio/src/channel-memory/`), Expo App (`app/app/(app)/new-brief.tsx`, `run/[id].tsx`).
 **Success Criteria**:
 1. Channels calibrated with `autonomyMode: 'single_gate'` (explicit opt-in in `ChannelProfileData`, defaulting safely to `'standard'` for uncalibrated channels) run `Brief → Research → StoryArchitect ↔ Critic → VisualDirector → AssetRouter → Remotion → MultimodalCritic ↔ Repair → Gate 2` with **zero mid-run pauses** when deterministic + critic checks pass cleanly.
 2. `ChannelMemory` tracks recurring visual/schematic motifs and series entities across episodes so Episode #5 references/aligns visually with Episode #1 without manual style prompt re-typing.
@@ -32,9 +32,10 @@
     - Surface final video + Multimodal Critic scorecard + packaging at `Gate 2` for one-tap Publish approval.
 - [ ] **Cross-Episode Continuity (`studio/src/channel-memory/`):**
   - Extend `ChannelMemory` with `seriesVisualLexicon` (recurring physical system diagrams, map projection styling, color semantics, and visual motif callbacks across episodes) consumed by `VisualDirector` (`P2-T2`).
-- [ ] **Simplified `app/` UX (`app/app/(app)/new-brief.tsx`, `run/[id].tsx`):**
-  - Add an **"Autonomous Director (Default)"** streamlined brief mode on `new-brief.tsx` (1 box for topic/idea/links + target duration, collapsing format/voice/music/visual overrides behind an `"Advanced overrides"` drawer—preserving full backward compatibility for existing tests!).
-  - On `run/[id].tsx`, add a clean `"Production Intelligence"` summary card displaying `StoryArchitecture` hook/chapters, verified research citations count, Multimodal Critic 10-point scores, surgical repair telemetry (how many shots self-healed), and `ChannelMemory` takeaways applied.
+- [ ] **Simplified `app/` UX — Path-B-Only `New Brief` & `Run Detail` (`app/app/(app)/new-brief.tsx`, `run/[id].tsx`):**
+  - Default `new-brief.tsx` cleanly to **Path B Long-Form Explainer (`videoKind: 'long'`, `visualSource: 'hybrid'`)** instead of `'short'`: visible UI contains only (1) Channel selector, (2) *"What's the video about?"* brief box (with auto-detected source link chips), (3) Duration pills (`5 min` · `10 min` · `15 min`), and (4) inline live Cost Estimate + **`Create video`** button.
+  - Move secondary controls (`Format`, `Type`, `Voice`, `Background music` defaulted to `"By script mood"`, `Visuals` locked/defaulted to `'hybrid'`, and `Max spend` override) inside a collapsed **`"Customize this episode"`** drawer so creators start an episode in ~10 seconds without fighting legacy pickers. *(Channel Settings & Content Profile simplification lives in `P4-T3`; full backend Path A removal lives in `P4-T4`.)*
+  - On `run/[id].tsx`, add a clean `"Production Intelligence"` summary card (`ProductionIntelligenceCard.tsx`) displaying `StoryArchitecture` hook/chapters, verified research citations count, Multimodal Critic 10-point scores, surgical repair telemetry (how many shots self-healed), and `ChannelMemory` takeaways applied.
 - [ ] **Testing Spend Lock (Mandatory):** Verify `autonomyMode` (`'single_gate'` skip + fact-gap fallback), `seriesVisualLexicon` injection, `runs.get` projections, and all `app/` UI/component changes strictly with `--stub` / mocked pipeline tests (`$0.00`) plus at most `1` optional `180s` (or `--stub`) E2E integration run — **zero** new paid `600s` benchmark runs are permitted in `P4-T2`.
 - [ ] No channel-specific literal added to `studio/` or `app/` (`STATUS` rule 4).
 
@@ -116,8 +117,8 @@ cd ../studio && npx vitest run --root ../app
 
 ### Dependencies & Deliverables
 - **Depends On:** `P4-T1`.
-- **Deliverables:** Calibrated single-gate autonomy, cross-episode continuity in `ChannelMemory`, streamlined `app/` experience.
-- **Project Milestone:** Completes Path B 4-Phase Transformation; ready for founder decision in `docs/NORTH_STAR.md` to lift moratorium and expand to additional channels/formats.
+- **Deliverables:** Calibrated single-gate autonomy, cross-episode continuity in `ChannelMemory`, Path-B-only `New Brief` & `ProductionIntelligenceCard` on `Run Detail`.
+- **Unblocks:** `P4-T3` (Channel Settings & Memory UX), Cost-Cutting verification on `B3` (`600s`), and `P4-T4` (Path A legacy backend decommission).
 
 ### Links & References
 - [`app/AGENTS.md`](../../../../app/AGENTS.md)
