@@ -1341,4 +1341,88 @@ describe('Surgical Self-Healing Loop (P3-T2)', () => {
     expect(res.history[0].action).toContain('escalate ai-still->motion-diagram:0:2');
     expect(res.history[0].action).toContain('escalate ai-still->motion-diagram:0:5');
   });
+
+  it('clamps chamber-and-barrier slide fromValue to toValue at $0.00 when Critic flags a hovering gap before sealing', async () => {
+    const { bible } = make20BeatBible();
+    bible.visualPlan!.beats[2] = {
+      beatId: '0:2',
+      chapterIndex: 0,
+      clauseText: 'Gate stays sealed against the surge.',
+      spokenAnchor: 'Gate stays sealed',
+      visualStrategy: 'motion-diagram',
+      cameraIntent: 'static-diagram',
+      motionDiagram: {
+        kind: 'chamber-and-barrier',
+        variant: 'chamber-and-barrier',
+        theme: { tone: 'light' },
+        title: 'Surge held back',
+        zones: [
+          { id: 'sea', label: 'Seaward', tone: 'water', x: 40, y: 150, width: 420, height: 290 },
+          { id: 'sill', label: 'Sill', tone: 'soil', x: 40, y: 440, width: 920, height: 80 },
+        ],
+        barriers: [
+          {
+            id: 'gate',
+            label: 'Sealed gate',
+            x: 470,
+            y: 150,
+            width: 60,
+            height: 290,
+            motion: 'slide-y',
+            fromValue: 0,
+            toValue: 1,
+            startAt: 0,
+            endAt: 0.5,
+            tone: 'structure',
+          },
+        ],
+      },
+      estimatedDurationSec: 3.0,
+    };
+    const repairMotionDiagramFn = vi.fn();
+    const renderAndCritiqueFn = vi.fn(async (): Promise<RenderAndCritiqueResult> => ({
+      mp4Path: '/tmp/out-clamp-r1.mp4',
+      verdict: makePassVerdict(9),
+      criticCostUsd: 0.02,
+    }));
+
+    const res = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRepairLoops: 1,
+      maxRunCostUsd: 0.5,
+      priorSpentUsd: 0,
+      repairMotionDiagramFn,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-clamp-r0.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Gate hovers above sill.',
+          defects: [
+            {
+              beatId: '0:2',
+              chapterIndex: 0,
+              timestampSec: 8,
+              category: 'visual_contradiction',
+              severity: 'blocking',
+              repairTarget: 'video_clip',
+              detail: "Barrier 'Sealed gate' hovers leaving an open gap above the sill.",
+              fixGuidance: 'Seal the gate firmly against the sill.',
+            },
+          ],
+          evaluatedAt: '2026-12-23T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn: vi.fn(), generateVideoClipFn: vi.fn() },
+    });
+
+    expect(res.status).toBe('repaired_and_passed');
+    expect(repairMotionDiagramFn).not.toHaveBeenCalled();
+    const diag = res.bible.visualPlan?.beats[2].motionDiagram as
+      | { variant: string; barriers?: Array<{ fromValue?: number; toValue?: number }> }
+      | undefined;
+    expect(diag?.variant).toBe('chamber-and-barrier');
+    expect(diag?.barriers?.[0].fromValue).toBe(1);
+    expect(diag?.barriers?.[0].toValue).toBe(1);
+    expect(res.history[0].action).toContain('clamp motion_diagram_barrier_closed:0:2 ($0.00)');
+  });
 });

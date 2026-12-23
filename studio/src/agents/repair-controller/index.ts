@@ -1106,7 +1106,16 @@ export async function runSurgicalRepairLoop(
           ) {
             beat.visualStrategy = 'ai-still';
             if (!beat.cameraIntent || beat.cameraIntent === 'none') beat.cameraIntent = 'push-in';
-            beat.stillPrompt = appendRepairGuidance(beat.stillPrompt ?? beat.videoPrompt ?? beat.clauseText, guidance);
+            const cleanedGuidance = guidance
+              .replace(/\bRe-render the video clip[^.]*\.?/gi, '')
+              .replace(/\s{2,}/g, ' ')
+              .trim();
+            const invariantHint = beat.visualInvariant?.trim()
+              ? ` Active scene flow: ${beat.visualInvariant.trim()}`
+              : '';
+            const downgradePromptBase = `${beat.stillPrompt ?? beat.videoPrompt ?? beat.clauseText}${invariantHint}`;
+            const downgradeGuidance = `${cleanedGuidance ? `${cleanedGuidance} ` : ''}Single unified 16:9 architectural cross-section still with zero UI overlays, zero charts, zero coordinate axes, zero tick marks, zero text labels, and clean warm-ivory margins.`;
+            beat.stillPrompt = appendRepairGuidance(downgradePromptBase, downgradeGuidance);
             projectedVideoSec = Math.max(0, projectedVideoSec - clipDur);
             actionSummaries.push(
               wantsIllustrationStill
@@ -1224,17 +1233,33 @@ export async function runSurgicalRepairLoop(
             `${d.category} ${d.detail} ${d.fixGuidance ?? ''}`,
           ),
         );
-        const baseStillPrompt = sanitizeStillRepairPrompt(
+        const hasSplitPanelDefect = group.defects.some((d) =>
+          /\b(multi[- ]?(?:strip|panel)|horizontally\s+stacked|stacked\s+strips|tiling\s+artifact|slic(?:ed|ing)\s+(?:and\s+tiling|horizontally)|corrupted_frame)\b/i.test(
+            `${d.category} ${d.detail} ${d.fixGuidance ?? ''}`,
+          ),
+        );
+        let baseStillPrompt = sanitizeStillRepairPrompt(
           beat.stillPrompt ?? beat.videoPrompt ?? beat.clauseText,
           hasCompositeOrGhostDefect,
         );
-        const sanitizedGuidance = hasLoupeDefect
+        if (hasSplitPanelDefect) {
+          baseStillPrompt = baseStillPrompt.replace(/\b[Aa]\s+separate\s+/g, 'An integrated parallel ');
+        }
+        const rawSanitizedGuidance = hasLoupeDefect
           ? stripLoupeGuidance(guidance)
           : guidance;
+        const sanitizedGuidance = hasSplitPanelDefect
+          ? rawSanitizedGuidance
+              .replace(/\b(?:without|no)\s+multi[- ]?(?:strip|panel)\s+collage\s+artifacts\b/gi, '')
+              .trim()
+          : rawSanitizedGuidance;
         const anchorSuffix = overStillCard && !wantsCardRemoved ? buildOverStillAnchorSuffix(overStillCard) : '';
+        const splitLockSuffix = hasSplitPanelDefect
+          ? ' Render strictly ONE continuous unbroken top-down 16:9 map scene filling all edges cleanly from top to bottom with zero secondary profile bands along the bottom edge, zero horizontal divider strips, and zero dotted markings or pseudo-lettering.'
+          : '';
         const effectiveGuidance = hasCompositeOrGhostDefect
-          ? `${sanitizedGuidance}${anchorSuffix} Single crisp opaque illustration with zero double exposure, zero transparent bleed, and zero ghost overlays.`
-          : `${sanitizedGuidance}${anchorSuffix}`;
+          ? `${sanitizedGuidance}${anchorSuffix}${splitLockSuffix} Single crisp opaque illustration with zero double exposure, zero transparent bleed, and zero ghost overlays.`
+          : `${sanitizedGuidance}${anchorSuffix}${splitLockSuffix}`;
         beat.stillPrompt = appendRepairGuidance(baseStillPrompt, effectiveGuidance);
         if (hasCompositeOrGhostDefect) {
           beat.transitionOut = 'cut';
@@ -1266,6 +1291,35 @@ export async function runSurgicalRepairLoop(
         }
         if (hasLoupeDefect) {
           delete beat.detailLoupe;
+        }
+        const barrierSealComplaint = group.defects.some((d) =>
+          /\b(hovers?|open\s+gap|gap\s+between|sill|seal(?:ed|ing)?\s+the\s+(?:channel|estuary|gap)|already\s+closed|firmly\s+contact)\b/i.test(
+            `${d.detail} ${d.fixGuidance ?? ''}`,
+          ),
+        );
+        const mdKind =
+          (beat.motionDiagram as { kind?: string; variant?: string } | undefined)?.kind ??
+          beat.motionDiagram?.variant;
+        const diagBarriers =
+          mdKind === 'chamber-and-barrier' &&
+          Array.isArray((beat.motionDiagram as { barriers?: unknown[] }).barriers)
+            ? ((beat.motionDiagram as { barriers: Array<{ fromValue?: number; toValue?: number; [k: string]: unknown }> }).barriers)
+            : null;
+        if (
+          barrierSealComplaint &&
+          diagBarriers &&
+          diagBarriers.some((b) => b.fromValue !== undefined && b.toValue !== undefined && b.fromValue < b.toValue)
+        ) {
+          beat.motionDiagram = {
+            ...beat.motionDiagram!,
+            barriers: diagBarriers.map((b) =>
+              b.fromValue !== undefined && b.toValue !== undefined && b.fromValue < b.toValue
+                ? { ...b, fromValue: b.toValue, toValue: b.toValue }
+                : b,
+            ),
+          };
+          actionSummaries.push(`clamp motion_diagram_barrier_closed:${beatId} ($0.00)`);
+          continue;
         }
         const rawGuidance = group.defects.map((d) => d.fixGuidance ?? d.detail).join(' | ');
         const guidance = hasLoupeDefect ? stripLoupeGuidance(rawGuidance) : rawGuidance;

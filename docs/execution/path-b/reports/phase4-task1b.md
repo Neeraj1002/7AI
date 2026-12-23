@@ -196,6 +196,25 @@ Before running `B1` (`600s`), verified both `AssetRouter` and `RepairController`
   - Verified clean (`9/9` repaired + diagram frames minus `0:19`): `0:0` waves cleanly cresting earthen dike, `0:20` `"Both pieces required"` `chamber-and-barrier` upward pump arrow from Polder over Dike to Sea, `0:30` `"The polder's trade"` all `3` rows settled opaque, `1:16` dark slate-blue floodwater (no lava tint), `2:0` clean drafting room (no garbled text), `2:27` architectural watercolor rock-fill dam illustration, `3:21` `"Arms sink, seal channel"` `corridor-motion`, `3:23` `"Oosterscheldekering gates closed"` `chamber-and-barrier`, `3:32` locked to warm-ivory light skin, and `3:44` `"Surge held back"` at `t=65%` settled flush against seabed sill with zero open gap.
   - Remaining visible defect on `0:19`: clean brick pump station with lower-right black corner graph hallucination (`'Beatting' / 'Editiel Card'`).
 
+### Ultra-Targeted 4-Beat Visual Cleanup (`0:19`, `3:34`, `3:41`, `3:44`) — `2026-12-23_12-08-51` (`$0.2720` delta, `$0.00` TTS)
+
+- **Systemic `$0.00` `RepairController` Hardening (`studio/src/agents/repair-controller/index.ts`, `repair-controller.test.ts`):**
+  1. **Barrier-seal clamp (`cardGroups`, `$0.00`):** Added deterministic clamping for `chamber-and-barrier` diagrams (supporting live `kind` and schema `variant`) when Critic flags a hovering gap above the sill before lowering: locks `fromValue = toValue` (`1 -> 1`) at `$0.00` without regenerating the diagram.
+  2. **Clip-to-still prompt cleanup + invariant carry-over:** When downgrading a repeat-failing `generative-video` beat (`0:19`) to `ai-still`, preserves `visualInvariant` active-flow direction, strips video-clip re-render instructions, and locks to a single 16:9 architectural cross-section without UI overlays, axes, or text labels.
+  3. **Multi-strip split-panel sanitization:** When `corrupted_frame` / multi-strip slicing is flagged on `ai-still`, rewrites split phrasing (`"A separate ..."` -> `"An integrated parallel ..."`) and locks single continuous top-down 16:9 framing.
+- **Latest Polished `B2` (`600s`) MP4:** [`output-r1.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B2/2026-12-23_12-08-51/output-r1.mp4) (`530.43s` / `8m50.4s`, `1920x1080@30fps`, `150` scenes, `35` SFX cues, `4` active Veo clips after `0:19` downgrade, `0` remaining `chrome-headless-shell` processes).
+- **Cleanup Pass Spend (`$0.2720 <= $0.50` cap, `$0.00` ElevenLabs credits via `--no-audio-repair`):**
+  - `stillsUsd=$0.0139` (`3:41` regenerated with single-canvas lock; `0:19` & `3:34` reused clean PNG cache), `3:44` barrier clamped (`fromValue: 1, toValue: 1`) at `$0.0000`, `videoReviewUsd=$0.2581` (`chunkedCritic`), `ttsUsd=$0.0000`.
+- **Deterministic Quality Gates (`8/8` PASSED):** `ffprobe_stream` (`1920x1080@30fps 530.5s`), `ebur128_loudness` (`-14.0 LUFS`), `ebur128_true_peak` (`-1.50 dBTP`), `audio_timeline` (`0` packet holes), `audio_qa` (`0` notes), `technical_evidence`, `sfx_audibility` (`35` cues), `video_clip_pacing` (`6` video-clip scenes within `0.70x` stretch).
+- **Chunked `MultimodalCritic` Verification (`gemini-3.8-flash`, `$0.2581`, `verdict=surgical_fix`, `bestRound=1`, `beforeScore=-0.175 -> afterScore=-0.075`):**
+  - Dimension scores: `hookPull=8.25`, `visualNarrationSync=8.00`, `visualConsistency=8.50`, `motionQuality=8.25`, `cardLegibility=8.25`, `narrationProsody=8.00`, `musicSfxBalance=7.75`, `pacingVariety=8.50`, `factualConsistency=8.75`, `overallCoherence=8.00`.
+  - **All `4/4` targeted beats (`0:19`, `3:34`, `3:41`, `3:44`) cleared with `0` Critic defects.** (Critic noted non-targeted pre-existing items `1:0`, `1:4`, `1:20`, `3:17`.)
+- **5-Frame PNG Visual Inspection (`2026-12-23_12-08-51/output-r1.mp4`):**
+  - `0:19`: Clean ivory-paper cross-section of brick pump house pumping slate-blue water up over earthen dike crest into sea — zero charts, axes, or text labels.
+  - `3:34`: Calm intact ring polder and drainage ditches beside slate-blue sea — zero breach, zero orange/red water.
+  - `3:41`: Single continuous full-frame 16:9 aerial estuary dam & parallel shipping channel — zero stacked horizontal strips, zero sliced bottom ships, zero garbled text.
+  - `3:44` (`t=0.05` & `t=0.65`): `"Sealed gate"` already closed flush against the seabed sill at `t=0.05` (`fromValue: 1, toValue: 1`) through `t=0.65` with zero opening gap.
+
 ---
 
 ## 5. Verification Evidence (Post-Final Code Edit, `$0.00`)
@@ -206,7 +225,7 @@ All commands below ran cleanly after the final TypeScript code edit in `D:/Study
 - `npm run build` (`tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json`) -> **passed (`0` errors)**
 - `npx tsc --noEmit --strict --target ES2022 --module commonjs --moduleResolution node --esModuleInterop --resolveJsonModule --skipLibCheck --baseUrl . scripts/benchmark-explainer.ts` -> **passed (`0` errors)**
 - `git diff origin/main -- src/` channel-literal scan (`NIYT|COLD_OPEN|START_TO_SHELF|MARGIN_AND_MOTIVE|CURB_TO_CREEK`) -> **0 hits (`DIFF_ZERO_CHANNEL_LITERALS_OK`)**
-- Targeted Vitest + Chromium `render-qa` suites (`src/motion-diagrams/`, `src/remotion/`, `src/channel-memory/`, `src/agents/visual-director/`, `src/agents/repair-controller/`, `src/agents/prompt-goldens.test.ts`, `src/channel-direction/prompt-neutrality.test.ts`) -> **8 files passed, 72 passed (72), 0 skipped**.
+- Targeted Vitest + Chromium `render-qa` suites (`src/motion-diagrams/`, `src/remotion/`, `src/channel-memory/`, `src/agents/visual-director/`, `src/agents/repair-controller/`, `src/agents/prompt-goldens.test.ts`, `src/channel-direction/prompt-neutrality.test.ts`) -> **8 files passed, 72 passed (72), 0 skipped** prior to `clamp` edit; post-final-edit re-run of `src/agents/repair-controller/` -> **1 file passed, 17 passed (17), 0 skipped**.
 
 ---
 
@@ -215,5 +234,5 @@ All commands below ran cleanly after the final TypeScript code edit in `D:/Study
 - **Held at `B2` Founder Watch Gate:** `B3` (`600s`) live run has **not** been started.
 - **Founder Review Targets:**
   - Polished `B1` (`600s`): [`output.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B1/2026-12-22_12-06-05/output.mp4) (`514.0s`)
-  - Latest Repaired `B2` (`600s`): [`output-r1.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B2/2026-12-23_09-13-57/output-r1.mp4) (`530.43s`)
-- **Next:** Wait for founder confirmation on `B2` (`output-r1.mp4`) and ElevenLabs top-up confirmation before launching `B3` (`600s`).
+  - Latest Cleaned `B2` (`600s`): [`output-r1.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B2/2026-12-23_12-08-51/output-r1.mp4) (`530.43s`)
+- **Next:** Wait for founder watch approval on `B2` (`2026-12-23_12-08-51/output-r1.mp4`) and ElevenLabs top-up confirmation before launching `B3` (`600s`).
