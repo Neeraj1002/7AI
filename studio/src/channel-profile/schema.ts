@@ -4,6 +4,7 @@ import { VISUAL_SOURCES, AUDIO_LAYERS } from '../agents/video-generation/plan';
 import { findFormat } from '../formats/manifest';
 import { DIRECTION_PRESET_KEYS } from '../channel-direction/presets';
 import { VISUAL_SKIN_KEYS } from '../motion-diagrams/skins';
+import { ART_STYLE_KEYS, STYLE_TWIST_MAX } from './visual-presets';
 
 // Sprint 4 Task 1 (R1): the data a ChannelProfileVersion row holds. Only what
 // Sprint 4 Tasks 2-6 read; later sprints extend these same objects rather than
@@ -42,6 +43,10 @@ export const ChannelProfileVisualSchema = z
     secondsPerStill: z.number().min(1).max(10).optional(),
     cardPalette: CardPaletteOverrideSchema.optional(),
     visualSkin: z.enum(VISUAL_SKIN_KEYS).optional(),
+    // Path B P4-T3: the composer's Art Medium and optional one-line setting/era twist. Absent on every profile written
+    // before P4-T3, which keeps its raw stylePrompt/negativePrompt exactly as before (resolveProfileVisualStyle).
+    artStyle: z.enum(ART_STYLE_KEYS).optional(),
+    styleTwist: z.string().trim().max(STYLE_TWIST_MAX).optional(),
   })
   .strict();
 

@@ -23,6 +23,16 @@ import { createChannelWithCapCheck, ChannelCapExceededError } from '../../manage
 import { CreateChannelInputSchema } from '../../types';
 import type { Channel } from '../../types';
 import { ChannelProfileDataSchema, resolveChannelConfig, type ChannelProfileData } from '../../channel-profile';
+import {
+  ART_STYLE_KEYS,
+  STYLE_TWIST_MAX,
+  compileVisualStylePrompts,
+  visualPresetsCatalog,
+} from '../../channel-profile/visual-presets';
+import { VISUAL_SKIN_KEYS } from '../../motion-diagrams/skins';
+import { DEFAULT_YOUTUBE_CATEGORY_ID, YOUTUBE_CATEGORIES } from '../../long-form/youtube-categories';
+import { PostgresChannelMemoryStore } from '../../channel-memory/store';
+import { toChannelMemorySummary } from '../../channel-memory/summary';
 import type { VisualSource } from '../../agents/video-generation/plan';
 import { DIRECTION_PRESETS, DIRECTION_PART_KEYS, DIRECTION_PART_LABELS } from '../../channel-direction/presets';
 import { profileDirectionWarnings } from '../../channel-direction/warnings';
@@ -113,6 +123,40 @@ export const channelsRouter = router({
       ),
     })),
   ),
+  // Path B P4-T3: the 2-axis Visual Style Composer's reference data (mirrors directionPresets): the 5 VisualSkins with
+  // their swatches, the Art Mediums (plus 'custom') and the starter recipes. Plain reference data, any session.
+  visualPresets: publicProcedure.query(() => visualPresetsCatalog()),
+
+  // Path B P4-T3: the composer's live preview. Pure text compilation, no model call ($0.00); the same function the
+  // resolver runs at production time, so the preview is exactly what the image/video models will read.
+  compileVisualStyle: publicProcedure
+    .input(
+      z.object({
+        visualSkin: z.enum(VISUAL_SKIN_KEYS).optional(),
+        artStyle: z.enum(ART_STYLE_KEYS),
+        styleTwist: z.string().max(STYLE_TWIST_MAX).optional(),
+        customStylePrompt: z.string().max(4000).optional(),
+        customNegativePrompt: z.string().max(4000).optional(),
+      }),
+    )
+    .query(({ input }) => compileVisualStylePrompts(input)),
+
+  // Path B P4-T3: human YouTube category names for the settings picker; the profile still stores the numeric id.
+  youtubeCategories: publicProcedure.query(() => ({
+    defaultId: DEFAULT_YOUTUBE_CATEGORY_ID,
+    categories: YOUTUBE_CATEGORIES.map((c) => ({ ...c })),
+  })),
+
+  // Path B P4-T3: read-only "What This Channel Learned". Tenant-scoped like getActiveProfile; a channel with no memory
+  // row yet (0 analyzed episodes) returns the empty summary, never an error.
+  getMemorySummary: publicProcedure
+    .input(z.object({ channelId: z.string().uuid() }))
+    .query(async ({ input, ctx }) => {
+      const channel = await loadReadableChannel(input.channelId, ctx);
+      const memory = await new PostgresChannelMemoryStore().load(channel.id);
+      return toChannelMemorySummary(memory);
+    }),
+
   // GET /channels — Channel switcher (Task 2), wired from day one even with
   // a single channel active (MOBILE_APP_DESIGN.md Section 4).
   // Sprint 3 Task 1 (J3) — the real signed-in session's tenant, never

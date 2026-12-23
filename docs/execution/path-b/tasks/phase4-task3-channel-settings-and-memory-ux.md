@@ -2,14 +2,15 @@
 
 **Read `docs/execution/templates/TASK_TEMPLATE.md` in full before starting, then `AGENTS.md`, `app/AGENTS.md`, and `docs/execution/path-b/tasks/phase4-task2-calibrated-autonomy-and-single-gate-ux.md`.** This file states only Phase 4 Task 3's specifics — the template governs everything else, so do not skip it.
 
-**Revision**: r1, 2026-12-23, first issue (scoped separately from `P4-T2` so Channel setup simplification and Path-B-only UI retirement stay isolated and `$0.00`-verified).
+**Revision**: r2, 2026-12-23, added backend+frontend 2-axis Visual Style Composer (`STUDIO_ART_STYLES` + Skin×Medium prompt compiler + `channels.visualPresets` + optional `artStyle`/`styleTwist` on `ChannelProfileVisualSchema`, zero DB migration) alongside `VisualSkinPicker` and `Custom` fallback.  
+*(r1, 2026-12-23, first issue.)*
 
 **Objective**: Transform `app/` channel setup & settings (`channel/[id].tsx` + `channel/[id]/profile.tsx`) from a ~25-knob Sprint-4 developer cockpit into a streamlined **Path-B-Only Creator Studio** exposing `VisualSkin` swatches, unified `Autonomy` & human YouTube category controls, consolidated Tone/Style guidance, read-only `ChannelMemory` compounding insights, and collapsed `Advanced` overrides — while hiding legacy presets (`history`, `story-first`, `neutral`, `puzzle-reveal`), Shorts knobs, and obsolete Path A fields (`secondsPerStill`, `defaultSource`, static `defaultMoodTag`).
 **Duration**: 2 to 3 days (full-stack `studio/` API projection + Expo `app/`).
 **Depends On**: `P4-T2` (Calibrated Single-Gate Autonomy & `ProductionIntelligence` projections).
 **Owning Component**: Expo Channel Screens (`app/app/(app)/channel/[id].tsx`, `app/app/(app)/channel/[id]/profile.tsx`, `app/lib/profile-form.ts`), Studio tRPC (`studio/src/api/routers/channels.ts`, `studio/src/channel-profile/`).
 **Success Criteria**:
-1. Creating or editing a channel in `app/` exposes **5 clear Studio Essentials** (`Identity & YouTube`, `Narrative Style & Tone Guide`, `Visual Skin Swatch & Voice`, `Autonomy & Budget`, `YouTube Packaging` with human category names) plus a collapsed **`Advanced studio overrides`** accordion.
+1. Creating or editing a channel in `app/` exposes **5 clear Studio Essentials** (`Identity & YouTube`, `Narrative Style & Tone Guide`, `Visual Style Composer` (`VisualSkin` × `Art Medium` + `Voice`), `Autonomy & Budget`, `YouTube Packaging` with human category names) plus a collapsed **`Advanced studio overrides`** accordion.
 2. Legacy Path A UI artifacts (`secondsPerStill`, `script.targetSeconds` for Shorts, manual `defaultSource` switcher, static `defaultMoodTag` dropdown, raw numeric `"27"` category box, and legacy non-Explainer presets `history` / `story-first` / `neutral` / `puzzle-reveal`) are retired from primary creator screens without breaking backend Zod backward-compatibility for historical records.
 3. `Channel` screen (`channel/[id].tsx`) displays a read-only **`What This Channel Learned` (`ChannelMemory`)** card summarizing active `provenHookPatterns`, `dropOffHazards`, `visualMixStats`, and `seriesVisualLexicon`.
 4. All `studio` and `app` checks (`typecheck`, `lint`, `build`, `vitest`) pass with `$0.00` live AI/video spend and zero channel-specific literals.
@@ -27,8 +28,14 @@
 - [ ] **UI Retirement of Legacy Presets & Obsolete Knobs (`app/`):**
   - Default new channels cleanly to `direction.preset = 'explainer'` and `visual.defaultSource = 'hybrid'` without asking users to pick among legacy presets (`history`, `story-first`, `neutral`, `puzzle-reveal`) or manual `AI + Motion` / `AI images` / `Stock` toggles.
   - Hide `visual.secondsPerStill`, `script.targetSeconds` (Shorts 15–60s), and `audio.defaultMoodTag` (since `AudioDirector` picks mood per chapter) from primary settings UI (moving any still-needed override safely into collapsed `Advanced` or omitting obsolete Path A pacing fields).
-- [ ] **Visual Skin Swatch Picker (`visual.visualSkin`):**
-  - Expose the 5 `STUDIO_VISUAL_SKINS` (`warm-drafting-plate`, `blueprint-force-slate`, `halftone-editorial`, `noir-dossier`, `playful-papercraft`) with palette color swatches + concise visual descriptions inside the channel Look/Style card, saving cleanly into `ChannelProfileData.visual.visualSkin` (and seeding sensible default `stylePrompt` guidance if left blank).
+- [ ] **2-Axis Visual Style Composer — Backend Registry + Frontend Picker (`studio/` + `app/`):**
+  - **Backend (`studio/src/channel-profile/` + `studio/src/motion-diagrams/` + `channels.ts`):**
+    - Add a curated `STUDIO_ART_STYLES` catalog (`field-diagram-ink`, `stickman-ink`, `technical-blueprint`, `editorial-zine`, `vintage-engraving`, `cutout-papercraft`, plus `'custom'`) and starter recipe bundles (*Systems Explainer*, *Stickman History*, *Blueprint Physics*, *Investigative Noir*, *Kids Craft*), zero channel-specific literals.
+    - Add a pure `compileVisualStylePrompts({ visualSkin, artStyle, styleTwist, customStylePrompt, customNegativePrompt })` helper that merges the chosen `Art Medium` with the active `VisualSkin`'s paper background & accent palette guardrails (preventing `gpt-image`/`Veo` from clashing with `MotionDiagram`s) into `visual.stylePrompt` and `visual.negativePrompt`.
+    - Add optional `artStyle` and `styleTwist` fields inside `ChannelProfileVisualSchema` (`studio/src/channel-profile/schema.ts`, stored in `ChannelProfileVersion.data` `Json` — zero Postgres migrations) and expose `channels.visualPresets` in `studio/src/api/routers/channels.ts` (mirroring `channels.directionPresets`) returning the 5 `STUDIO_VISUAL_SKINS` + `STUDIO_ART_STYLES` + starter recipes.
+  - **Frontend (`app/`):**
+    - Render a visual **2-Axis Style Composer** (`VisualSkin` color/paper swatches × `Art Medium` visual cards + optional 1-line era/setting twist + live plain-English preview of the resulting look, plus `Custom` mode unlocking raw `stylePrompt` editing).
+    - Tapping a starter recipe or mixing Skin × Medium auto-compiles `visual.stylePrompt` & `visual.negativePrompt` cleanly so beginners never write prompt engineering while full manual override stays available via `Custom` / `Advanced`.
 - [ ] **Consolidated Guidance & Unified Autonomy UX:**
   - Combine `Script guide` + `Direction note` UX into one clear optional **"Tone & Audience Guide"** editor (preserving backward compatibility in `profile-form.ts` so existing `direction.note` / `script.guide` values are never lost).
   - Replace confusing `Gate 1` / `Gate 2` toggle interactions on `channel/[id].tsx` with one clear **`Autonomy`** selector (`Single-Gate (Recommended)` / `Two-Gate` / `Auto-Private`), preserving the server's `Private`-only safety constraint cleanly in the UI.
@@ -46,7 +53,7 @@
 ## Schema Impact
 
 **No new Postgres migrations required.**  
-All fields (`visual.visualSkin`, `autonomyMode` from `P4-T2`, `script.guide`, `direction.note`, `packaging.*`) already exist in `ChannelProfileVersion.data` (`Json`), and `ChannelMemory` already exists in Postgres (`channel_memories`, `P3-T2`).
+All fields (`visual.visualSkin`, optional `visual.artStyle` / `visual.styleTwist`, `autonomyMode` from `P4-T2`, `script.guide`, `direction.note`, `packaging.*`) live inside `ChannelProfileVersion.data` (`Json`), and `ChannelMemory` already exists in Postgres (`channel_memories`, `P3-T2`).
 
 ---
 
@@ -72,15 +79,17 @@ Simplifies creator channel configuration and closes the visibility loop by surfa
 ## Implementation
 
 ### Files to Create
-- `app/components/VisualSkinPicker.tsx` — Palette-swatch selector for the 5 `STUDIO_VISUAL_SKINS` (`warm-drafting-plate`, `blueprint-force-slate`, `halftone-editorial`, `noir-dossier`, `playful-papercraft`).
+- `studio/src/channel-profile/visual-presets.ts` — Curated `STUDIO_ART_STYLES` catalog (`6` 2D mediums + `custom`), starter recipes, and pure `compileVisualStylePrompts` compiler (`visualSkin` + `artStyle` + optional `styleTwist`).
+- `app/components/VisualStyleComposer.tsx` — 2-axis `VisualSkin` palette swatches × `Art Medium` visual cards + starter recipes + optional twist + live compiled summary (`Custom` mode unlocks raw `stylePrompt`).
 - `app/components/ChannelMemoryCard.tsx` — Read-only insights card showing proven hooks, avoided hazards, visual mix, and `seriesVisualLexicon`.
 - `studio/src/long-form/youtube-categories.ts` (or extend `studio/src/long-form/youtube-meta.ts`) — Human-readable YouTube Category ID map shared cleanly.
 
 ### Files to Modify
-- `studio/src/api/routers/channels.ts` — Add `getMemorySummary` read-only query backed by `PostgresChannelMemoryStore` + `toChannelMemorySnapshot`.
-- `studio/src/channel-profile/defaults.ts` (if present) / `schema.ts` — Ensure `explainer` is the clean creation default while keeping legacy enum parsing backward-compatible until `P4-T4`.
-- `app/app/(app)/channel/[id].tsx` & `app/app/(app)/channel/[id]/profile.tsx` — Streamline into Path-B-only **5 Studio Essentials** + collapsed `Advanced` drawer + `ChannelMemoryCard`.
-- `app/lib/profile-form.ts` & related tests (`app/components/*.test.ts`) — Update form mapping/tests for `visualSkin`, unified `autonomyMode`, human `categoryId`, merged guide UX, and collapsed `Advanced`.
+- `studio/src/channel-profile/schema.ts` & `resolve.ts` — Add optional `artStyle` & `styleTwist` on `ChannelProfileVisualSchema` and resolve compiled `stylePrompt` defaults cleanly when preset-backed.
+- `studio/src/api/routers/channels.ts` — Add `visualPresets` query (returning skins, art styles, and starter recipes) and `getMemorySummary` read-only query backed by `PostgresChannelMemoryStore` + `toChannelMemorySnapshot`.
+- `studio/src/channel-profile/defaults.ts` (if present) / `schema.ts` — Ensure `explainer` is the clean creation default while keeping legacy enum parsing backward-compatible until `P4-T5`.
+- `app/app/(app)/channel/[id].tsx` & `app/app/(app)/channel/[id]/profile.tsx` — Streamline into Path-B-only **5 Studio Essentials** + collapsed `Advanced` drawer + `VisualStyleComposer` + `ChannelMemoryCard`.
+- `app/lib/profile-form.ts` & related tests (`app/components/*.test.ts`) — Update form mapping/tests for `visualSkin`, `artStyle`, `styleTwist`, unified `autonomyMode`, human `categoryId`, merged guide UX, and collapsed `Advanced`.
 
 ---
 

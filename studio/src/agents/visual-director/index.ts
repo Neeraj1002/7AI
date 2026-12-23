@@ -3,6 +3,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { STUDIO_ROOT } from '../../config/paths';
 import { resolveChannelConfig } from '../../channel-profile/resolve';
+import { resolveProfileVisualStyle } from '../../channel-profile/visual-presets';
 import {
   EditorialCardSpecSchema,
   validateCardLayout,
@@ -236,7 +237,7 @@ function estimateClauseDurationSec(clauseText: string, isHook: boolean): number 
 }
 
 function deriveInitialContinuityBible(bible: ProductionBible): ContinuityBible {
-  const style = bible.channelProfile.visual?.stylePrompt?.trim();
+  const style = resolveProfileVisualStyle(bible.channelProfile.visual).stylePrompt?.trim();
   const tokens: string[] = [];
   if (style) {
     tokens.push(style);

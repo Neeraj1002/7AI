@@ -12,7 +12,10 @@ export type ProfileForm = {
   bannedEndings: string; // one per line
   factPolicy: string; // '' | 'brief-only' | 'brief-plus-common'
   readerPersona: string; // optional Story Tests cold-reader persona
-  defaultSource: string; // '' | a visual source
+  defaultSource: string; // '' | a visual source (retired from the primary UI in Path B P4-T3; kept so a save never drops it)
+  visualSkin: string; // '' | a VisualSkin key (composer axis 1)
+  artStyle: string; // '' | an Art Medium key, or 'custom' (composer axis 2)
+  styleTwist: string; // optional one-line setting/era twist
   stylePrompt: string;
   negativePrompt: string;
   secondsPerStill: string;
@@ -39,6 +42,9 @@ export const EMPTY_FORM: ProfileForm = {
   factPolicy: '',
   readerPersona: '',
   defaultSource: '',
+  visualSkin: '',
+  artStyle: '',
+  styleTwist: '',
   stylePrompt: '',
   negativePrompt: '',
   secondsPerStill: '',
@@ -71,7 +77,26 @@ const put = (obj: Record<string, unknown>, key: string, value: unknown) => {
 
 export type BuildResult = { data: Data; localErrors: Partial<Record<ProfileFieldKey, string>> };
 
-export function buildProfileData(f: ProfileForm): BuildResult {
+// Path B P4-T3: every sub-key the form owns, per section. Anything else the server holds in a section (for example
+// `visual.cardPalette`) is carried over from what was loaded, so a save never drops a field the app has no input for.
+const OWNED_SUBKEYS: Record<string, Set<string>> = {};
+
+function keepUnownedKeys(data: Data, loaded: unknown): void {
+  if (!loaded || typeof loaded !== 'object') return;
+  const out = data as Record<string, unknown>;
+  for (const [section, owned] of Object.entries(OWNED_SUBKEYS)) {
+    const prev = (loaded as Record<string, unknown>)[section];
+    if (!prev || typeof prev !== 'object' || Array.isArray(prev)) continue;
+    for (const [k, v] of Object.entries(prev as Record<string, unknown>)) {
+      if (owned.has(k)) continue;
+      const target = (out[section] ?? {}) as Record<string, unknown>;
+      if (!(k in target)) target[k] = v;
+      out[section] = target;
+    }
+  }
+}
+
+export function buildProfileData(f: ProfileForm, loaded?: unknown): BuildResult {
   const localErrors: Partial<Record<ProfileFieldKey, string>> = {};
   const num = (key: ProfileFieldKey): number | undefined => {
     const raw = (f[key] as string).trim();
@@ -97,6 +122,9 @@ export function buildProfileData(f: ProfileForm): BuildResult {
 
   const visual: Record<string, unknown> = {};
   put(visual, 'defaultSource', f.defaultSource || undefined);
+  put(visual, 'visualSkin', f.visualSkin || undefined);
+  put(visual, 'artStyle', f.artStyle || undefined);
+  put(visual, 'styleTwist', text(f.styleTwist));
   put(visual, 'stylePrompt', text(f.stylePrompt));
   put(visual, 'negativePrompt', text(f.negativePrompt));
   put(visual, 'secondsPerStill', num('secondsPerStill'));
@@ -123,6 +151,7 @@ export function buildProfileData(f: ProfileForm): BuildResult {
   if (Object.keys(visual).length) data.visual = visual;
   if (Object.keys(audio).length) data.audio = audio;
   if (Object.keys(packaging).length) data.packaging = packaging;
+  keepUnownedKeys(data, loaded);
   return { data, localErrors };
 }
 
@@ -148,6 +177,9 @@ export function profileToForm(raw: unknown): ProfileForm {
     factPolicy: str(s.factPolicy),
     readerPersona: str(st.readerPersona),
     defaultSource: str(v.defaultSource),
+    visualSkin: str(v.visualSkin),
+    artStyle: str(v.artStyle),
+    styleTwist: str(v.styleTwist),
     stylePrompt: str(v.stylePrompt),
     negativePrompt: str(v.negativePrompt),
     secondsPerStill: numStr(v.secondsPerStill),
@@ -172,6 +204,9 @@ const PATH_TO_FIELD: Record<string, ProfileFieldKey> = {
   'script.factPolicy': 'factPolicy',
   'storyTests.readerPersona': 'readerPersona',
   'visual.defaultSource': 'defaultSource',
+  'visual.visualSkin': 'visualSkin',
+  'visual.artStyle': 'artStyle',
+  'visual.styleTwist': 'styleTwist',
   'visual.stylePrompt': 'stylePrompt',
   'visual.negativePrompt': 'negativePrompt',
   'visual.secondsPerStill': 'secondsPerStill',
@@ -186,6 +221,10 @@ const PATH_TO_FIELD: Record<string, ProfileFieldKey> = {
   'packaging.categoryId': 'categoryId',
   'packaging.defaultLanguage': 'defaultLanguage',
 };
+for (const path of Object.keys(PATH_TO_FIELD)) {
+  const [section, key] = path.split('.');
+  (OWNED_SUBKEYS[section] ??= new Set()).add(key);
+}
 
 // The server rejects bad data as "Invalid channel profile: script.targetSeconds: <zod message>; ...".
 // Returns the per-field messages it can place, plus anything it could not (shown above the save bar).
@@ -226,38 +265,67 @@ export function profileEntrySummary(version: number, raw: unknown, createdAt: st
   return `v${version} · ${k} ${k === 1 ? 'format' : 'formats'} · saved ${saved}`;
 }
 
-export type ProfileSection = 'script' | 'storyTests' | 'visual' | 'audio' | 'packaging';
+// Path B P4-T3: the Content profile screen's Studio Essentials (the other two, Identity & YouTube and Autonomy & budget,
+// live on the Channel screen) plus the collapsed Advanced studio overrides drawer.
+export type ProfileSection = 'narrative' | 'visual' | 'packaging' | 'advanced';
 
 const SECTION_FIELDS: Record<ProfileSection, ProfileFieldKey[]> = {
-  script: ['guide', 'targetSeconds', 'bannedOpeners', 'bannedEndings', 'factPolicy'],
-  storyTests: ['readerPersona'],
-  visual: ['defaultSource', 'stylePrompt', 'negativePrompt', 'secondsPerStill'],
-  audio: ['defaultVoice', 'defaultMoodTag'],
-  packaging: [
+  narrative: ['guide'],
+  visual: ['visualSkin', 'artStyle', 'styleTwist', 'defaultVoice'],
+  packaging: ['categoryId', 'defaultLanguage', 'selfDeclaredMadeForKids', 'generateThumbnails'],
+  advanced: [
+    'offeredFormatKeys',
+    'stylePrompt',
+    'negativePrompt',
+    'factPolicy',
+    'bannedOpeners',
+    'bannedEndings',
+    'readerPersona',
     'titleGuidance',
     'descriptionTemplate',
     'hashtagsBase',
     'editorCredit',
-    'generateThumbnails',
-    'selfDeclaredMadeForKids',
-    'categoryId',
-    'defaultLanguage',
+    // Retired Path A settings: never shown as inputs, only listed (with a Clear action) when a saved profile still has them.
+    'targetSeconds',
+    'secondsPerStill',
+    'defaultSource',
+    'defaultMoodTag',
   ],
 };
 
-// The folded section a field lives in; null for the always-open Formats section.
+// The folded section a field lives in.
 export function sectionOfField(key: ProfileFieldKey): ProfileSection | null {
   return (Object.keys(SECTION_FIELDS) as ProfileSection[]).find((s) => SECTION_FIELDS[s].includes(key)) ?? null;
 }
 
-// Folded summary: "4 of 5 set", or "uses defaults" when nothing in the section is set.
+const isSet = (v: string | string[]) => (Array.isArray(v) ? v.length > 0 : v.trim() !== '');
+
+// Folded summary: "2 set", or "uses defaults" when nothing in the section is set.
 export function sectionSummary(f: ProfileForm, section: ProfileSection): string {
-  if (section === 'storyTests') {
-    return f.readerPersona.trim() ? 'Custom persona' : 'Default (neutral)';
-  }
-  const fields = SECTION_FIELDS[section];
-  const set = fields.filter((k) => (f[k] as string).trim() !== '').length;
-  return set === 0 ? 'uses defaults' : `${set} of ${fields.length} set`;
+  const set = SECTION_FIELDS[section].filter((k) => isSet(f[k])).length;
+  return set === 0 ? 'uses defaults' : `${set} set`;
+}
+
+// Path A settings Path B no longer reads from the primary UI. `defaultSource: 'hybrid'` is the Path B default, not retired.
+export const RETIRED_FIELDS = ['targetSeconds', 'secondsPerStill', 'defaultSource', 'defaultMoodTag'] as const;
+export type RetiredField = (typeof RETIRED_FIELDS)[number];
+const RETIRED_LABEL: Record<RetiredField, string> = {
+  targetSeconds: 'Shorts target length',
+  secondsPerStill: 'Seconds per still',
+  defaultSource: 'Visual source',
+  defaultMoodTag: 'Fixed music mood',
+};
+
+export function retiredSettings(f: ProfileForm): { key: RetiredField; label: string; value: string }[] {
+  return RETIRED_FIELDS.filter((k) => f[k].trim() !== '' && !(k === 'defaultSource' && f[k] === 'hybrid')).map((k) => ({
+    key: k,
+    label: RETIRED_LABEL[k],
+    value: f[k],
+  }));
+}
+
+export function clearRetiredSettings(f: ProfileForm): ProfileForm {
+  return { ...f, targetSeconds: '', secondsPerStill: '', defaultSource: '', defaultMoodTag: '' };
 }
 
 // The note under the Formats checkbox list.
@@ -270,10 +338,7 @@ export function formatsNote(count: number): { text: string; warn: boolean } {
 }
 
 // Screen order, top to bottom: where an error should be revealed first.
-export const FIELD_ORDER: ProfileFieldKey[] = [
-  'offeredFormatKeys',
-  ...(Object.keys(SECTION_FIELDS) as ProfileSection[]).flatMap((s) => SECTION_FIELDS[s]),
-];
+export const FIELD_ORDER: ProfileFieldKey[] = (Object.keys(SECTION_FIELDS) as ProfileSection[]).flatMap((s) => SECTION_FIELDS[s]);
 
 export function firstErrorField(errors: Partial<Record<ProfileFieldKey, string>>): ProfileFieldKey | null {
   return FIELD_ORDER.find((k) => errors[k]) ?? null;

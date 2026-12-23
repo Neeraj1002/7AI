@@ -5,6 +5,7 @@ import { resolveSkinCardPalette, type VisualSkinKey } from '../motion-diagrams/s
 import { DEFAULT_TTS_VOICE } from '../media';
 import { findFormat, type VideoKind } from '../formats/manifest';
 import { LONG_DEFAULT_SEC, SHORT_DEFAULT_SEC, SHORT_MAX_SEC } from '../formats/video-kind';
+import { resolveProfileVisualStyle } from './visual-presets';
 import { directionPreset, FALLBACK_PRESET, type DirectionParts, type DirectionPresetKey } from '../channel-direction/presets';
 
 export { FALLBACK_PRESET } from '../channel-direction/presets';
@@ -107,8 +108,12 @@ export function resolveChannelConfig(params: {
       (params.runOverrideVisualSource as ResolvedChannelConfig['visualDefaultSource'] | null | undefined) ??
       p.visual?.defaultSource ??
       null,
-    visualStylePrompt: p.visual?.stylePrompt ?? null,
-    visualNegativePrompt: p.visual?.negativePrompt ?? null,
+    // Path B P4-T3: a composer-backed profile (visual.artStyle set) compiles Skin x Medium x twist here; an older
+    // profile returns its raw prompt text unchanged.
+    ...(() => {
+      const style = resolveProfileVisualStyle(p.visual);
+      return { visualStylePrompt: style.stylePrompt, visualNegativePrompt: style.negativePrompt };
+    })(),
     visualSecondsPerStill: p.visual?.secondsPerStill ?? null,
     visualSkin: p.visual?.visualSkin ?? null,
     visualCardPalette: p.visual?.cardPalette
