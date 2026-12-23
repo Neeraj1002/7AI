@@ -179,6 +179,23 @@ Before running `B1` (`600s`), verified both `AssetRouter` and `RepairController`
   - Verified clean: `0:0` waves (zero `'EDINE'` box), `0:20` pump intake/outlet arrow direction corrected UP into dike & out to sea, `0:30` (`"The polder's trade"` all 3 rows settled opaque), `1:16` dark slate-blue floodwater (zero molten lava), `2:0` clean 1950s drafting room (zero pseudo-text), `2:27` architectural field-diagram watercolor style, `3:21` Maeslantkering sunk/sealed across channel, `3:23` & `3:44` Oosterscheldekering gates lowered & sealed, and `3:32` locked to warm-ivory `'light'` skin.
   - Remaining visible defect caught on `0:19`: clean brick pump house animation except Veo rendered synthetic black L-axis + `"Beatting / Editiel Card"` text in lower-right white corner.
 
+### Targeted `--repair-existing` Polish + 3-Layer Mechanical-State Upgrade — `2026-12-23_09-13-57` (`$0.3223` delta, `$0.00` TTS)
+
+- **Applied `$0.00` 3-Layer Mechanical-State Routing & Memory Upgrade (`origin/main` + `PATH_B_P4_T1B_BE`):**
+  1. **Layer 1 — Universal `VisualDirector` prompt rules (`studio/src/prompts/system-prompts.ts`, `buildVisualDirectorSystemPrompt`):** Routed beats whose factual accuracy depends on operational mechanical states (`open` vs `closed`, `raised` vs `lowered`, `retracted` vs `sealed`), directional fluid/energy flow (`pumping out` vs `backflow`), or moving-part transitions to `"motion-diagram"` instead of `"ai-still"`, reserving `"ai-still"` for environment, scale, architecture, and past-era/human setting.
+  2. **Layer 2 — `ChannelMemory` aggregation & active seeding (`studio/src/channel-memory/analyzer.ts`, `channel-memory.test.ts`):** Updated `analyzeEpisodeRetention` (Critic fallback path) to aggregate `>= 2` recurring `visual_physics_error` / `reversed_flow_direction` blocking defects grouped by `visualStrategy` (`ai-still` / `generative-video`) into a reusable `category: 'visual_mix'` lesson (`motion-diagram` routing), and seeded the founder-confirmed rule into `north-star-explainer` in `studio/data/benchmarks/channel-memory.json` (`id: a21f3be702fc`, `status: active`, `founderConfirmed: true`, `confidence: 0.85`).
+  3. **Layer 3 — `RepairController` `ai-still` -> `motion-diagram` escalation (`studio/src/agents/repair-controller/index.ts`, `repair-controller.test.ts`):** When a non-over-still `ai-still` beat fails `visual_physics_error` (operational state mismatch or repeated `regen still` defect) or `reversed_flow_direction`, `runSurgicalRepairLoop` escalates cleanly to `repairMotionDiagramBeat` (`$0.00` render cost), updates `beat.visualStrategy = 'motion-diagram'` + `shotAssets`, and skips `gpt-image` retries.
+- **Latest Polished `B2` (`600s`) MP4:** [`output-r1.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B2/2026-12-23_09-13-57/output-r1.mp4) (`530.43s` / `8m50.4s`, `1920x1080@30fps`, `149` scenes, `35` SFX cues, `0` `chrome-headless-shell` processes left).
+- **Incremental Pass Spend (`$0.3223 <= $0.95` cap, `$0.00` ElevenLabs credits via `--no-audio-repair`):**
+  - Repair delta + targeted re-renders (`4/4` mechanical stills escalated cleanly: `0:20` `"Both pieces required"`, `3:21` `"Arms sink, seal channel"`, `3:23` `"Oosterscheldekering gates closed"`, `3:44` `"Surge held back"`, plus targeted `1:16`/`2:0`/`2:27` still regens & `0:0`/`0:19` clip repair handling; `ttsUsd=$0.0000`, total round-1 `costUsd=$0.322337` including `$0.263588` Critic verification).
+- **Deterministic Quality Gates (`8/8` PASSED):** `ffprobe_stream` (`1920x1080@30fps 530.5s`), `ebur128_loudness` (`-14.0 LUFS`), `ebur128_true_peak` (`-1.50 dBTP`), `audio_timeline` (`0` packet holes), `audio_qa` (`0` notes), `technical_evidence`, `sfx_audibility` (`35` cues), `video_clip_pacing` (`6` video-clip scenes within `0.70x` stretch).
+- **Chunked `MultimodalCritic` Verification (`gemini-3.8-flash`, `$0.2636`, `verdict=surgical_fix`, `beforeScore=-13.625 -> afterScore=-0.175`):**
+  - Dimension scores: `hookPull=8.25`, `visualNarrationSync=8.25`, `visualConsistency=7.75`, `motionQuality=7.50`, `cardLegibility=8.75`, `narrationProsody=9.25`, `musicSfxBalance=9.00`, `pacingVariety=8.50`, `factualConsistency=9.00`, `overallCoherence=8.00` (all `10` dimensions improved cleanly over Round 0 `2026-12-22_19-16-55`).
+  - Blocking defects (`4` remaining in Critic JSON): `0:19` (`synthetic_artifact` Veo lower-right `'Beatting' / 'Editiel Card'` axis — `0:19` shot stayed cached at `costUsd=0`), untouched `3:34` (`visual_physics_error` lava-colored floodwater) and `3:41` (`corrupted_frame` 4 horizontal strips) outside `--repair-beats`, and `3:44` (`visual_contradiction` on opening slide-y frames before barrier finishes lowering).
+- **11-Frame PNG Visual Inspection (`2026-12-23_09-13-57/output-r1.mp4`):**
+  - Verified clean (`9/9` repaired + diagram frames minus `0:19`): `0:0` waves cleanly cresting earthen dike, `0:20` `"Both pieces required"` `chamber-and-barrier` upward pump arrow from Polder over Dike to Sea, `0:30` `"The polder's trade"` all `3` rows settled opaque, `1:16` dark slate-blue floodwater (no lava tint), `2:0` clean drafting room (no garbled text), `2:27` architectural watercolor rock-fill dam illustration, `3:21` `"Arms sink, seal channel"` `corridor-motion`, `3:23` `"Oosterscheldekering gates closed"` `chamber-and-barrier`, `3:32` locked to warm-ivory light skin, and `3:44` `"Surge held back"` at `t=65%` settled flush against seabed sill with zero open gap.
+  - Remaining visible defect on `0:19`: clean brick pump station with lower-right black corner graph hallucination (`'Beatting' / 'Editiel Card'`).
+
 ---
 
 ## 5. Verification Evidence (Post-Final Code Edit, `$0.00`)
@@ -188,7 +205,8 @@ All commands below ran cleanly after the final TypeScript code edit in `D:/Study
 - `npm run lint` (`eslint .`) -> **passed (`0` errors)**
 - `npm run build` (`tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json`) -> **passed (`0` errors)**
 - `npx tsc --noEmit --strict --target ES2022 --module commonjs --moduleResolution node --esModuleInterop --resolveJsonModule --skipLibCheck --baseUrl . scripts/benchmark-explainer.ts` -> **passed (`0` errors)**
-- Targeted Vitest + Chromium `render-qa` suites (`src/motion-diagrams/`, `src/remotion/`, `src/agents/visual-director/`, `src/agents/repair-controller/`, `src/agents/asset-router/`, `src/run-pipeline/path-b-explainer.test.ts`) -> **7 files passed, 75 passed (75), 0 skipped** (includes Chromium `render-qa` `14/14` across all `5` `visualSkin`s + new regression tests for `resolveSkinMotionDiagramTheme` tone locking, `SequencedMatrixView` `progress=0.68` full-row settlement, and `noAudioRepair`/`targetBeatIds`).
+- `git diff origin/main -- src/` channel-literal scan (`NIYT|COLD_OPEN|START_TO_SHELF|MARGIN_AND_MOTIVE|CURB_TO_CREEK`) -> **0 hits (`DIFF_ZERO_CHANNEL_LITERALS_OK`)**
+- Targeted Vitest + Chromium `render-qa` suites (`src/motion-diagrams/`, `src/remotion/`, `src/channel-memory/`, `src/agents/visual-director/`, `src/agents/repair-controller/`, `src/agents/prompt-goldens.test.ts`, `src/channel-direction/prompt-neutrality.test.ts`) -> **8 files passed, 72 passed (72), 0 skipped**.
 
 ---
 
@@ -197,5 +215,5 @@ All commands below ran cleanly after the final TypeScript code edit in `D:/Study
 - **Held at `B2` Founder Watch Gate:** `B3` (`600s`) live run has **not** been started.
 - **Founder Review Targets:**
   - Polished `B1` (`600s`): [`output.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B1/2026-12-22_12-06-05/output.mp4) (`514.0s`)
-  - Latest Repaired `B2` (`600s`): [`output-r1.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B2/2026-12-22_20-45-24/output-r1.mp4) (`530.5s`)
-- **Next:** Wait for founder confirmation on `B2` (`output-r1.mp4`) before starting `B3` (`600s`).
+  - Latest Repaired `B2` (`600s`): [`output-r1.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B2/2026-12-23_09-13-57/output-r1.mp4) (`530.43s`)
+- **Next:** Wait for founder confirmation on `B2` (`output-r1.mp4`) and ElevenLabs top-up confirmation before launching `B3` (`600s`).

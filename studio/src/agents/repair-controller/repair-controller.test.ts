@@ -1263,4 +1263,82 @@ describe('Surgical Self-Healing Loop (P3-T2)', () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('escalates ai-still mechanical-state or reversed-flow defects to motion-diagram instead of retrying gpt-image', async () => {
+    const { bible } = make20BeatBible();
+    const generateStillsFn = vi.fn();
+    const repairMotionDiagramFn = vi.fn(async ({ beat }: { beat: { beatId: string; clauseText: string } }) => ({
+      ok: true as const,
+      costUsd: 0.015,
+      summary: `Converted ${beat.beatId} to sealed barrier diagram`,
+      motionDiagram: {
+        variant: 'chamber-pressure' as const,
+        theme: { tone: 'light' as const },
+        title: 'Closed Flood Gate Seal',
+        callout: 'Water sealed out',
+        zones: [{ label: 'Harbor side', tone: 'water' as const, rect: { x: 40, y: 120, w: 400, h: 280 } }],
+        flows: [{ points: [{ x: 420, y: 260 }, { x: 320, y: 260 }], label: 'Blocked', tone: 'water' as const }],
+        barriers: [{ label: 'Lowered gate', rect: { x: 440, y: 100, w: 32, h: 320 }, tone: 'structure' as const, animation: { type: 'slide-y' as const, fromY: 40, toY: 100, startAt: 0.1, endAt: 0.4 } }],
+        metrics: [],
+        annotations: [],
+        callouts: [],
+      },
+    }));
+
+    const renderAndCritiqueFn = vi.fn(async (): Promise<RenderAndCritiqueResult> => ({
+      mp4Path: '/tmp/out-escalated-r1.mp4',
+      verdict: makePassVerdict(9),
+      criticCostUsd: 0.02,
+    }));
+
+    const res = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRepairLoops: 1,
+      maxRunCostUsd: 1.0,
+      priorSpentUsd: 0,
+      repairMotionDiagramFn,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-escalated-r0.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Mechanical gate state inverted.',
+          defects: [
+            {
+              beatId: '0:2',
+              chapterIndex: 0,
+              timestampSec: 8,
+              category: 'visual_physics_error',
+              severity: 'blocking',
+              repairTarget: 'still',
+              detail: 'Floodgates are drawn raised and open while surge passes underneath.',
+              fixGuidance: 'Show gates lowered and sealed shut against high tide.',
+            },
+            {
+              beatId: '0:5',
+              chapterIndex: 0,
+              timestampSec: 20,
+              category: 'reversed_flow_direction',
+              severity: 'blocking',
+              repairTarget: 'still',
+              detail: 'Discharge flow arrow points downward instead of upward.',
+              fixGuidance: 'Invert arrow direction.',
+            },
+          ],
+          evaluatedAt: '2026-12-22T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn: vi.fn() },
+    });
+
+    expect(res.status).toBe('repaired_and_passed');
+    expect(generateStillsFn).not.toHaveBeenCalled();
+    expect(repairMotionDiagramFn).toHaveBeenCalledTimes(2);
+    expect(res.bible.visualPlan?.beats[2].visualStrategy).toBe('motion-diagram');
+    expect(res.bible.visualPlan?.beats[2].cameraIntent).toBe('static-diagram');
+    expect(res.bible.visualPlan?.beats[5].visualStrategy).toBe('motion-diagram');
+    expect(res.bible.renderedAssets?.shotAssets[2].strategy).toBe('motion-diagram');
+    expect(res.bible.renderedAssets?.shotAssets[5].strategy).toBe('motion-diagram');
+    expect(res.history[0].action).toContain('escalate ai-still->motion-diagram:0:2');
+    expect(res.history[0].action).toContain('escalate ai-still->motion-diagram:0:5');
+  });
 });

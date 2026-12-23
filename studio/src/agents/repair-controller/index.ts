@@ -1070,6 +1070,8 @@ export async function runSurgicalRepairLoop(
     );
     let projectedVideoSec = plannedVideoSecBefore;
 
+    let roundDeltaCostUsd = 0;
+
     for (const [beatId, group] of mediaGroups) {
       const beat = candidateBeats[group.beatIdx];
       if (!beat) continue;
@@ -1146,6 +1148,62 @@ export async function runSurgicalRepairLoop(
             `${d.detail} ${d.fixGuidance ?? ''}`,
           ),
         );
+        const hadPriorStillRepair = repairHistory.some(
+          (entry) =>
+            Boolean(entry.beatIds?.includes(beatId) || entry.beatId === beatId) &&
+            typeof entry.action === 'string' &&
+            entry.action.includes(`regen still:${beatId}`),
+        );
+        const hasMechanicalOrFlowDefect = group.defects.some(
+          (d) => d.category === 'visual_physics_error' || d.category === 'reversed_flow_direction',
+        );
+        const hasDirectionalFlowDefect = group.defects.some(
+          (d) => d.category === 'reversed_flow_direction',
+        );
+        const hasOperationalStateMismatch = group.defects.some((d) =>
+          /\b(open|closed|shut|lowered|raised|retracted|extended|sunk|sealed|flow\s+direction|flow\s+arrow|invert\s+(?:the\s+)?.*arrow)\b/i.test(
+            `${d.detail} ${d.fixGuidance ?? ''}`,
+          ),
+        );
+        if (
+          !overStillCard &&
+          beat.visualStrategy === 'ai-still' &&
+          hasMechanicalOrFlowDefect &&
+          (hasDirectionalFlowDefect || hadPriorStillRepair || hasOperationalStateMismatch)
+        ) {
+          const repairFn = config.repairMotionDiagramFn ?? repairMotionDiagramBeat;
+          const diagRes = await repairFn({
+            beat,
+            fixGuidance: guidance,
+            visualSkin: candidateBible.channelProfile.visual?.visualSkin,
+            stub,
+          });
+          const diagCost = stub ? 0 : roundUsd(diagRes.costUsd);
+          roundDeltaCostUsd = roundUsd(roundDeltaCostUsd + diagCost);
+          totalSpentUsd = roundUsd(totalSpentUsd + diagCost);
+          if (diagRes.ok) {
+            const idxInMedia = mediaBeatIds.lastIndexOf(beatId);
+            if (idxInMedia >= 0) mediaBeatIds.splice(idxInMedia, 1);
+            delete repairNoncesByBeatId[beatId];
+            beat.visualStrategy = 'motion-diagram';
+            beat.cameraIntent = 'static-diagram';
+            beat.motionDiagram = diagRes.motionDiagram;
+            delete beat.focalBox;
+            delete beat.detailLoupe;
+            const prevShot = existingShots[group.beatIdx];
+            if (prevShot) {
+              existingShots[group.beatIdx] = {
+                beatId,
+                strategy: 'motion-diagram',
+                durationSec: prevShot.durationSec ?? beat.estimatedDurationSec ?? 4.5,
+                costUsd: 0,
+                cached: true,
+              };
+            }
+            actionSummaries.push(`escalate ai-still->motion-diagram:${beatId} (${diagRes.summary})`);
+            continue;
+          }
+        }
         if (!overStillCard || wantsCardRemoved) {
           beat.visualStrategy = 'ai-still';
         }
@@ -1194,8 +1252,6 @@ export async function runSurgicalRepairLoop(
         );
       }
     }
-
-    let roundDeltaCostUsd = 0;
 
     for (const [beatId, group] of cardGroups) {
       const beat = candidateBeats[group.beatIdx];
