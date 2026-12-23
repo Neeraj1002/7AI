@@ -2,7 +2,7 @@
 
 **Date**: 2026-12-23  
 **Status**: Complete (`$0.00` verification only)  
-**Branch / worktree / PR**: `PATH_B_P4_T2_BE` / `D:/Study Material/7AI-PATH_B_P4_T2_BE` / PR: see the PR opened from this branch  
+**Branch / worktree / PR**: `PATH_B_P4_T2_BE` / `D:/Study Material/7AI-PATH_B_P4_T2_BE` / PR `#233`  
 **Base / Task doc**: fresh from `origin/main` `78d744b` (PR `#232` merged) / `docs/execution/path-b/tasks/phase4-task2-calibrated-autonomy-and-single-gate-ux.md` **r3**, byte-identical to the founder's source copy and already on `main` (`ee213cb`), so no `_DOC` commit was needed (Hard rule 5).  
 **Spend**: **$0.00**. Zero live runs (no `600s`, no `180s`); every check used stubbed/mocked pipelines.  
 **Files Created**: 7 · **Files Modified**: 16 · **Tests**: all passing (numbers below)
