@@ -2,7 +2,7 @@
 
 **Date**: 2026-12-23
 **Status**: Complete (`$0.00` verification only)
-**Branch / worktree / PR**: `PATH_B_P4_T3_BE` / `D:/Study Material/7AI-PATH_B_P4_T3_BE` / PR `#__PR__`
+**Branch / worktree / PR**: `PATH_B_P4_T3_BE` / `D:/Study Material/7AI-PATH_B_P4_T3_BE` / PR `#234`
 **Base / Task doc**: fresh from `origin/main` `7935a6a` (PR `#233` merged). Task doc **r2** differed from `main` (r1), so the founder's source copy was synced alone in `16fbe47` (`PATH_B_P4_T3_BE_DOC: update task doc to r2`, Hard rule 5). Re-diffed before the code commit: the source had changed in place, still marked r2 (line 90: legacy enum parsing kept until `P4-T5` instead of `P4-T4`). It affects no built behaviour; synced whole in the code commit and the references in this report and `app/lib/studio-essentials.ts` updated.
 **Spend**: **$0.00**. No live LLM, image, video, TTS or render call; no DB writes. Every check used mocks or pure functions.
 **Files Created**: 12 (incl. this report) · **Files Modified**: 13 · **Tests**: all passing (numbers in §5)
