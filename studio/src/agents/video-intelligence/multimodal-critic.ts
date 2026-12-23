@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { z } from 'zod';
 import { env } from '../../config/env';
 import type { ResolvedDirection } from '../../channel-profile/resolve';
+import { resolveProfileVisualStyle } from '../../channel-profile/visual-presets';
 import { callLLMJson, type CallLLMJsonResult } from '../../llm/json';
 import { MAX_GEMINI_FILE_BYTES, type LLMResponse, type RetryGuard } from '../../llm';
 import type { TranscriptSegment } from '../../media';
@@ -1032,8 +1033,8 @@ export async function evaluateExplainerVideo(
       Array.isArray(bible.renderedAssets?.sfxCues) && bible.renderedAssets.sfxCues.length > 0;
     const system = buildMultimodalVideoCriticPrompt({
       direction: options.direction,
-      visualStyle: bible.channelProfile.visual?.stylePrompt ?? null,
-      visualNegativePrompt: bible.channelProfile.visual?.negativePrompt ?? null,
+      visualStyle: resolveProfileVisualStyle(bible.channelProfile.visual).stylePrompt,
+      visualNegativePrompt: resolveProfileVisualStyle(bible.channelProfile.visual).negativePrompt,
       hasBeatPlan: beatTimings.length > 0,
       hasSfxPlan,
     });

@@ -23,6 +23,14 @@ import { BottomActionBar } from '../../../components/BottomActionBar';
 import { ConfirmSheet } from '../../../components/ConfirmSheet';
 import { SegmentedControl } from '../../../components/SegmentedControl';
 import { PrimaryButton, SecondaryButton } from '../../../components/Buttons';
+import { ChannelMemoryCard } from '../../../components/ChannelMemoryCard';
+import {
+  AUTONOMY_CHOICES,
+  LEGACY_AUTONOMY_NOTE,
+  autonomyChoiceOf,
+  autonomyPatch,
+  type AutonomyChoice,
+} from '../../../lib/studio-essentials';
 import type { AppRouter } from '../../../../studio/src/api/router';
 
 type UpdateInput = inferRouterInputs<AppRouter>['channels']['update'];
@@ -71,6 +79,8 @@ export default function ChannelSettingsScreen() {
   const [savedNote, setSavedNote] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [discardOpen, setDiscardOpen] = useState(false);
+  // Path B P4-T3: one Autonomy selector instead of the Gate 1 / Gate 2 switches.
+  const [autonomyEdit, setAutonomyEdit] = useState<AutonomyChoice | null>(null);
 
   const invalidateChannels = () => queryClient.invalidateQueries({ queryKey: trpc.channels.list.queryKey() });
   const set = (patch: Draft) => setDraft((d) => ({ ...d, ...patch }));
@@ -82,7 +92,16 @@ export default function ChannelSettingsScreen() {
   const spendInvalid =
     spendText !== null && spendText.trim() !== '' && (!SPEND_PATTERN.test(spendText.trim()) || Number(spendText) <= 0);
 
-  const changes: Draft = { ...draft };
+  const savedAutonomy = channel
+    ? autonomyChoiceOf({
+        autonomyMode: profile.data?.data.autonomyMode,
+        gate1Enabled: channel.approvalGateConfig.gate1Enabled,
+        gate2Enabled: channel.approvalGateConfig.gate2Enabled,
+        privacy: channel.defaultPrivacyStatus,
+      })
+    : 'legacy';
+  const autonomyChanged = autonomyEdit !== null && autonomyEdit !== savedAutonomy;
+  const changes: Draft = { ...draft, ...(autonomyChanged ? autonomyPatch(autonomyEdit).channel : {}) };
   if (spendText !== null && !spendInvalid) {
     const next = spendText.trim() === '' ? null : Number(spendText);
     if (next !== savedBudget) changes.budgetOverrideUsd = next;
@@ -96,10 +115,10 @@ export default function ChannelSettingsScreen() {
     if (changes.gate2Enabled === channel.approvalGateConfig.gate2Enabled) delete changes.gate2Enabled;
   }
 
-  const dirty = Object.keys(changes).length > 0 || spendInvalid;
+  const dirty = Object.keys(changes).length > 0 || autonomyChanged || spendInvalid;
   const emptyName = draft.name !== undefined && !draft.name.trim();
   const emptyNiche = draft.nicheDescription !== undefined && !draft.nicheDescription.trim();
-  const canSave = Object.keys(changes).length > 0 && !spendInvalid && !emptyName && !emptyNiche;
+  const canSave = (Object.keys(changes).length > 0 || autonomyChanged) && !spendInvalid && !emptyName && !emptyNiche;
 
   const goBack = () => {
     if (dirty) setDiscardOpen(true);
@@ -121,13 +140,26 @@ export default function ChannelSettingsScreen() {
   );
 
   const save = useMutation({
-    mutationFn: () => trpcClient.channels.update.mutate({ channelId: id!, ...changes }),
+    mutationFn: async () => {
+      // Channel fields first: Auto-Private needs Private visibility + Gate 2 off in one server-checked update.
+      if (Object.keys(changes).length > 0) await trpcClient.channels.update.mutate({ channelId: id!, ...changes });
+      if (autonomyChanged) {
+        // The profile owns autonomyMode; every other saved key is carried over unchanged.
+        const current = (profile.data?.data ?? {}) as Record<string, unknown>;
+        await trpcClient.channels.createProfileVersion.mutate({
+          channelId: id!,
+          data: { ...current, autonomyMode: autonomyPatch(autonomyEdit).autonomyMode },
+        });
+      }
+    },
     onSuccess: async () => {
       setError(null);
       setDraft({});
       setSpendText(null);
+      setAutonomyEdit(null);
       await Promise.all([
         invalidateChannels(),
+        queryClient.invalidateQueries({ queryKey: trpc.channels.getActiveProfile.queryKey({ channelId: id }) }),
         queryClient.invalidateQueries({ queryKey: trpc.dashboard.cost.queryKey({ channelId: id }) }),
       ]);
       setSavedNote(true);
@@ -259,16 +291,13 @@ export default function ChannelSettingsScreen() {
   const niche = draft.nicheDescription ?? channel.nicheDescription;
   const captions = draft.captionsEnabled ?? channel.brandAssets.captionsEnabled ?? true;
   const visibility: Privacy = draft.defaultPrivacyStatus ?? channel.defaultPrivacyStatus;
-  const gate1 = draft.gate1Enabled ?? channel.approvalGateConfig.gate1Enabled;
-  const gate2 = draft.gate2Enabled ?? channel.approvalGateConfig.gate2Enabled;
+  const autonomy = autonomyEdit ?? savedAutonomy;
+  const gate2 = changes.gate2Enabled ?? channel.approvalGateConfig.gate2Enabled;
   const limit = spendText !== null ? (spendText.trim() === '' ? null : Number(spendText)) : savedBudget;
   const limitValid = limit !== null && !Number.isNaN(limit) && limit > 0;
 
-  // B7 as built: the server rejects gate2Enabled:false unless
-  // defaultPrivacyStatus is 'private', and rejects leaving 'private' while
-  // Gate 2 is off. Mirror both directions in the UI so a doomed request is
-  // never even sent.
-  const gate2SwitchDisabled = visibility !== 'private';
+  // B7 as built: the server rejects gate2Enabled:false unless defaultPrivacyStatus is 'private', and rejects leaving
+  // 'private' while Gate 2 is off. Auto-Private sets both together; visibility stays locked while Gate 2 is off.
   const visibilityRestrictedToPrivate = !gate2;
 
   const canEdit = flags.channelEdit || flags.channelSettings || flags.gateToggles;
@@ -328,11 +357,12 @@ export default function ChannelSettingsScreen() {
           <Pressable
             onPress={() => router.push({ pathname: '/channel/[id]/profile', params: { id: channel.id } })}
             accessibilityRole="button"
-            accessibilityLabel={entry === 'none' ? 'Set up content profile' : 'Content profile'}
+            accessibilityLabel={entry === 'none' ? 'Set up studio settings' : 'Studio settings'}
           >
             <Card style={styles.profileEntry}>
               <View style={styles.rowText}>
-                <Text style={styles.cardTitle}>{entry === 'none' ? 'Set up content profile' : 'Content profile'}</Text>
+                <Text style={styles.cardTitle}>{entry === 'none' ? 'Set up studio settings' : 'Studio settings'}</Text>
+                <Text style={styles.meta}>Narrative style & tone · Visual style · YouTube packaging</Text>
                 <Text style={styles.meta}>
                   {entry === 'none' || !profile.data
                     ? SETUP_ENTRY_SUBTITLE
@@ -346,7 +376,7 @@ export default function ChannelSettingsScreen() {
       })()}
 
       <Card>
-        <Text style={styles.cardTitle}>Identity</Text>
+        <Text style={styles.cardTitle}>Identity & YouTube</Text>
         <Text style={styles.label}>Name</Text>
         {flags.channelEdit ? (
           <TextInput
@@ -359,7 +389,7 @@ export default function ChannelSettingsScreen() {
         ) : (
           <Text style={styles.body}>{channel.name}</Text>
         )}
-        <Text style={styles.label}>Niche description</Text>
+        <Text style={styles.label}>What the channel is about</Text>
         {flags.channelEdit ? (
           <>
             <TextInput
@@ -376,74 +406,6 @@ export default function ChannelSettingsScreen() {
         ) : (
           <Text style={styles.body}>{channel.nicheDescription}</Text>
         )}
-      </Card>
-
-      {showVoiceLook ? (
-        <Card>
-          <Text style={styles.cardTitle}>Look</Text>
-          <View style={styles.switchRow}>
-            <Text style={styles.rowValue}>Captions</Text>
-            <Switch
-              value={captions}
-              onValueChange={(v) => set({ captionsEnabled: v })}
-              trackColor={{ true: color.accent, false: color.future }}
-              thumbColor={color.bg}
-            />
-          </View>
-          {flags.watermarkUpload ? (
-            <View style={styles.watermarkSection}>
-              <Text style={styles.label}>Watermark</Text>
-              {watermarkPath ? (
-                <View style={styles.watermarkRow}>
-                  {watermarkImage ? (
-                    <Image source={watermarkImage} style={styles.watermarkThumb} resizeMode="contain" />
-                  ) : (
-                    <View style={[styles.watermarkThumb, styles.watermarkThumbLoading]}>
-                      <ActivityIndicator size="small" color={color.muted} />
-                    </View>
-                  )}
-                  <View style={styles.watermarkActions}>
-                    <SecondaryButton
-                      label="Replace"
-                      icon="upload"
-                      onPress={handlePickWatermark}
-                      loading={watermarkBusy}
-                      disabled={watermarkBusy}
-                    />
-                    <SecondaryButton
-                      label="Remove"
-                      icon="trash-2"
-                      onPress={handleRemoveWatermark}
-                      loading={watermarkBusy}
-                      disabled={watermarkBusy}
-                    />
-                  </View>
-                </View>
-              ) : (
-                <Pressable
-                  style={styles.watermarkUpload}
-                  onPress={handlePickWatermark}
-                  disabled={watermarkBusy}
-                  accessibilityRole="button"
-                >
-                  {watermarkBusy ? (
-                    <ActivityIndicator size="small" color={color.ink} />
-                  ) : (
-                    <>
-                      <Feather name="upload" size={18} color={color.ink} />
-                      <Text style={styles.watermarkUploadText}>Upload logo</Text>
-                    </>
-                  )}
-                </Pressable>
-              )}
-              {watermarkError ? <Text style={styles.error}>{watermarkError}</Text> : null}
-            </View>
-          ) : null}
-        </Card>
-      ) : null}
-
-      <Card>
-        <Text style={styles.cardTitle}>Publishing</Text>
         {showPublishingVisibility ? (
           <>
             <Text style={styles.label}>Default visibility</Text>
@@ -454,7 +416,7 @@ export default function ChannelSettingsScreen() {
               disabledValues={visibilityRestrictedToPrivate ? (['unlisted', 'public'] as const) : undefined}
             />
             {visibilityRestrictedToPrivate ? (
-              <Text style={styles.meta}>Turn Gate 2 back on to change this.</Text>
+              <Text style={styles.meta}>Auto-Private keeps uploads Private. Pick another Autonomy mode to change this.</Text>
             ) : null}
           </>
         ) : null}
@@ -476,43 +438,95 @@ export default function ChannelSettingsScreen() {
             <SecondaryButton label="Connect" icon="play" onPress={handleConnect} loading={connecting} />
           )}
         </View>
+        {showVoiceLook ? (
+          <>
+            <View style={styles.switchRow}>
+              <Text style={styles.rowValue}>Captions</Text>
+              <Switch
+                value={captions}
+                onValueChange={(v) => set({ captionsEnabled: v })}
+                trackColor={{ true: color.accent, false: color.future }}
+                thumbColor={color.bg}
+              />
+            </View>
+            {flags.watermarkUpload ? (
+              <View style={styles.watermarkSection}>
+                <Text style={styles.label}>Watermark</Text>
+                {watermarkPath ? (
+                  <View style={styles.watermarkRow}>
+                    {watermarkImage ? (
+                      <Image source={watermarkImage} style={styles.watermarkThumb} resizeMode="contain" />
+                    ) : (
+                      <View style={[styles.watermarkThumb, styles.watermarkThumbLoading]}>
+                        <ActivityIndicator size="small" color={color.muted} />
+                      </View>
+                    )}
+                    <View style={styles.watermarkActions}>
+                      <SecondaryButton
+                        label="Replace"
+                        icon="upload"
+                        onPress={handlePickWatermark}
+                        loading={watermarkBusy}
+                        disabled={watermarkBusy}
+                      />
+                      <SecondaryButton
+                        label="Remove"
+                        icon="trash-2"
+                        onPress={handleRemoveWatermark}
+                        loading={watermarkBusy}
+                        disabled={watermarkBusy}
+                      />
+                    </View>
+                  </View>
+                ) : (
+                  <Pressable
+                    style={styles.watermarkUpload}
+                    onPress={handlePickWatermark}
+                    disabled={watermarkBusy}
+                    accessibilityRole="button"
+                  >
+                    {watermarkBusy ? (
+                      <ActivityIndicator size="small" color={color.ink} />
+                    ) : (
+                      <>
+                        <Feather name="upload" size={18} color={color.ink} />
+                        <Text style={styles.watermarkUploadText}>Upload logo</Text>
+                      </>
+                    )}
+                  </Pressable>
+                )}
+                {watermarkError ? <Text style={styles.error}>{watermarkError}</Text> : null}
+              </View>
+            ) : null}
+          </>
+        ) : null}
       </Card>
+
+      <ChannelMemoryCard channelId={channel.id} />
 
       {flags.gateToggles ? (
         <Card>
-          <Text style={styles.cardTitle}>Approvals</Text>
-          <View style={styles.switchRow}>
-            <View style={styles.rowText}>
-              <Text style={styles.rowValue}>Gate 1 · approve scripts</Text>
-              <Text style={styles.meta}>
-                Off: scripts that pass review (7+/10) go straight to video. A script that still fails after
-                3 retries waits for you.
-              </Text>
-            </View>
-            <Switch
-              value={gate1}
-              onValueChange={(v) => set({ gate1Enabled: v })}
-              trackColor={{ true: color.accent, false: color.future }}
-              thumbColor={color.bg}
-            />
-          </View>
-          <View style={styles.switchRow}>
-            <View style={styles.rowText}>
-              <Text style={styles.rowValue}>Gate 2 · approve videos</Text>
-              <Text style={styles.meta}>
-                {gate2SwitchDisabled
-                  ? 'Set default visibility to Private to turn this off.'
-                  : 'Off: videos that pass review publish automatically as Private.'}
-              </Text>
-            </View>
-            <Switch
-              value={gate2}
-              onValueChange={(v) => set({ gate2Enabled: v })}
-              disabled={gate2SwitchDisabled}
-              trackColor={{ true: color.accent, false: color.future }}
-              thumbColor={color.bg}
-            />
-          </View>
+          <Text style={styles.cardTitle}>Autonomy</Text>
+          {autonomy === 'legacy' ? <Text style={styles.meta}>{LEGACY_AUTONOMY_NOTE}</Text> : null}
+          {AUTONOMY_CHOICES.map((c) => {
+            const on = autonomy === c.value;
+            return (
+              <Pressable
+                key={c.value}
+                style={[styles.row, on && styles.rowOn]}
+                onPress={() => setAutonomyEdit(c.value)}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: on }}
+                accessibilityLabel={`${c.label}. ${c.note}`}
+              >
+                <Feather name={on ? 'check-circle' : 'circle'} size={20} color={on ? color.accent : color.muted} />
+                <View style={styles.rowText}>
+                  <Text style={styles.rowValue}>{c.label}</Text>
+                  <Text style={styles.rowCaption}>{c.note}</Text>
+                </View>
+              </Pressable>
+            );
+          })}
         </Card>
       ) : null}
 
@@ -626,6 +640,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.lg,
   },
   rowText: { flex: 1 },
+  rowOn: { borderColor: color.accent, backgroundColor: color.accentSoft },
   rowCaption: { ...type.meta, fontSize: 12 },
   rowValue: { fontFamily: font.semibold, fontSize: 15, color: color.ink },
   switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.md },

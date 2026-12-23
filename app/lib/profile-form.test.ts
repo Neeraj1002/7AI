@@ -1,7 +1,7 @@
 // App tests have no runner of their own; run with the server's vitest:
 //   cd studio && npx vitest run --root ../app
 import { test, assert } from 'vitest';
-import { EMPTY_FORM, buildProfileData, profileToForm, parseServerProfileError, profileEntrySummary, formsEqual, firstErrorField, formatsNote, sectionOfField, sectionSummary } from './profile-form';
+import { EMPTY_FORM, buildProfileData, profileToForm, parseServerProfileError, profileEntrySummary, formsEqual, firstErrorField, formatsNote, sectionOfField, sectionSummary, retiredSettings, clearRetiredSettings } from './profile-form';
 
 test('blank form builds an empty profile (everything falls back to defaults)', () => {
   assert.deepEqual(buildProfileData(EMPTY_FORM), { data: {}, localErrors: {} });
@@ -85,18 +85,20 @@ test('a server error on offeredFormatKeys lands on the formats field', () => {
   assert.deepEqual(r, { fields: { offeredFormatKeys: 'unknown format key' }, general: null });
 });
 
-test('section summaries: "{set} of {total} set" or "uses defaults"', () => {
-  assert.equal(sectionSummary(EMPTY_FORM, 'script'), 'uses defaults');
-  assert.equal(sectionSummary({ ...EMPTY_FORM, guide: 'x', targetSeconds: '40', editorCredit: 'no' }, 'script'), '2 of 5 set');
-  assert.equal(sectionSummary({ ...EMPTY_FORM, editorCredit: 'no', categoryId: '27' }, 'packaging'), '2 of 8 set');
-  assert.equal(sectionSummary({ ...EMPTY_FORM, defaultVoice: 'a', defaultMoodTag: 'b' }, 'audio'), '2 of 2 set');
+test('section summaries: "{n} set" or "uses defaults" (P4-T3 Studio Essentials + Advanced)', () => {
+  assert.equal(sectionSummary(EMPTY_FORM, 'narrative'), 'uses defaults');
+  assert.equal(sectionSummary({ ...EMPTY_FORM, guide: 'x' }, 'narrative'), '1 set');
+  assert.equal(sectionSummary({ ...EMPTY_FORM, editorCredit: 'no', categoryId: '27' }, 'packaging'), '1 set');
+  assert.equal(sectionSummary({ ...EMPTY_FORM, editorCredit: 'no', offeredFormatKeys: ['a'] }, 'advanced'), '2 set');
+  assert.equal(sectionSummary({ ...EMPTY_FORM, visualSkin: 'noir-dossier', artStyle: 'stickman-ink', defaultVoice: 'a' }, 'visual'), '3 set');
 });
 
 test('error reveal: field -> section, and the first error in screen order', () => {
-  assert.equal(sectionOfField('secondsPerStill'), 'visual');
-  assert.equal(sectionOfField('offeredFormatKeys'), null);
-  assert.equal(firstErrorField({ categoryId: 'bad', stylePrompt: 'bad' }), 'stylePrompt');
-  assert.equal(firstErrorField({ categoryId: 'bad', offeredFormatKeys: 'bad' }), 'offeredFormatKeys');
+  assert.equal(sectionOfField('artStyle'), 'visual');
+  assert.equal(sectionOfField('secondsPerStill'), 'advanced');
+  assert.equal(sectionOfField('offeredFormatKeys'), 'advanced');
+  assert.equal(firstErrorField({ stylePrompt: 'bad', categoryId: 'bad' }), 'categoryId');
+  assert.equal(firstErrorField({ guide: 'bad', styleTwist: 'bad' }), 'guide');
   assert.equal(firstErrorField({}), null);
 });
 
@@ -122,12 +124,10 @@ test('packaging.generateThumbnails defaults off when unset and round-trips when 
 });
 
 test('storyTests.readerPersona round-trips, summarizes cleanly, and maps server errors', () => {
-  assert.equal(sectionSummary(EMPTY_FORM, 'storyTests'), 'Default (neutral)');
-  assert.equal(sectionOfField('readerPersona'), 'storyTests');
+  assert.equal(sectionOfField('readerPersona'), 'advanced');
 
   const form = profileToForm({ storyTests: { readerPersona: 'Busy commuter who skips slow intros' } });
   assert.equal(form.readerPersona, 'Busy commuter who skips slow intros');
-  assert.equal(sectionSummary(form, 'storyTests'), 'Custom persona');
   assert.deepEqual(buildProfileData(form).data, {
     storyTests: { readerPersona: 'Busy commuter who skips slow intros' },
   });
@@ -136,4 +136,34 @@ test('storyTests.readerPersona round-trips, summarizes cleanly, and maps server 
     fields: { readerPersona: 'too long' },
     general: null,
   });
+});
+
+test('P4-T3: artStyle / styleTwist / visualSkin round-trip and map server errors', () => {
+  const form = profileToForm({ visual: { visualSkin: 'noir-dossier', artStyle: 'editorial-zine', styleTwist: ' 1970s newsroom ' } });
+  assert.equal(form.artStyle, 'editorial-zine');
+  assert.deepEqual(buildProfileData(form).data, {
+    visual: { visualSkin: 'noir-dossier', artStyle: 'editorial-zine', styleTwist: '1970s newsroom' },
+  });
+  assert.deepEqual(parseServerProfileError('Invalid channel profile: visual.styleTwist: too long').fields, { styleTwist: 'too long' });
+});
+
+test('P4-T3: a save never drops a sub-key the form has no input for (visual.cardPalette)', () => {
+  const loaded = { visual: { visualSkin: 'halftone-editorial', cardPalette: { accent: '#112233' } }, script: { guide: 'g' } };
+  const { data } = buildProfileData({ ...profileToForm(loaded), guide: 'new' }, loaded);
+  assert.deepEqual(data, { script: { guide: 'new' }, visual: { visualSkin: 'halftone-editorial', cardPalette: { accent: '#112233' } } });
+  // an owned key the creator cleared stays cleared
+  const cleared = buildProfileData({ ...profileToForm(loaded), visualSkin: '' }, loaded).data as { visual?: Record<string, unknown> };
+  assert.deepEqual(cleared.visual, { cardPalette: { accent: '#112233' } });
+});
+
+test('P4-T3: retired Path A settings are kept on save, listed, and clearable', () => {
+  const legacy = profileToForm({ script: { targetSeconds: 45 }, visual: { secondsPerStill: 4, defaultSource: 'ai-stills' }, audio: { defaultMoodTag: 'calm' } });
+  assert.deepEqual(buildProfileData(legacy).data, {
+    script: { targetSeconds: 45 },
+    visual: { defaultSource: 'ai-stills', secondsPerStill: 4 },
+    audio: { defaultMoodTag: 'calm' },
+  });
+  assert.deepEqual(retiredSettings(legacy).map((r) => r.key), ['targetSeconds', 'secondsPerStill', 'defaultSource', 'defaultMoodTag']);
+  assert.deepEqual(retiredSettings({ ...EMPTY_FORM, defaultSource: 'hybrid' }), []);
+  assert.deepEqual(buildProfileData(clearRetiredSettings(legacy)).data, {});
 });

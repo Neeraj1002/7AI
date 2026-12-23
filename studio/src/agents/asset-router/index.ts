@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { resolveProfileVisualStyle } from '../../channel-profile/visual-presets';
 import fs from 'node:fs/promises';
 import {
   cachedVideoExists,
@@ -284,8 +285,8 @@ export async function resolveAssetsForVisualPlan(
   const searchStockFootageFn = options.searchStockFootageFn ?? searchStockFootage;
 
   const continuityBible = visualPlan.continuityBible as ContinuityBible | undefined;
-  const stylePrompt = bible.channelProfile.visual?.stylePrompt ?? null;
-  const negativePrompt = bible.channelProfile.visual?.negativePrompt ?? null;
+  // P4-T3: one owner for a profile's style text (composer-backed profiles compile Skin x Medium here too).
+  const { stylePrompt, negativePrompt } = resolveProfileVisualStyle(bible.channelProfile.visual);
 
   const beats = visualPlan.beats;
   const targetSet = options.targetBeatIds ? new Set(options.targetBeatIds) : null;

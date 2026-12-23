@@ -4,33 +4,34 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC, useTRPCClient } from '../../../../lib/trpc';
-import { flags } from '../../../../lib/feature-flags';
-import {
-  directionDirty,
-  effectiveDirection,
-  saveLabel,
-  SAVE_ERROR,
-  savedDirectionOf,
-  withDirection,
-  type Direction,
-} from '../../../../lib/direction';
-import { DirectionCard } from '../../../../components/DirectionCard';
+import { savedDirectionOf } from '../../../../lib/direction';
 import { useAuth } from '../../../../lib/auth';
 import { useChannels } from '../../../../lib/channel-context';
 import { useOptionLists } from '../../../../lib/pipeline-options';
 import {
   buildProfileData,
+  clearRetiredSettings,
   firstErrorField,
   formatsNote,
   formsEqual,
   parseServerProfileError,
   profileToForm,
+  retiredSettings,
   sectionOfField,
   sectionSummary,
   type ProfileFieldKey,
   type ProfileForm,
   type ProfileSection,
 } from '../../../../lib/profile-form';
+import {
+  PATH_B_PRESET,
+  categoryLabel,
+  categoryOptions,
+  legacyPresetOf,
+  mergeNoteIntoGuide,
+  withStudioDefaults,
+} from '../../../../lib/studio-essentials';
+import { composerMode, stylePromptLabels } from '../../../../lib/visual-style';
 import { formatLengthLabel, isProfileFormatList } from '../../../../lib/formats';
 import { color, font, radius, space, type } from '../../../../lib/theme';
 import { FormScreen } from '../../../../components/FormScreen';
@@ -40,73 +41,68 @@ import { ConfirmSheet } from '../../../../components/ConfirmSheet';
 import { OptionSheet } from '../../../../components/OptionSheet';
 import { VoiceSheet } from '../../../../components/VoiceSheet';
 import { PrimaryButton } from '../../../../components/Buttons';
+import { VisualStyleComposer } from '../../../../components/VisualStyleComposer';
 
 const FACT_POLICIES = [
   { value: 'brief-only', label: 'Brief only' },
   { value: 'brief-plus-common', label: 'Brief plus common knowledge' },
 ];
 
-type SheetName = 'voice' | 'mood' | 'source' | 'fact' | null;
+type SheetName = 'voice' | 'fact' | 'category' | null;
 
-// Formats is open by default; every other section starts folded with a one-line summary.
-type SectionName = 'formats' | 'direction' | ProfileSection;
-
-// Sprint 4 FE E5 / N2 — the channel's Content profile (board N_S4ChannelProfile: Formats first, other sections fold). Fields are exactly
-// `ChannelProfileDataSchema`; saving always creates a new version (`channels.createProfileVersion`), and runs
-// already started keep theirs. Blank = "leave blank to use the default".
+// Path B P4-T3: the channel's Studio settings. Three Studio Essentials (Narrative style & tone guide, Visual style,
+// YouTube packaging) are open to read at a glance; power-user fields sit in one collapsed "Advanced studio overrides"
+// drawer. Identity & YouTube and Autonomy & budget live on the Channel screen. Every save creates a new
+// ChannelProfileVersion with the Explainer narrative style; keys the form does not show are carried over as read.
 export default function ContentProfileScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const trpc = useTRPC();
+  const trpcClient = useTRPCClient();
   const queryClient = useQueryClient();
   const { userId } = useAuth();
   const { channelById } = useChannels();
   const channel = channelById(id);
-  const { voices, visualSources, moodTags } = useOptionLists();
+  const { voices } = useOptionLists();
 
   const active = useQuery(trpc.channels.getActiveProfile.queryOptions({ channelId: id }));
   const versions = useQuery(trpc.channels.listProfileVersions.queryOptions({ channelId: id }));
   const createVersion = useMutation(trpc.channels.createProfileVersion.mutationOptions());
-  // Sprint 6 Task 4 (NEXT 6): the presets come from the server; the call is typed from the real AppRouter.
-  const trpcClient = useTRPCClient();
   const presetsQuery = useQuery({
     queryKey: ['channels', 'directionPresets'],
-    enabled: flags.creativeDirection,
     queryFn: () => trpcClient.channels.directionPresets.query(),
+    staleTime: Infinity,
   });
+  const categoriesQuery = useQuery({
+    queryKey: ['channels', 'youtubeCategories'],
+    queryFn: () => trpcClient.channels.youtubeCategories.query(),
+    staleTime: Infinity,
+  });
+  const explainer = presetsQuery.data?.find((p) => p.key === PATH_B_PRESET);
   const savedDirection = useMemo(() => savedDirectionOf(active.data?.data), [active.data]);
-  const [directionEdit, setDirectionEdit] = useState<Direction | null>(null);
-  const directionDraft: Direction = directionEdit ?? effectiveDirection(savedDirection);
-  const directionChanged = flags.creativeDirection && directionDirty(directionDraft, savedDirection);
-  const [saveFailed, setSaveFailed] = useState(false);
-  const [saveWarnings, setSaveWarnings] = useState<string[]>([]);
-  const [savedVersion, setSavedVersion] = useState<number | null>(null);
+  const legacyPreset = legacyPresetOf(savedDirection);
+  const legacyPresetLabel = presetsQuery.data?.find((p) => p.key === legacyPreset)?.label ?? legacyPreset;
+  // The saved direction note stays applied until the creator merges it into the guide (then it is cleared).
+  const [noteEdit, setNoteEdit] = useState<string | null>(null);
+  const directionNote = noteEdit ?? savedDirection?.note ?? '';
+  const [switchToExplainer, setSwitchToExplainer] = useState(false);
+
   const formatsQuery = useQuery(trpc.channels.listFormats.queryOptions());
   const formatData = formatsQuery.data;
   const validFormats = useMemo(() => (isProfileFormatList(formatData) ? formatData : null), [formatData]);
   const formatsUnavailable = formatsQuery.isError || (formatData !== undefined && validFormats === null);
   const allFormats = formatsUnavailable ? [] : (validFormats ?? []);
 
-  // The form is the server's active version until the user edits; `edits` holds the working copy.
   const baseline = useMemo(() => profileToForm(active.data?.data ?? null), [active.data]);
   const [edits, setEdits] = useState<ProfileForm | null>(null);
   const form = edits ?? baseline;
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<ProfileFieldKey, string>>>({});
   const [error, setError] = useState<string | null>(null);
   const [savedNote, setSavedNote] = useState<string | null>(null);
+  const [saveWarnings, setSaveWarnings] = useState<string[]>([]);
   const [barHeight, setBarHeight] = useState(0);
   const [discardOpen, setDiscardOpen] = useState(false);
   const [sheet, setSheet] = useState<SheetName>(null);
-  const [open, setOpen] = useState<Record<SectionName, boolean>>({
-    formats: true,
-    direction: false,
-    script: false,
-    storyTests: false,
-    visual: false,
-    audio: false,
-    packaging: false,
-  });
-  const toggleSection = (name: SectionName) => setOpen((o) => ({ ...o, [name]: !o[name] }));
-  // After a failed Save: reveal the section holding the first error, then scroll to that field.
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const scrollRef = useRef<ScrollView>(null);
   const contentRef = useRef<View>(null);
   const fieldRefs = useRef<Partial<Record<ProfileFieldKey, View | null>>>({});
@@ -116,9 +112,8 @@ export default function ContentProfileScreen() {
   const revealError = (errors: Partial<Record<ProfileFieldKey, string>>) => {
     const key = firstErrorField(errors);
     if (!key) return;
-    const section = sectionOfField(key);
-    setOpen((o) => ({ ...o, formats: key === 'offeredFormatKeys' ? true : o.formats, ...(section ? { [section]: true } : {}) }));
-    // Wait a moment so the opened section is laid out before measuring.
+    const section: ProfileSection | null = sectionOfField(key);
+    if (section === 'advanced') setAdvancedOpen(true);
     setTimeout(() => {
       const node = fieldRefs.current[key];
       const content = contentRef.current;
@@ -127,15 +122,22 @@ export default function ContentProfileScreen() {
     }, 80);
   };
 
-  const dirty = (edits !== null && !formsEqual(edits, baseline)) || directionChanged;
+  const noteChanged = noteEdit !== null && noteEdit.trim() !== (savedDirection?.note ?? '').trim();
+  const dirty = (edits !== null && !formsEqual(edits, baseline)) || noteChanged || switchToExplainer;
   const nextVersion = (versions.data?.[0]?.version ?? 0) + 1;
+  const touch = () => {
+    setSavedNote(null);
+    setSaveWarnings([]);
+  };
+  const setForm = (next: ProfileForm) => {
+    setEdits(next);
+    touch();
+  };
   const set = (key: Exclude<ProfileFieldKey, 'offeredFormatKeys'>, value: string) => {
     setEdits((e) => ({ ...(e ?? baseline), [key]: value }));
     setFieldErrors((e) => (e[key] ? { ...e, [key]: undefined } : e));
-    setSavedNote(null);
+    touch();
   };
-  // Kept in the library's order so New brief lists chips in a predictable order. A saved key the library no
-  // longer lists is kept at the end rather than silently dropped.
   const toggleFormat = (key: string) => {
     const cur = new Set(form.offeredFormatKeys);
     if (cur.has(key)) cur.delete(key);
@@ -144,39 +146,46 @@ export default function ContentProfileScreen() {
     const next = [...known.filter((k) => cur.has(k)), ...form.offeredFormatKeys.filter((k) => !known.includes(k) && cur.has(k))];
     setEdits((e) => ({ ...(e ?? baseline), offeredFormatKeys: next }));
     setFieldErrors((e) => (e.offeredFormatKeys ? { ...e, offeredFormatKeys: undefined } : e));
-    setSavedNote(null);
+    touch();
+  };
+  const mergeNote = () => {
+    setEdits((e) => {
+      const cur = e ?? baseline;
+      return { ...cur, guide: mergeNoteIntoGuide(cur.guide, directionNote) };
+    });
+    setNoteEdit('');
+    touch();
   };
 
   const save = useMutation({
     mutationFn: async () => {
-      const built = buildProfileData(form);
+      const built = buildProfileData(form, active.data?.data);
       if (Object.keys(built.localErrors).length > 0) {
         const err = new Error('local');
         (err as Error & { local?: typeof built.localErrors }).local = built.localErrors;
         throw err;
       }
-      // `data` is validated server-side (Zod); its message comes back per field.
-      // Whole profile data back: the form's sections, every key the app has no field for kept as read, and the direction only when it changed.
-      const data = withDirection(built.data, active.data?.data, directionChanged ? directionDraft : null) as typeof built.data;
+      // Top-level keys the form does not own (autonomyMode, ...) are carried over as read; Path B defaults applied.
+      const loaded = (active.data?.data ?? {}) as Record<string, unknown>;
+      const owned = new Set(['offeredFormatKeys', 'script', 'storyTests', 'visual', 'audio', 'packaging', 'direction']);
+      const carried = Object.fromEntries(Object.entries(loaded).filter(([k]) => !owned.has(k)));
+      const data = withStudioDefaults({ ...carried, ...built.data }, { directionNote }) as typeof built.data;
       return createVersion.mutateAsync({ channelId: id, data });
     },
     onSuccess: async (row) => {
       setError(null);
       setFieldErrors({});
       setSavedNote(`Saved as v${row.version}`);
-      setSaveFailed(false);
-      setSavedVersion(row.version);
       setSaveWarnings((row as { warnings?: string[] }).warnings ?? []);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: trpc.channels.getActiveProfile.queryKey({ channelId: id }) }),
         queryClient.invalidateQueries({ queryKey: trpc.channels.listProfileVersions.queryKey({ channelId: id }) }),
       ]);
-      // Only after the refetch, so the form never flashes the previous version.
       setEdits(null);
-      setDirectionEdit(null);
+      setNoteEdit(null);
+      setSwitchToExplainer(false);
     },
     onError: (err) => {
-      setSaveFailed(true);
       const local = (err as Error & { local?: Partial<Record<ProfileFieldKey, string>> }).local;
       if (local) {
         setFieldErrors(local);
@@ -187,12 +196,7 @@ export default function ContentProfileScreen() {
       const parsed = parseServerProfileError(err instanceof Error ? err.message : 'Failed to save.');
       setFieldErrors(parsed.fields);
       revealError(parsed.fields);
-      // R18: with the card on, a save that fails for no field in particular says only the app's own words, never the server's reason.
-      setError(
-        flags.creativeDirection && Object.keys(parsed.fields).length === 0
-          ? SAVE_ERROR
-          : (parsed.general ?? (Object.keys(parsed.fields).length > 0 ? 'Fix the highlighted fields.' : 'Failed to save.')),
-      );
+      setError(parsed.general ?? (Object.keys(parsed.fields).length > 0 ? 'Fix the highlighted fields.' : 'Failed to save.'));
     },
   });
 
@@ -213,7 +217,7 @@ export default function ContentProfileScreen() {
 
   if (!channel) {
     return (
-      <FormScreen variant="stack" title="Content profile">
+      <FormScreen variant="stack" title="Studio settings">
         <Text style={styles.body}>Channel not found.</Text>
       </FormScreen>
     );
@@ -223,18 +227,21 @@ export default function ContentProfileScreen() {
   const subtitle = active.data ? `${channel.name} · v${active.data.version} active` : channel.name;
   const labelOf = (list: { value: string; label: string }[], v: string, fallback: string) =>
     list.find((o) => o.value === v)?.label ?? fallback;
+  const mode = composerMode(form);
+  const promptLabels = stylePromptLabels(mode);
+  const retired = retiredSettings(form);
 
   const footer = (
     <BottomActionBar onHeight={setBarHeight}>
-      {error && !(flags.creativeDirection && error === SAVE_ERROR) ? <Text style={styles.error}>{error}</Text> : null}
+      {error ? <Text style={styles.error}>{error}</Text> : null}
       {savedNote ? <Text style={styles.saved}>{savedNote}</Text> : null}
+      {saveWarnings.map((w) => (
+        <Text key={w} style={styles.warn}>{w}</Text>
+      ))}
       <PrimaryButton
-        label={saveLabel({ dirty, saving: save.isPending, failed: saveFailed && dirty, nextVersion, flagOn: flags.creativeDirection })}
-        loadingLabel={flags.creativeDirection ? 'Saving…' : undefined}
+        label={save.isPending ? 'Saving…' : dirty ? `Save as v${nextVersion}` : 'No changes to save'}
         onPress={() => save.mutate()}
         disabled={!dirty}
-        style={flags.creativeDirection && !dirty ? { backgroundColor: color.surface2, opacity: 1 } : undefined}
-        labelStyle={flags.creativeDirection && !dirty ? { color: color.muted } : undefined}
         loading={save.isPending}
       />
       <Text style={styles.helper}>Saving creates a new version; runs already started keep theirs.</Text>
@@ -244,7 +251,7 @@ export default function ContentProfileScreen() {
   return (
     <FormScreen
       variant="stack"
-      title="Content profile"
+      title="Studio settings"
       subtitle={subtitle}
       onBack={goBack}
       footer={footer}
@@ -257,184 +264,145 @@ export default function ContentProfileScreen() {
         <Text style={styles.error}>Couldn&apos;t load the profile. Go back and try again.</Text>
       ) : (
         <View ref={contentRef} collapsable={false} style={styles.content}>
-          <Text style={styles.intro}>Applies to new runs on {channel.name}. Every field is optional. Tap a section to open it.</Text>
+          <Text style={styles.intro}>Applies to new videos on {channel.name}. Every field is optional.</Text>
 
           <Card>
-            <SectionHeader
-              title="Formats"
-              summary={`${form.offeredFormatKeys.length} selected`}
-              open={open.formats}
-              onPress={() => toggleSection('formats')}
-            />
-            {open.formats ? (
-              <View ref={(n) => register('offeredFormatKeys', n)} collapsable={false} style={styles.sectionBody}>
-                <Text style={styles.helper}>Pick 2 to 4 formats this channel uses.</Text>
-                {formatsQuery.isLoading ? <ActivityIndicator /> : null}
-                {formatsUnavailable ? <Text style={styles.fieldError} accessibilityRole="alert">Couldn&apos;t load the formats. Go back and try again.</Text> : null}
-                {(
-                  [
-                    ['Shorts', 'short'],
-                    ['Video', 'long'],
-                  ] as const
-                ).map(([name, kind]) => {
-                  const rows = allFormats.filter((x) => x.videoKind === kind);
-                  if (rows.length === 0) return null;
-                  return (
-                    <View key={kind}>
-                      <Text style={styles.groupName}>{name}</Text>
-                      {rows.map((x) => {
-                        const on = form.offeredFormatKeys.includes(x.key);
-                        return (
-                          <Pressable
-                            key={x.key}
-                            style={styles.formatRow}
-                            onPress={() => toggleFormat(x.key)}
-                            accessibilityRole="checkbox"
-                            accessibilityState={{ checked: on }}
-                            accessibilityLabel={x.label}
-                          >
-                            <View style={[styles.box, on && styles.boxOn]}>
-                              {on ? <Feather name="check" size={15} color={color.onAccent} /> : null}
-                            </View>
-                            <Text style={styles.formatLabel}>{x.label}</Text>
-                            <Text style={styles.labelNote}>{formatLengthLabel(x.targetSeconds)}</Text>
-                          </Pressable>
-                        );
-                      })}
-                    </View>
-                  );
-                })}
-                <ErrorLine error={fieldErrors.offeredFormatKeys} />
-                <Text style={[styles.note, formatsNote(form.offeredFormatKeys.length).warn && styles.noteWarn]}>
-                  {formatsNote(form.offeredFormatKeys.length).text}
+            <Text style={styles.cardTitle}>Narrative style & tone guide</Text>
+            <View style={styles.styleRow}>
+              <Feather name="book-open" size={18} color={color.ink} />
+              <View style={styles.flex}>
+                <Text style={styles.styleName}>{explainer?.label ?? 'Explainer'}</Text>
+                {explainer?.summary ? <Text style={styles.helper}>{explainer.summary}</Text> : null}
+              </View>
+            </View>
+            {legacyPreset && !switchToExplainer ? (
+              <View style={styles.notice}>
+                <Text style={styles.noticeText}>
+                  This channel still uses the retired “{legacyPresetLabel}” style. Saving any change switches it to Explainer.
                 </Text>
-                <Text style={styles.note}>Freeform is always available and isn&apos;t in this list.</Text>
+                <Pressable onPress={() => { setSwitchToExplainer(true); touch(); }} accessibilityRole="button">
+                  <Text style={styles.link}>Switch now</Text>
+                </Pressable>
               </View>
             ) : null}
-          </Card>
-
-          {flags.creativeDirection ? (
-            <Card>
-              <SectionHeader
-                title="Creative direction"
-                summary={`${presetsQuery.data?.find((p) => p.key === directionDraft.preset)?.label ?? (presetsQuery.isError ? 'Unavailable' : 'Loading')}${directionChanged ? ' ? Unsaved draft' : ''}${saveWarnings.length ? ' ? Warning' : ''}${error === SAVE_ERROR ? ' ? Save failed' : ''}`}
-                open={open.direction}
-                onPress={() => toggleSection('direction')}
-              />
-              {open.direction ? <View style={styles.sectionBody}><DirectionCard
-              presets={presetsQuery.data}
-              loading={presetsQuery.isLoading}
-              loadFailed={presetsQuery.isError}
-              saved={savedDirection}
-              draft={directionDraft}
-              onChange={(next) => {
-                setDirectionEdit(next);
-                setSaveWarnings([]);
-                setSaveFailed(false);
-                setSavedNote(null);
-              }}
-              saving={save.isPending}
-              savedVersion={savedVersion}
-              warnings={saveWarnings}
-              saveError={error === SAVE_ERROR}
-              /></View> : null}
-              {!open.direction && error === SAVE_ERROR ? <Text style={styles.error} accessibilityRole="alert">{SAVE_ERROR}</Text> : null}
-              {!open.direction && saveWarnings.length > 0 ? <Text style={styles.error} accessibilityRole="alert">Saved with a warning. Open Creative direction to read it.</Text> : null}
-            </Card>
-          ) : null}
-
-          <Card>
-            <SectionHeader title="Script" summary={sectionSummary(form, 'script')} open={open.script} onPress={() => toggleSection('script')} />
-            {open.script ? <View style={styles.sectionBody}>
-            <TextField fieldKey="guide" register={register} label="Script guide" value={form.guide} error={fieldErrors.guide} multiline
-              placeholder="Tone, audience, how hooks should sound…" onChange={(v) => set('guide', v)} />
-            <TextField fieldKey="targetSeconds" register={register} label="Target length for Shorts (15–60 s)" value={form.targetSeconds} error={fieldErrors.targetSeconds}
-              numeric onChange={(v) => set('targetSeconds', v)} />
-            <TextField fieldKey="bannedOpeners" register={register} label="Banned openers" note="one per line" value={form.bannedOpeners} error={fieldErrors.bannedOpeners}
-              multiline onChange={(v) => set('bannedOpeners', v)} />
-            <TextField fieldKey="bannedEndings" register={register} label="Banned endings" note="one per line" value={form.bannedEndings} error={fieldErrors.bannedEndings}
-              multiline onChange={(v) => set('bannedEndings', v)} />
-            <SelectField fieldKey="factPolicy" register={register} label="Fact policy" value={labelOf(FACT_POLICIES, form.factPolicy, '')} error={fieldErrors.factPolicy}
-              onPress={() => setSheet('fact')} />
-            </View> : null}
-          </Card>
-
-          <Card>
-            <SectionHeader title="Story Tests" summary={sectionSummary(form, 'storyTests')} open={open.storyTests} onPress={() => toggleSection('storyTests')} />
-            {open.storyTests ? (
-              <View style={styles.sectionBody}>
-                <TextField
-                  fieldKey="readerPersona"
-                  register={register}
-                  label="Reader persona"
-                  note="Optional persona used for pre-script Story Tests cold reads. Leave blank for the default neutral reader."
-                  placeholder="e.g. Curious commuter who skips slow intros and checks evidence"
-                  value={form.readerPersona}
-                  error={fieldErrors.readerPersona}
-                  multiline
-                  onChange={(v) => set('readerPersona', v)}
-                />
+            <TextField
+              fieldKey="guide"
+              register={register}
+              label="Tone & audience guide"
+              note="who it's for, how it should sound"
+              value={form.guide}
+              error={fieldErrors.guide}
+              multiline
+              placeholder="e.g. Curious adults, no jargon without a picture, calm and precise, end on what it means for the viewer"
+              onChange={(v) => set('guide', v)}
+            />
+            {directionNote.trim() ? (
+              <View style={styles.notice}>
+                <Text style={styles.noticeText}>Earlier direction note (still applied): “{directionNote.trim()}”</Text>
+                <Pressable onPress={mergeNote} accessibilityRole="button">
+                  <Text style={styles.link}>Merge into guide</Text>
+                </Pressable>
               </View>
             ) : null}
           </Card>
 
           <Card>
-            <SectionHeader title="Visuals" summary={sectionSummary(form, 'visual')} open={open.visual} onPress={() => toggleSection('visual')} />
-            {open.visual ? <View style={styles.sectionBody}>
-            <SelectField fieldKey="defaultSource" register={register} label="Default visual source" value={labelOf(visualSources, form.defaultSource || 'hybrid', 'AI + Motion')}
-              error={fieldErrors.defaultSource} onPress={() => setSheet('source')} />
-            <TextField fieldKey="stylePrompt" register={register} label="Style prompt" value={form.stylePrompt} error={fieldErrors.stylePrompt} multiline
-              onChange={(v) => set('stylePrompt', v)} />
-            <TextField fieldKey="negativePrompt" register={register} label="Negative prompt" value={form.negativePrompt} error={fieldErrors.negativePrompt} multiline
-              onChange={(v) => set('negativePrompt', v)} />
-            <TextField fieldKey="secondsPerStill" register={register} label="Seconds per still (1–10)" value={form.secondsPerStill} error={fieldErrors.secondsPerStill}
-              numeric onChange={(v) => set('secondsPerStill', v)} />
-            </View> : null}
-          </Card>
-
-          <Card>
-            <SectionHeader title="Audio" summary={sectionSummary(form, 'audio')} open={open.audio} onPress={() => toggleSection('audio')} />
-            {open.audio ? <View style={styles.sectionBody}>
-            <SelectField fieldKey="defaultVoice" register={register} label="Default voice" value={labelOf(voices, form.defaultVoice, '')} error={fieldErrors.defaultVoice}
+            <Text style={styles.cardTitle}>Visual style</Text>
+            <View ref={(n) => register('artStyle', n)} collapsable={false}>
+              <VisualStyleComposer form={form} onChange={setForm} />
+              <ErrorLine error={fieldErrors.visualSkin ?? fieldErrors.artStyle ?? fieldErrors.styleTwist} />
+            </View>
+            <SelectField fieldKey="defaultVoice" register={register} label="Narrator voice" value={labelOf(voices, form.defaultVoice, '')} error={fieldErrors.defaultVoice}
               onPress={() => setSheet('voice')} />
-            <SelectField fieldKey="defaultMoodTag" register={register} label="Music mood" value={labelOf(moodTags, form.defaultMoodTag, 'By script mood')} error={fieldErrors.defaultMoodTag}
-              onPress={() => setSheet('mood')} />
-            </View> : null}
           </Card>
 
           <Card>
-            <SectionHeader title="Packaging" summary={sectionSummary(form, 'packaging')} open={open.packaging} onPress={() => toggleSection('packaging')} />
-            {open.packaging ? <View style={styles.sectionBody}>
-            <TextField fieldKey="titleGuidance" register={register} label="Title guidance" value={form.titleGuidance} error={fieldErrors.titleGuidance} multiline
-              onChange={(v) => set('titleGuidance', v)} />
-            <TextField fieldKey="descriptionTemplate" register={register} label="Description template" value={form.descriptionTemplate} error={fieldErrors.descriptionTemplate}
-              multiline placeholder="Supports {summary} {sources} {editor} {hashtags}" onChange={(v) => set('descriptionTemplate', v)} />
-            <TextField fieldKey="hashtagsBase" register={register} label="Base hashtags" value={form.hashtagsBase} error={fieldErrors.hashtagsBase}
-              onChange={(v) => set('hashtagsBase', v)} />
-            <SwitchRow fieldKey="editorCredit" register={register} label="Editor credit in description" value={form.editorCredit === 'yes'} error={fieldErrors.editorCredit}
-              onChange={(on) => set('editorCredit', on ? 'yes' : 'no')} />
+            <Text style={styles.cardTitle}>YouTube packaging</Text>
+            <SelectField fieldKey="categoryId" register={register} label="Category" value={categoryLabel(categoriesQuery.data, form.categoryId)}
+              error={fieldErrors.categoryId} onPress={() => setSheet('category')} />
+            <TextField fieldKey="defaultLanguage" register={register} label="Language (e.g. en)" value={form.defaultLanguage} error={fieldErrors.defaultLanguage}
+              onChange={(v) => set('defaultLanguage', v)} />
+            <SwitchRow fieldKey="selfDeclaredMadeForKids" register={register} label="Made for kids" note="defaults to No" value={form.selfDeclaredMadeForKids === 'yes'}
+              error={fieldErrors.selfDeclaredMadeForKids} onChange={(on) => set('selfDeclaredMadeForKids', on ? 'yes' : 'no')} />
             <SwitchRow
               fieldKey="generateThumbnails"
               register={register}
               label="AI thumbnails & title concepts"
-              note="Generates 2–3 thumbnail & title options at Gate 2. Off by default to save image costs."
+              note="2–3 options at the final review; off by default to save image costs"
               value={form.generateThumbnails === 'yes'}
               error={fieldErrors.generateThumbnails}
               onChange={(on) => set('generateThumbnails', on ? 'yes' : 'no')}
             />
-            <SwitchRow fieldKey="selfDeclaredMadeForKids" register={register} label="Made for kids" note="defaults to No" value={form.selfDeclaredMadeForKids === 'yes'}
-              error={fieldErrors.selfDeclaredMadeForKids} onChange={(on) => set('selfDeclaredMadeForKids', on ? 'yes' : 'no')} />
-            <TextField fieldKey="categoryId" register={register} label="Category (YouTube id, e.g. 27)" value={form.categoryId} error={fieldErrors.categoryId}
-              onChange={(v) => set('categoryId', v)} />
-            <TextField fieldKey="defaultLanguage" register={register} label="Default language (e.g. en)" value={form.defaultLanguage} error={fieldErrors.defaultLanguage}
-              onChange={(v) => set('defaultLanguage', v)} />
-            </View> : null}
           </Card>
 
-          <Card style={styles.limits}>
-            <Text style={styles.cardTitle}>🔒 Platform limits (not editable)</Text>
-            <Text style={styles.limitRow}>• Shorts: 60 s max · Videos: 2 to 15 min</Text>
-            <Text style={styles.limitRow}>• AI-generated visuals are flagged as synthetic content on upload</Text>
+          <Card>
+            <SectionHeader
+              title="Advanced studio overrides"
+              summary={sectionSummary(form, 'advanced')}
+              open={advancedOpen}
+              onPress={() => setAdvancedOpen((o) => !o)}
+            />
+            {advancedOpen ? (
+              <View style={styles.sectionBody}>
+                <Text style={styles.groupName}>Prompt overrides</Text>
+                <TextField fieldKey="stylePrompt" register={register} label={promptLabels.style} note={promptLabels.note} value={form.stylePrompt}
+                  error={fieldErrors.stylePrompt} multiline onChange={(v) => set('stylePrompt', v)} />
+                <TextField fieldKey="negativePrompt" register={register} label={promptLabels.negative} value={form.negativePrompt}
+                  error={fieldErrors.negativePrompt} multiline onChange={(v) => set('negativePrompt', v)} />
+
+                <Text style={styles.groupName}>Script rules</Text>
+                <SelectField fieldKey="factPolicy" register={register} label="Fact policy" value={labelOf(FACT_POLICIES, form.factPolicy, '')} error={fieldErrors.factPolicy}
+                  onPress={() => setSheet('fact')} />
+                <TextField fieldKey="bannedOpeners" register={register} label="Banned openers" note="one per line" value={form.bannedOpeners} error={fieldErrors.bannedOpeners}
+                  multiline onChange={(v) => set('bannedOpeners', v)} />
+                <TextField fieldKey="bannedEndings" register={register} label="Banned endings" note="one per line" value={form.bannedEndings} error={fieldErrors.bannedEndings}
+                  multiline onChange={(v) => set('bannedEndings', v)} />
+                <TextField fieldKey="readerPersona" register={register} label="Cold-reader persona" note="for the story tests; blank = neutral reader"
+                  value={form.readerPersona} error={fieldErrors.readerPersona} multiline onChange={(v) => set('readerPersona', v)} />
+
+                <Text style={styles.groupName}>Packaging text</Text>
+                <TextField fieldKey="titleGuidance" register={register} label="Title guidance" value={form.titleGuidance} error={fieldErrors.titleGuidance} multiline
+                  onChange={(v) => set('titleGuidance', v)} />
+                <TextField fieldKey="descriptionTemplate" register={register} label="Description template" value={form.descriptionTemplate} error={fieldErrors.descriptionTemplate}
+                  multiline placeholder="Supports {summary} {sources} {editor} {hashtags}" onChange={(v) => set('descriptionTemplate', v)} />
+                <TextField fieldKey="hashtagsBase" register={register} label="Base hashtags" value={form.hashtagsBase} error={fieldErrors.hashtagsBase}
+                  onChange={(v) => set('hashtagsBase', v)} />
+                <SwitchRow fieldKey="editorCredit" register={register} label="Editor credit in description" value={form.editorCredit === 'yes'} error={fieldErrors.editorCredit}
+                  onChange={(on) => set('editorCredit', on ? 'yes' : 'no')} />
+
+                <Text style={styles.groupName}>Formats offered in New brief</Text>
+                <View ref={(n) => register('offeredFormatKeys', n)} collapsable={false}>
+                  {formatsQuery.isLoading ? <ActivityIndicator /> : null}
+                  {formatsUnavailable ? <Text style={styles.fieldError} accessibilityRole="alert">Couldn&apos;t load the formats. Go back and try again.</Text> : null}
+                  {allFormats.filter((x) => x.videoKind === 'long').map((x) => {
+                    const on = form.offeredFormatKeys.includes(x.key);
+                    return (
+                      <Pressable key={x.key} style={styles.formatRow} onPress={() => toggleFormat(x.key)} accessibilityRole="checkbox"
+                        accessibilityState={{ checked: on }} accessibilityLabel={x.label}>
+                        <View style={[styles.box, on && styles.boxOn]}>{on ? <Feather name="check" size={15} color={color.onAccent} /> : null}</View>
+                        <Text style={styles.formatLabel}>{x.label}</Text>
+                        <Text style={styles.labelNote}>{formatLengthLabel(x.targetSeconds)}</Text>
+                      </Pressable>
+                    );
+                  })}
+                  <ErrorLine error={fieldErrors.offeredFormatKeys} />
+                  <Text style={[styles.note, formatsNote(form.offeredFormatKeys.length).warn && styles.noteWarn]}>
+                    {formatsNote(form.offeredFormatKeys.length).text}
+                  </Text>
+                </View>
+
+                {retired.length > 0 ? (
+                  <View style={styles.notice}>
+                    <Text style={styles.noticeText}>
+                      Retired settings kept from an older version: {retired.map((r) => `${r.label} (${r.value})`).join(', ')}. Path B explainers no longer use them.
+                    </Text>
+                    <Pressable onPress={() => setForm(clearRetiredSettings(form))} accessibilityRole="button">
+                      <Text style={styles.link}>Clear</Text>
+                    </Pressable>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
           </Card>
 
           <Card>
@@ -457,26 +425,18 @@ export default function ContentProfileScreen() {
       <VoiceSheet
         visible={sheet === 'voice'}
         onClose={() => setSheet(null)}
-        title="Default voice"
+        title="Narrator voice"
         defaultLabel="Leave blank (channel default)"
         selected={form.defaultVoice || null}
         onSelect={(v) => set('defaultVoice', v ?? '')}
       />
       <OptionSheet
-        visible={sheet === 'mood'}
+        visible={sheet === 'category'}
         onClose={() => setSheet(null)}
-        title="Music mood"
-        options={[{ value: '', label: 'By script mood' }, ...moodTags]}
-        selected={form.defaultMoodTag}
-        onSelect={(v) => set('defaultMoodTag', v ?? '')}
-      />
-      <OptionSheet
-        visible={sheet === 'source'}
-        onClose={() => setSheet(null)}
-        title="Default visual source"
-        options={visualSources}
-        selected={form.defaultSource || 'hybrid'}
-        onSelect={(v) => set('defaultSource', v ?? 'hybrid')}
+        title="YouTube category"
+        options={categoryOptions(categoriesQuery.data, form.categoryId)}
+        selected={form.categoryId}
+        onSelect={(v) => set('categoryId', v ?? '')}
       />
       <OptionSheet
         visible={sheet === 'fact'}
@@ -491,7 +451,7 @@ export default function ContentProfileScreen() {
         onClose={() => setDiscardOpen(false)}
         icon="alert-triangle"
         title="Discard changes?"
-        body="Your unsaved edits to this profile will be lost."
+        body="Your unsaved edits to these settings will be lost."
         confirmLabel="Discard"
         destructive
         onConfirm={() => {
@@ -705,4 +665,11 @@ const styles = StyleSheet.create({
   versionMeta: { fontFamily: font.regular, fontSize: 14, color: color.muted },
   error: { ...type.body, color: color.danger },
   saved: { ...type.meta, color: color.okText },
+  warn: { ...type.meta, color: color.warnText },
+  flex: { flex: 1 },
+  styleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: space.sm },
+  styleName: { fontFamily: font.bold, fontSize: 15, color: color.ink },
+  notice: { flexDirection: 'row', alignItems: 'center', gap: space.md, padding: space.md, borderRadius: radius.md, backgroundColor: color.warnSoft },
+  noticeText: { flex: 1, ...type.meta, fontSize: 13, lineHeight: 18, color: color.ink },
+  link: { fontFamily: font.black, fontSize: 13, color: color.accentText },
 });

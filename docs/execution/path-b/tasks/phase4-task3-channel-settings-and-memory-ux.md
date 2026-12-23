@@ -87,7 +87,7 @@ Simplifies creator channel configuration and closes the visibility loop by surfa
 ### Files to Modify
 - `studio/src/channel-profile/schema.ts` & `resolve.ts` — Add optional `artStyle` & `styleTwist` on `ChannelProfileVisualSchema` and resolve compiled `stylePrompt` defaults cleanly when preset-backed.
 - `studio/src/api/routers/channels.ts` — Add `visualPresets` query (returning skins, art styles, and starter recipes) and `getMemorySummary` read-only query backed by `PostgresChannelMemoryStore` + `toChannelMemorySnapshot`.
-- `studio/src/channel-profile/defaults.ts` (if present) / `schema.ts` — Ensure `explainer` is the clean creation default while keeping legacy enum parsing backward-compatible until `P4-T4`.
+- `studio/src/channel-profile/defaults.ts` (if present) / `schema.ts` — Ensure `explainer` is the clean creation default while keeping legacy enum parsing backward-compatible until `P4-T5`.
 - `app/app/(app)/channel/[id].tsx` & `app/app/(app)/channel/[id]/profile.tsx` — Streamline into Path-B-only **5 Studio Essentials** + collapsed `Advanced` drawer + `VisualStyleComposer` + `ChannelMemoryCard`.
 - `app/lib/profile-form.ts` & related tests (`app/components/*.test.ts`) — Update form mapping/tests for `visualSkin`, `artStyle`, `styleTwist`, unified `autonomyMode`, human `categoryId`, merged guide UX, and collapsed `Advanced`.
 
