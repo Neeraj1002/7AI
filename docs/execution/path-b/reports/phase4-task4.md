@@ -2,7 +2,7 @@
 
 **Date**: 2026-12-23
 **Status**: `$0.00` phase complete — live B3 600s run awaiting founder approval
-**Branch / worktree / PR**: `PATH_B_P4_T4_BE` / `D:\Study Material\7AI-PATH_B_P4_T4_BE` / PR: not yet opened
+**Branch / worktree / PR**: `PATH_B_P4_T4_BE` / `D:\Study Material\7AI-PATH_B_P4_T4_BE` / PR: #236 (draft)
 **Base**: `origin/main` @ `638291a` (PR `#234` P4-T3 merged)
 **Task doc**: `docs/execution/path-b/tasks/phase4-task4-pipeline-cost-optimization.md` **r2**, committed alone in `26c971f` (`PATH_B_P4_T4_BE_DOC: add task doc r2`). It was not on `main`. Note: the hand-off prompt said `r1`. The architect's source copy in `D:\Study Material\7AI\docs\...` is `r2` (adds the `options.list` ElevenLabs voice catalog and `ttsModelTier` UI exposure), so r2 is what was synced (Hard rule 5).
 
