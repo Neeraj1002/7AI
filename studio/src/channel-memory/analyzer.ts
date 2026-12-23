@@ -8,6 +8,7 @@ import {
 } from '../agents/performance-analytics/attribution';
 import {
   emptyChannelMemory,
+  rankSeriesMotifs,
   EpisodePostMortemSchema,
   ScorecardEntrySchema,
   type CandidateLesson,
@@ -16,6 +17,8 @@ import {
   type MemoryRuleCategory,
   type ProvenMemoryRule,
   type ScorecardEntry,
+  type SeriesMotifObservation,
+  type SeriesVisualMotif,
 } from './schema';
 import type { ChannelMemorySaveOptions, ChannelMemoryStore } from './store';
 
@@ -128,6 +131,96 @@ function computeVisualMixPct(bible: ProductionBible): {
   };
 }
 
+const MAX_MOTIFS_PER_EPISODE = 24;
+
+function clip(text: string, max: number): string {
+  const t = text.replace(/\s+/g, ' ').trim();
+  return t.length <= max ? t : `${t.slice(0, max - 1).trimEnd()}…`;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function asString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+}
+
+// Labels of the drawn parts (nodes, zones, barriers, lanes, rows...) one level deep, read loosely so a bible written by
+// an older diagram schema still contributes.
+function diagramElementLabels(spec: Record<string, unknown>): string[] {
+  const labels: string[] = [];
+  for (const value of Object.values(spec)) {
+    if (!Array.isArray(value)) continue;
+    for (const item of value) {
+      const label = asString(asRecord(item)?.label);
+      if (label && !labels.includes(label)) labels.push(label);
+    }
+  }
+  return labels.slice(0, 6);
+}
+
+/**
+ * Path B P4-T2: what this episode actually put on screen that a later episode of the same series could align with —
+ * the Visual Director's own choices (diagrams, map framings, palette meanings, recurring entities), read back from the
+ * ProductionBible. Pure data harvesting: no creative choice is made here.
+ */
+export function extractSeriesVisualMotifs(bible: ProductionBible): SeriesMotifObservation[] {
+  const out: SeriesMotifObservation[] = [];
+  const seen = new Set<string>();
+  const push = (kind: SeriesMotifObservation['kind'], label: string, descriptor: string) => {
+    const key = `${kind}\u0000${normalizeRuleKey(label)}`;
+    if (!normalizeRuleKey(label) || seen.has(key) || out.length >= MAX_MOTIFS_PER_EPISODE) return;
+    seen.add(key);
+    out.push({ kind, label: clip(label, 120), descriptor: clip(descriptor || label, 320) });
+  };
+
+  const continuity = asRecord(bible.visualPlan?.continuityBible) ?? {};
+  const entities = Array.isArray(continuity.recurringEntities) ? continuity.recurringEntities : [];
+  for (const raw of entities) {
+    const e = asRecord(raw);
+    const label = asString(e?.label);
+    if (!e || !label) continue;
+    const parts = [asString(e.visualDescriptor), asString(e.orientationRule) && `orientation: ${asString(e.orientationRule)}`];
+    push('visual_motif', label, parts.filter(Boolean).join('; '));
+  }
+  const palette = Array.isArray(continuity.paletteTokens) ? continuity.paletteTokens : [];
+  for (const token of palette) {
+    const t = asString(token);
+    if (t) push('color_semantic', t, `Palette token carried through the episode: ${t}`);
+  }
+
+  for (const beat of bible.visualPlan?.beats ?? []) {
+    const diagram = asRecord(beat.motionDiagram);
+    const kind = asString(diagram?.kind);
+    if (diagram && kind) {
+      const title = asString(diagram.title);
+      const elements = diagramElementLabels(diagram);
+      const tone = asString(diagram.tone) ?? 'light';
+      push(
+        'system_diagram',
+        title ?? `${kind} of ${elements.slice(0, 2).join(' / ') || beat.spokenAnchor}`,
+        `${kind} diagram (${tone} tone)${elements.length > 0 ? `, elements: ${elements.join(', ')}` : ''}; anchored on "${beat.spokenAnchor}"`,
+      );
+    }
+    const card = asRecord(beat.cardSpec);
+    if (card && card.kind === 'map-route') {
+      const waypoints = (Array.isArray(card.waypoints) ? card.waypoints : [])
+        .map((w) => asString(asRecord(w)?.label))
+        .filter((w): w is string => Boolean(w));
+      const label = asString(card.title) ?? waypoints.join(' → ');
+      if (label) {
+        push(
+          'map_projection',
+          label,
+          `map-route card${waypoints.length > 0 ? ` framing ${waypoints.join(' → ')}` : ''}${card.connectRoute ? ', route line drawn' : ''}`,
+        );
+      }
+    }
+  }
+  return out;
+}
+
 /**
  * Computes the ADR-004 non-clickbait composite score (0..1):
  * weights 30s retention (35%) + APV (45%) + accuracy/integrity (20%).
@@ -189,6 +282,7 @@ export function analyzeEpisodeRetention(
 ): EpisodePostMortem {
   const evaluatedAt = options.evaluatedAt ?? new Date().toISOString();
   const { visualMixPct, avgShotLengthSec } = computeVisualMixPct(bible);
+  const seriesVisualMotifs = extractSeriesVisualMotifs(bible);
   const views =
     typeof snapshot?.views === 'number' && Number.isFinite(snapshot.views)
       ? snapshot.views
@@ -300,6 +394,7 @@ export function analyzeEpisodeRetention(
       staticStretchCount: alignment.staticStretches.length,
       visualMixPct,
       avgShotLengthSec,
+      seriesVisualMotifs,
       summary,
     });
   }
@@ -371,6 +466,7 @@ export function analyzeEpisodeRetention(
       staticStretchCount: 0,
       visualMixPct,
       avgShotLengthSec,
+      seriesVisualMotifs,
       summary,
     });
   }
@@ -487,6 +583,7 @@ export function analyzeEpisodeRetention(
     staticStretchCount: 0,
     visualMixPct,
     avgShotLengthSec,
+    seriesVisualMotifs,
     summary,
   });
 }
@@ -547,6 +644,45 @@ function mergeRule(
     lastVerifiedAt: timestamp,
   };
   existing.push(rule);
+}
+
+export const MAX_SERIES_MOTIFS = 40;
+
+/**
+ * Path B P4-T2: folds one episode's observed motifs into the channel's cross-episode lexicon. Keyed by kind + normalized
+ * label; re-analysing the same run never double-counts (episodeCount is the number of distinct runIds). The latest
+ * descriptor wins so the lexicon follows how the motif is drawn now. Bounded to MAX_SERIES_MOTIFS, most-reused first.
+ */
+export function mergeSeriesVisualLexicon(
+  existing: SeriesVisualMotif[],
+  observations: SeriesMotifObservation[],
+  runId: string,
+  timestamp: string,
+): SeriesVisualMotif[] {
+  const next = existing.map((m) => ({ ...m, runIds: [...m.runIds] }));
+  for (const obs of observations) {
+    const key = normalizeRuleKey(obs.label);
+    if (!key) continue;
+    const match = next.find((m) => m.kind === obs.kind && normalizeRuleKey(m.label) === key);
+    if (match) {
+      if (!match.runIds.includes(runId)) match.runIds.push(runId);
+      match.episodeCount = match.runIds.length;
+      match.descriptor = obs.descriptor;
+      match.lastSeenAt = timestamp;
+      continue;
+    }
+    next.push({
+      id: computeRuleId(`motif:${obs.kind}`, obs.label),
+      kind: obs.kind,
+      label: obs.label,
+      descriptor: obs.descriptor,
+      runIds: [runId],
+      episodeCount: 1,
+      firstSeenAt: timestamp,
+      lastSeenAt: timestamp,
+    });
+  }
+  return rankSeriesMotifs(next).slice(0, MAX_SERIES_MOTIFS);
 }
 
 function isScorecardEntry(value: EpisodePostMortem | ScorecardEntry): value is ScorecardEntry {
@@ -697,6 +833,13 @@ export async function updateChannelMemory(
         next.visualMixStats.bestRetentionMix = bestSoFar.visualMixPct;
       }
     }
+
+    next.seriesVisualLexicon = mergeSeriesVisualLexicon(
+      next.seriesVisualLexicon ?? [],
+      pm.seriesVisualMotifs,
+      pm.runId,
+      now,
+    );
 
     for (const h of pm.candidateHookLessons) {
       mergeRule(next.provenHookPatterns, h, 'hook', pm.runId, now, founderConfirmed);

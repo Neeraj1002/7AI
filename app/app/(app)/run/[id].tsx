@@ -64,6 +64,7 @@ import { BottomActionBar } from '../../../components/BottomActionBar';
 import { GateActionBar, type Privacy } from '../../../components/GateActionBar';
 import { ClampedText } from '../../../components/ClampedText';
 import { QualityChecksCard } from '../../../components/QualityChecksCard';
+import { ProductionIntelligenceCard } from '../../../components/ProductionIntelligenceCard';
 import { Gate1ReviewCards, RepeatTopicBanner } from '../../../components/Gate1ReviewCards';
 import {
   activeReviewNotes,
@@ -1099,6 +1100,9 @@ export default function RunDetailScreen() {
           chooseMutation.mutate({ runId: run.id, packageId: editingPackage!.id, editedTitle: title }, { onSuccess: () => setEditingPackage(null) })
         }
       />
+
+      {/* Path B P4-T2: the AI's decisions on this run; renders nothing for legacy runs. */}
+      <ProductionIntelligenceCard intelligence={data.productionIntelligence} />
 
       {data.spentUsd !== undefined ? (
         <CostCard

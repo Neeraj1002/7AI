@@ -57,6 +57,14 @@ import { assertWithinRunLimit } from './run-budget';
 import { sumCommittedRunSpendUsd } from './spend-reservations';
 import { failureOutputFromError, failureUsageEvents, llmUsageRows } from './stage-failure';
 import { runAngleStepForRun } from './story-tests-stage';
+import {
+  AUTONOMY_REVIEW_AGENT,
+  decideGate1Autonomy,
+  isCalibratedAutonomy,
+  pickAutonomousAngle,
+  type AutonomousAngleDecision,
+} from './autonomy-policy';
+import { applyAngleChoice } from '../story-tests/choice';
 import { callLLM, resolvePurpose, type LLMResponse } from '../llm';
 import {
   ELEVENLABS_SFX_MODEL,
@@ -459,7 +467,18 @@ export async function runPathBIntakeStage(runId: string): Promise<PipelineRun> {
     });
     await persistRunProductionBible(run, initialBible);
 
-    const storyTests = await runAngleStepForRun({ run, stageId: stage.id, intake: intakeOut });
+    let storyTests = await runAngleStepForRun({ run, stageId: stage.id, intake: intakeOut });
+    // P4-T2: a calibrated channel ('single_gate' / 'autonomous_private') does not wait on the angle choice. The pick and
+    // its rationale are written to the ReviewLog with the intake completion below.
+    let autonomousAngle: AutonomousAngleDecision | null = null;
+    if (storyTests && isCalibratedAutonomy(config.autonomyMode)) {
+      autonomousAngle = pickAutonomousAngle(storyTests);
+      if (autonomousAngle) {
+        const applied = applyAngleChoice(storyTests, autonomousAngle.angleId, new Date());
+        if (applied.ok) storyTests = applied.next;
+        else autonomousAngle = null;
+      }
+    }
     const pauseForAngle = storyTests?.angleStep.status === 'waiting';
     const pipelineTags = buildPipelineTags({
       storyTestsOn: true,
@@ -502,6 +521,20 @@ export async function runPathBIntakeStage(runId: string): Promise<PipelineRun> {
         },
         tx,
       );
+      if (autonomousAngle) {
+        await insertReviewLog(
+          {
+            tenantId: run.tenantId,
+            channelId: run.channelId,
+            pipelineRunId: runId,
+            stageId: stage.id,
+            agent: AUTONOMY_REVIEW_AGENT,
+            verdict: autonomousAngle.angleId ? 'auto-angle' : 'auto-angle-brief',
+            rationale: autonomousAngle.rationale,
+          },
+          tx,
+        );
+      }
       return updatePipelineRun(
         runId,
         {
@@ -799,7 +832,9 @@ export async function runPathBScriptReviewStage(
     direction: config.direction,
     styleGuide: config.scriptGuide,
     requirements: briefParts.constraints,
-    chosenAngle: pinnedAngle ? { title: pinnedAngle.title, promise: pinnedAngle.promise } : null,
+    // ScriptContextSchema requires the angle's id (same shape the generation stage stores); dropping it made every
+    // Path B run with a chosen angle fail script review.
+    chosenAngle: pinnedAngle ? { id: pinnedAngle.id, title: pinnedAngle.title, promise: pinnedAngle.promise } : null,
     factPolicy: evidence.factPolicy ?? config.factPolicy,
     permittedInvention: null,
     audienceGuidance: null,
@@ -983,7 +1018,20 @@ export async function runPathBScriptReviewStage(
     }
 
     const bible = await loadRunProductionBible(run);
-    const autoApprove = outcome === 'ready' && channel.approvalGateConfig.gate1Enabled === false;
+    const channelGate1Off = outcome === 'ready' && channel.approvalGateConfig.gate1Enabled === false;
+    // P4-T2: calibrated autonomy skips Gate 1 only on a clean critic pass with fully grounded research. A run with no
+    // research dossier at all counts as ungrounded, so it pauses.
+    const dossierForGate =
+      bible?.research ?? (intakeStage?.output as { researchDossier?: ResearchDossier } | null | undefined)?.researchDossier;
+    const gate1Autonomy = channelGate1Off
+      ? ({ action: 'not_applicable' } as const)
+      : decideGate1Autonomy({
+          mode: config.autonomyMode,
+          reviewOutcome: outcome,
+          blockingFindings: factualConcerns,
+          researchGaps: dossierForGate ? dossierForGate.gaps : ['no research dossier was recorded for this run'],
+        });
+    const autoApprove = channelGate1Off || gate1Autonomy.action === 'auto_approve';
     if (bible) {
       const drafts = [
         ...(bible.script?.drafts ?? [{ attempt: 1, text: script.scriptText, chapters: script.chapters ?? [] }]),
@@ -1049,7 +1097,24 @@ export async function runPathBScriptReviewStage(
             stageId: gate.id,
             agent: 'system',
             verdict: 'auto-approve',
-            rationale: 'Gate 1 disabled for this channel — automatically approved Path B Explainer script.',
+            rationale:
+              gate1Autonomy.action === 'auto_approve'
+                ? gate1Autonomy.rationale
+                : 'Gate 1 disabled for this channel — automatically approved Path B Explainer script.',
+          },
+          tx,
+        );
+      }
+      if (gate1Autonomy.action === 'pause') {
+        await insertReviewLog(
+          {
+            tenantId: run.tenantId,
+            channelId: run.channelId,
+            pipelineRunId: runId,
+            stageId: stage.id,
+            agent: AUTONOMY_REVIEW_AGENT,
+            verdict: 'paused-gate1',
+            rationale: gate1Autonomy.rationale,
           },
           tx,
         );

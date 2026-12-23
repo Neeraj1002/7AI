@@ -27,7 +27,7 @@ import {
   visualOptionsForKind,
 } from '../../lib/new-brief-options';
 import { MAX_SOURCES, evaluateBriefReadiness, extractLinksFromBriefText, validateSources } from '../../lib/brief-extras';
-import { canEditChannelProfile, formatLengthLabel, formatLengthNote } from '../../lib/formats';
+import { canEditChannelProfile, formatLengthNote } from '../../lib/formats';
 import { useAuth } from '../../lib/auth';
 import { DropdownField } from '../../components/DropdownField';
 import { CostBlock } from '../../components/CostBlock';
@@ -113,9 +113,14 @@ export default function NewBriefScreen() {
   const [formatKey, setFormatKey] = useState<string | null>(null);
   const [formatsOpen, setFormatsOpen] = useState(false);
   // Sprint 4 FE N3 R1 — Type (Shorts | Video), the Video length and the Video's spend limit.
-  const [kind, setKind] = useState<VideoKind>(() => (params.videoKind === 'long' ? 'long' : 'short'));
+  // P4-T2: Path B Long-Form Explainer is the default; a Short is only chosen in "Customize this episode" (or carried by
+  // an "Edit brief & run again" prefill of a Short).
+  const [kind, setKind] = useState<VideoKind>(() => (params.videoKind === 'short' ? 'short' : 'long'));
+  // P4-T2: secondary controls live in a collapsed drawer. A re-run prefill opens it so carried-over overrides are seen.
+  const [customizeOpen, setCustomizeOpen] = useState(() =>
+    Boolean(params.voice || params.visualSource || params.audioLayer || params.videoKind === 'short'),
+  );
   const [typeOpen, setTypeOpen] = useState(false);
-  const [lengthOpen, setLengthOpen] = useState(false);
   const [minutesText, setMinutesText] = useState(() => {
     const fromRun = Number(params.targetDurationSec) / 60;
     return params.videoKind === 'long' && parseMinutes(String(fromRun)) !== null ? String(fromRun) : String(DEFAULT_LONG_MINUTES);
@@ -279,8 +284,14 @@ export default function NewBriefScreen() {
     );
   };
 
+  const visualLabel = visualOptionsForKind(VISUAL_SOURCES, isLong).find((o) => o.value === visual)?.label ?? visual;
+  const typeLabel = TYPE_OPTIONS.find((t) => t.value === kind)!.label;
+  const customizeSummary = [typeLabel, format?.label ?? 'Freeform', visualLabel, voiceLabel, musicLabel].join(' · ');
+  const presetMinutes = minutes !== null && (LENGTH_PRESETS as readonly number[]).includes(minutes) ? minutes : -1;
+
   return (
     <FormScreen variant="stack" title="New brief" contentContainerStyle={styles.content}>
+      {/* P4-T2: the 10-second path — Channel, brief, Length, Cost + Create video. Everything else is under Customize. */}
       <Text style={styles.label}>Channel</Text>
       {channelsLoading ? (
         <ActivityIndicator />
@@ -324,47 +335,6 @@ export default function NewBriefScreen() {
         </View>
       )}
 
-      <Text style={styles.label}>Type</Text>
-      <DropdownField
-        value={TYPE_OPTIONS.find((t) => t.value === kind)!.label}
-        onPress={() => setTypeOpen(true)}
-        accessibilityLabel="Type"
-      />
-      <Text style={styles.tip}>{TYPE_OPTIONS.find((t) => t.value === kind)!.helper}</Text>
-
-      <Text style={styles.label}>Format</Text>
-      {/* Freeform first, then this channel's formats; more than about 4 chips scroll sideways. */}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-        <FormatChip label="Freeform" active={activeKey === null} onPress={() => { setFormatKey(null); setError(null); }} />
-        {formats.map((f) => (
-          <FormatChip key={f.key} label={f.label} active={activeKey === f.key} onPress={() => { setFormatKey(f.key); setError(null); }} />
-        ))}
-        {formats.length > 0 ? (
-          <FormatChip
-            label={formats.length > 3 ? 'More ▾' : `All ${formats.length + 1} ▾`}
-            active={false}
-            onPress={() => setFormatsOpen(true)}
-          />
-        ) : null}
-      </ScrollView>
-      {format ? (
-        <Text style={styles.tip}>{format.scriptStructure}</Text>
-      ) : isLong && !noFormats ? (
-        <Text style={styles.tip}>Only formats made for videos are shown.</Text>
-      ) : noFormats ? (
-        // Board FmtBriefFreeformOnly: only Freeform shows. The link is for users who can edit the profile.
-        <View>
-          <Text style={styles.tip}>This channel has no formats yet.</Text>
-          {canEditProfile ? (
-            <Pressable onPress={openProfile} style={styles.formatsLinkRow} accessibilityRole="link">
-              <Text style={styles.formatsLink}>Add formats in Content profile ›</Text>
-            </Pressable>
-          ) : null}
-        </View>
-      ) : (
-        <Text style={styles.tip}>Freeform is the default. The chips are the formats this channel uses (set in Content profile).</Text>
-      )}
-
       <Text style={styles.label}>{isLong ? "What's the video about?" : "What's the short about?"}</Text>
       <TextInput
         selectionColor={color.accent}
@@ -377,22 +347,31 @@ export default function NewBriefScreen() {
         placeholder={
           format?.briefTemplate ??
           (isLong
-            ? 'Topic, angle and the facts to use — e.g. “Why the Great Wall isn’t visible from space”, plus your sources'
+            ? 'A sentence or two on the idea, plus any source links — e.g. “Why the Great Wall isn’t visible from space”'
             : 'Topic, angle and length — e.g. "30 sec on why octopuses have three hearts"')
         }
         placeholderTextColor={color.muted}
         multiline
         scrollEnabled
       />
-      <Text style={styles.tip}>Tip: the more specific the angle, the better the script.</Text>
       {readinessWarnings.map((w, idx) => (
         <View key={idx} style={styles.warnStrip}>
           <Feather name="alert-triangle" size={16} color={color.warnText} />
           <Text style={styles.warnStripText}>{w}</Text>
         </View>
       ))}
-      {detectedBriefLinks.length > 0 ? (
+      {detectedBriefLinks.length > 0 || sources.some((s) => s.trim()) ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+          {sources
+            .filter((src) => src.trim())
+            .map((src) => (
+              <FormatChip
+                key={`src-${src}`}
+                label={`✓ ${src.replace(/^https?:\/\//, '').slice(0, 28)}`}
+                active
+                onPress={() => setSources((prev) => prev.filter((v) => v !== src))}
+              />
+            ))}
           {detectedBriefLinks.map((link) => (
             <View key={link} style={{ flexDirection: 'row', alignItems: 'center', gap: space.xs }}>
               <FormatChip
@@ -413,53 +392,40 @@ export default function NewBriefScreen() {
         </ScrollView>
       ) : null}
 
-      <Text style={styles.label}>
-        Sources <Text style={styles.optionalNote}>· optional</Text>
-      </Text>
-      {sources.map((src, i) => (
-        <View key={i} style={styles.sourceRow}>
-          <Feather name="link" size={16} color={color.muted} />
-          <TextInput
-            style={styles.sourceInput}
-            value={src}
-            onChangeText={(t) => setSources((prev) => prev.map((v, j) => (j === i ? t : v)))}
-            placeholder="https://…"
-            placeholderTextColor={color.muted}
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
-            selectionColor={color.accent}
-            cursorColor={color.accent}
-          />
-          <Pressable
-            onPress={() => setSources((prev) => prev.filter((_, j) => j !== i))}
-            hitSlop={8}
-            accessibilityRole="button"
-            accessibilityLabel={`Remove source ${i + 1}`}
-          >
-            <Feather name="x" size={20} color={color.muted} />
-          </Pressable>
-        </View>
-      ))}
-      {sources.length < MAX_SOURCES ? (
-        <Pressable onPress={() => setSources((prev) => [...prev, ''])} accessibilityRole="button">
-          <Text style={styles.addSource}>+ Add a source link</Text>
-        </Pressable>
-      ) : null}
-      <Text style={styles.tip}>Shown to you at Gate 1 and credited in the video description.</Text>
-
-      <View style={styles.optionsHeader}>
-        <Text style={styles.optionsTitle}>Options</Text>
-        <Text style={styles.tip}>
-          {needsYoutube
-            ? 'Available once connected'
-            : format
-              ? `Length: ${isLong ? formatLengthLabel(format.targetSeconds) : `${format.targetSeconds}s`} (from format)`
-              : 'Channel defaults unless changed'}
-        </Text>
-      </View>
       <View style={needsYoutube ? styles.optionsDimmed : undefined} pointerEvents={needsYoutube ? 'none' : 'auto'}>
-        {!isLong && !format && flags.briefLength ? (
+        {isLong ? (
+          <>
+            <Text style={styles.label}>Length</Text>
+            {formatLocksLength ? (
+              <View style={styles.lengthLocked} accessibilityState={{ disabled: true }}>
+                <Text style={styles.lengthLockedText}>{formatLengthNote(format.targetSeconds)}</Text>
+              </View>
+            ) : (
+              <SegmentedControl
+                options={LENGTH_PRESETS.map((m) => ({ value: m as number, label: `${m} min` }))}
+                value={presetMinutes}
+                onChange={(m) => {
+                  setMinutesText(String(m));
+                  clearServerError();
+                }}
+              />
+            )}
+            {lengthErr ? <Text style={styles.fieldError}>{lengthErr}</Text> : null}
+            {error && serverPlace === 'length' ? <Text style={styles.fieldError}>{error}</Text> : null}
+            <View style={styles.costInline}>
+              <CostBlock
+                sections="estimate"
+                state={costState}
+                estimate={estimate}
+                maxSpend={maxSpend}
+                maxSpendError={spendErr}
+                onChangeMaxSpend={setMaxSpendEdited}
+                onRetry={() => estimateQuery.refetch()}
+                budgetServerError={error && serverPlace === 'budget' ? error : null}
+              />
+            </View>
+          </>
+        ) : !format && flags.briefLength ? (
           <>
             <Text style={styles.label}>Length</Text>
             <SegmentedControl
@@ -468,8 +434,7 @@ export default function NewBriefScreen() {
               onChange={setLengthOverride}
             />
           </>
-        ) : null}
-        {!isLong && format ? (
+        ) : format ? (
           <>
             <Text style={styles.label}>Length</Text>
             <View style={styles.lengthLocked} accessibilityState={{ disabled: true }}>
@@ -477,101 +442,12 @@ export default function NewBriefScreen() {
             </View>
           </>
         ) : null}
-        <Text style={styles.label}>Visuals</Text>
-        <SegmentedControl
-          options={visualOptionsForKind(VISUAL_SOURCES, isLong)}
-          value={visual}
-          onChange={setVisualOverride}
-        />
-        {visual === 'hybrid' ? <Text style={styles.tip}>{HYBRID_VISUAL_HELPER}</Text> : null}
-        <Pressable style={styles.optionRow} onPress={() => setVoiceOpen(true)} accessibilityRole="button">
-          <Feather name="mic" size={20} color={color.muted} />
-          <View style={styles.channelText}>
-            <Text style={styles.channelMeta}>Voice</Text>
-            <Text style={styles.channelName} numberOfLines={1}>{voiceLabel}</Text>
-          </View>
-          <Feather name="chevron-right" size={20} color={color.muted} />
-        </Pressable>
-        <Pressable style={styles.optionRow} onPress={() => setMusicOpen(true)} accessibilityRole="button">
-          <Feather name="music" size={20} color={color.muted} />
-          <View style={styles.channelText}>
-            <Text style={styles.channelMeta}>Background music</Text>
-            <Text style={styles.channelName} numberOfLines={1}>{musicLabel}</Text>
-          </View>
-          <Feather name="chevron-right" size={20} color={color.muted} />
-        </Pressable>
-        {isLong ? (
-          <>
-            <Text style={styles.label}>Length</Text>
-            <View style={styles.lengthRow}>
-              <DropdownField
-                style={styles.lengthDropdown}
-                value={
-                  formatLocksLength
-                    ? formatLengthLabel(format.targetSeconds)
-                    : minutes !== null && (LENGTH_PRESETS as readonly number[]).includes(minutes)
-                      ? `${minutes} min`
-                      : 'Custom'
-                }
-                onPress={() => setLengthOpen(true)}
-                disabled={formatLocksLength}
-                invalid={lengthErr !== null}
-                accessibilityLabel="Length"
-              />
-              <View
-                style={[
-                  styles.minutesField,
-                  lengthErr !== null && styles.minutesFieldError,
-                  formatLocksLength && styles.minutesFieldLocked,
-                ]}
-              >
-                <TextInput
-                  ref={minutesRef}
-                  style={[styles.minutesInput, formatLocksLength && styles.minutesTextLocked]}
-                  value={formatLocksLength ? String(format.targetSeconds / 60) : minutesText}
-                  onChangeText={(t) => {
-                    setMinutesText(t.replace(/[^\d]/g, '').slice(0, 3));
-                    clearServerError();
-                  }}
-                  editable={!formatLocksLength}
-                  keyboardType="number-pad"
-                  selectionColor={color.accent}
-                  cursorColor={color.accent}
-                  accessibilityLabel="Length in minutes"
-                />
-                <Text style={styles.minutesSuffix}>min</Text>
-              </View>
-            </View>
-            {formatLocksLength ? (
-              <Text style={styles.tip}>{formatLengthNote(format.targetSeconds)}</Text>
-            ) : lengthErr ? (
-              <Text style={styles.fieldError}>{lengthErr}</Text>
-            ) : (
-              <Text style={styles.tip}>{LENGTH_HELPER}</Text>
-            )}
-            {error && serverPlace === 'length' ? <Text style={styles.fieldError}>{error}</Text> : null}
-            <CostBlock
-              state={costState}
-              estimate={estimate}
-              maxSpend={maxSpend}
-              maxSpendError={spendErr}
-              onChangeMaxSpend={(t) => {
-                setMaxSpendEdited(t);
-                clearServerError();
-              }}
-              onRetry={() => estimateQuery.refetch()}
-              budgetServerError={error && serverPlace === 'budget' ? error : null}
-              maxSpendServerError={error && serverPlace === 'maxSpend' ? error : null}
-            />
-          </>
-        ) : null}
       </View>
 
       {error && serverPlace === 'general' ? <Text style={styles.error}>{error}</Text> : null}
-
       {createBlocked && hasRedItems ? <Text style={styles.tip}>Fix the items in red to continue.</Text> : null}
       <PrimaryButton
-        label="Create run"
+        label={isLong ? 'Create video' : 'Create short'}
         onPress={handleSubmit}
         loading={createRun.isPending}
         disabled={needsYoutube || createBlocked}
@@ -583,6 +459,161 @@ export default function NewBriefScreen() {
       ) : null}
       {needsReconnect ? (
         <Text style={styles.tip}>This channel&apos;s YouTube connection expired. Reconnect it in Channel settings before the run reaches upload.</Text>
+      ) : null}
+
+      <Pressable
+        style={styles.customizeHeader}
+        onPress={() => setCustomizeOpen((open) => !open)}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: customizeOpen }}
+        accessibilityLabel="Customize this episode"
+      >
+        <View style={styles.channelText}>
+          <Text style={styles.optionsTitle}>Customize this episode</Text>
+          <Text style={styles.tip} numberOfLines={1}>
+            {needsYoutube ? 'Available once connected' : customizeSummary}
+          </Text>
+        </View>
+        <Feather name={customizeOpen ? 'chevron-up' : 'chevron-down'} size={20} color={color.muted} />
+      </Pressable>
+
+      {customizeOpen ? (
+        <View
+          style={[styles.customizeBody, needsYoutube ? styles.optionsDimmed : undefined]}
+          pointerEvents={needsYoutube ? 'none' : 'auto'}
+        >
+          <Text style={styles.label}>Type</Text>
+          <DropdownField value={typeLabel} onPress={() => setTypeOpen(true)} accessibilityLabel="Type" />
+          <Text style={styles.tip}>{TYPE_OPTIONS.find((t) => t.value === kind)!.helper}</Text>
+
+          <Text style={styles.label}>Format</Text>
+          {/* Freeform first, then this channel's formats; more than about 4 chips scroll sideways. */}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
+            <FormatChip label="Freeform" active={activeKey === null} onPress={() => { setFormatKey(null); setError(null); }} />
+            {formats.map((f) => (
+              <FormatChip key={f.key} label={f.label} active={activeKey === f.key} onPress={() => { setFormatKey(f.key); setError(null); }} />
+            ))}
+            {formats.length > 0 ? (
+              <FormatChip
+                label={formats.length > 3 ? 'More ▾' : `All ${formats.length + 1} ▾`}
+                active={false}
+                onPress={() => setFormatsOpen(true)}
+              />
+            ) : null}
+          </ScrollView>
+          {format ? (
+            <Text style={styles.tip}>{format.scriptStructure}</Text>
+          ) : noFormats ? (
+            <View>
+              <Text style={styles.tip}>This channel has no formats yet.</Text>
+              {canEditProfile ? (
+                <Pressable onPress={openProfile} style={styles.formatsLinkRow} accessibilityRole="link">
+                  <Text style={styles.formatsLink}>Add formats in Content profile ›</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : (
+            <Text style={styles.tip}>Freeform is the default. The chips are the formats this channel uses (set in Content profile).</Text>
+          )}
+
+          {isLong && !formatLocksLength ? (
+            <>
+              <Text style={styles.label}>Custom length</Text>
+              <View style={[styles.minutesField, lengthErr !== null && styles.minutesFieldError]}>
+                <TextInput
+                  ref={minutesRef}
+                  style={styles.minutesInput}
+                  value={minutesText}
+                  onChangeText={(t) => {
+                    setMinutesText(t.replace(/[^\d]/g, '').slice(0, 3));
+                    clearServerError();
+                  }}
+                  keyboardType="number-pad"
+                  selectionColor={color.accent}
+                  cursorColor={color.accent}
+                  accessibilityLabel="Length in minutes"
+                />
+                <Text style={styles.minutesSuffix}>min</Text>
+              </View>
+              <Text style={styles.tip}>{LENGTH_HELPER}</Text>
+            </>
+          ) : null}
+
+          <Text style={styles.label}>Visuals</Text>
+          <SegmentedControl
+            options={visualOptionsForKind(VISUAL_SOURCES, isLong)}
+            value={visual}
+            onChange={setVisualOverride}
+          />
+          {visual === 'hybrid' ? <Text style={styles.tip}>{HYBRID_VISUAL_HELPER}</Text> : null}
+          <Pressable style={styles.optionRow} onPress={() => setVoiceOpen(true)} accessibilityRole="button">
+            <Feather name="mic" size={20} color={color.muted} />
+            <View style={styles.channelText}>
+              <Text style={styles.channelMeta}>Voice</Text>
+              <Text style={styles.channelName} numberOfLines={1}>{voiceLabel}</Text>
+            </View>
+            <Feather name="chevron-right" size={20} color={color.muted} />
+          </Pressable>
+          <Pressable style={styles.optionRow} onPress={() => setMusicOpen(true)} accessibilityRole="button">
+            <Feather name="music" size={20} color={color.muted} />
+            <View style={styles.channelText}>
+              <Text style={styles.channelMeta}>Background music</Text>
+              <Text style={styles.channelName} numberOfLines={1}>{musicLabel}</Text>
+            </View>
+            <Feather name="chevron-right" size={20} color={color.muted} />
+          </Pressable>
+
+          <Text style={styles.label}>
+            Sources <Text style={styles.optionalNote}>· optional</Text>
+          </Text>
+          {sources.map((src, i) => (
+            <View key={i} style={styles.sourceRow}>
+              <Feather name="link" size={16} color={color.muted} />
+              <TextInput
+                style={styles.sourceInput}
+                value={src}
+                onChangeText={(t) => setSources((prev) => prev.map((v, j) => (j === i ? t : v)))}
+                placeholder="https://…"
+                placeholderTextColor={color.muted}
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType="url"
+                selectionColor={color.accent}
+                cursorColor={color.accent}
+              />
+              <Pressable
+                onPress={() => setSources((prev) => prev.filter((_, j) => j !== i))}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={`Remove source ${i + 1}`}
+              >
+                <Feather name="x" size={20} color={color.muted} />
+              </Pressable>
+            </View>
+          ))}
+          {sources.length < MAX_SOURCES ? (
+            <Pressable onPress={() => setSources((prev) => [...prev, ''])} accessibilityRole="button">
+              <Text style={styles.addSource}>+ Add a source link</Text>
+            </Pressable>
+          ) : null}
+          <Text style={styles.tip}>Links in your brief are picked up automatically. Sources are credited in the video description.</Text>
+
+          {isLong ? (
+            <CostBlock
+              sections="maxSpend"
+              state={costState}
+              estimate={estimate}
+              maxSpend={maxSpend}
+              maxSpendError={spendErr}
+              onChangeMaxSpend={(t) => {
+                setMaxSpendEdited(t);
+                clearServerError();
+              }}
+              onRetry={() => estimateQuery.refetch()}
+              maxSpendServerError={error && serverPlace === 'maxSpend' ? error : null}
+            />
+          ) : null}
+        </View>
       ) : null}
 
       <FormatSheet
@@ -605,25 +636,6 @@ export default function NewBriefScreen() {
           // A chosen format that does not match the new Type is dropped (the list refetches for the new Type).
           setFormatKey(null);
           setError(null);
-        }}
-      />
-      <OptionSheet
-        visible={lengthOpen}
-        onClose={() => setLengthOpen(false)}
-        title="Length"
-        options={[...LENGTH_PRESETS.map((m) => ({ value: String(m), label: `${m} min` })), { value: 'custom', label: 'Custom' }]}
-        selected={
-          minutes !== null && (LENGTH_PRESETS as readonly number[]).includes(minutes) ? String(minutes) : 'custom'
-        }
-        onSelect={(v) => {
-          if (!v) return;
-          clearServerError();
-          if (v === 'custom') {
-            setMinutesText('');
-            setTimeout(() => minutesRef.current?.focus(), 0);
-          } else {
-            setMinutesText(v);
-          }
         }}
       />
       <VoiceSheet
@@ -755,8 +767,6 @@ const styles = StyleSheet.create({
   createRunDisabled: { backgroundColor: color.surface2 },
   createRunBlocked: { backgroundColor: color.border, opacity: 1 },
   createRunBlockedLabel: { color: '#8A8A8A' },
-  lengthRow: { flexDirection: 'row', gap: space.sm },
-  lengthDropdown: { flex: 1 },
   minutesField: {
     width: 128,
     minHeight: 48,
@@ -770,9 +780,7 @@ const styles = StyleSheet.create({
     backgroundColor: color.surface,
   },
   minutesFieldError: { borderWidth: 2, borderColor: color.danger },
-  minutesFieldLocked: { borderColor: color.border, backgroundColor: color.surface2 },
   minutesInput: { flex: 1, minWidth: 0, paddingVertical: 8, fontFamily: font.bold, fontSize: 15, color: color.ink },
-  minutesTextLocked: { color: color.muted },
   minutesSuffix: { fontFamily: font.regular, fontSize: 13, color: color.muted },
   fieldError: { ...type.meta, fontSize: 12, lineHeight: 17, color: color.danger },
   channelText: { flex: 1 },
@@ -794,7 +802,6 @@ const styles = StyleSheet.create({
   },
   inputFocused: { borderColor: color.accent },
   tip: { ...type.meta, fontSize: 12 },
-  optionsHeader: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', marginTop: space.md },
   optionsTitle: { fontFamily: font.black, fontSize: 15, color: color.ink },
   optionRow: {
     flexDirection: 'row',
@@ -806,4 +813,16 @@ const styles = StyleSheet.create({
     borderRadius: radius.lg,
   },
   error: { ...type.body, color: color.danger },
+  costInline: { marginTop: space.sm },
+  customizeHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    marginTop: space.md,
+    padding: space.md,
+    borderWidth: 1.5,
+    borderColor: color.future,
+    borderRadius: radius.lg,
+  },
+  customizeBody: { gap: space.sm },
 });

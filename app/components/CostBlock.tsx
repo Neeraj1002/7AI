@@ -22,6 +22,7 @@ export function CostBlock({
   onRetry,
   budgetServerError,
   maxSpendServerError,
+  sections = 'all',
 }: {
   state: 'estimating' | 'failed' | 'ready';
   estimate: CostEstimate | undefined;
@@ -33,12 +34,16 @@ export function CostBlock({
   budgetServerError?: string | null;
   /** A runs.create BAD_REQUEST about the spend limit, in the server's words. */
   maxSpendServerError?: string | null;
+  /** P4-T2: New brief shows the estimate inline and Max spend inside "Customize this episode". Default: both. */
+  sections?: 'all' | 'estimate' | 'maxSpend';
 }) {
+  const showEstimate = sections !== 'maxSpend';
+  const showMaxSpend = sections !== 'estimate';
   const blocked = state === 'ready' && estimate !== undefined && weeklyBudgetBlocked(estimate);
   const spendError = maxSpendError ?? maxSpendServerError ?? null;
   return (
     <View style={styles.wrap}>
-      {state === 'estimating' ? (
+      {!showEstimate ? null : state === 'estimating' ? (
         <View style={styles.card}>
           <View style={styles.cardRow}>
             <Text style={styles.cardTitle}>Estimating…</Text>
@@ -69,8 +74,10 @@ export function CostBlock({
           <Text style={styles.helper}>{estimateHelper(estimate)}</Text>
         </View>
       ) : null}
-      {budgetServerError ? <Text style={[styles.helper, styles.errorText]}>{budgetServerError}</Text> : null}
+      {showEstimate && budgetServerError ? <Text style={[styles.helper, styles.errorText]}>{budgetServerError}</Text> : null}
 
+      {showMaxSpend ? (
+      <>
       <View style={styles.spendRow}>
         <Text style={styles.spendLabel}>Max spend for this video</Text>
         <View style={[styles.spendField, spendError ? styles.spendFieldError : null]}>
@@ -87,6 +94,8 @@ export function CostBlock({
         </View>
       </View>
       <Text style={[styles.helper, spendError ? styles.errorText : null]}>{spendError ?? MAX_SPEND_HELPER}</Text>
+      </>
+      ) : null}
     </View>
   );
 }

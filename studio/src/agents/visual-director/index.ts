@@ -35,6 +35,7 @@ import { buildVisualDirectorSystemPrompt } from '../../prompts/system-prompts';
 import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
 import {
   formatChannelMemoryBlock,
+  formatSeriesVisualLexiconBlock,
   type ChannelMemoryData,
 } from '../../channel-memory/schema';
 import type {
@@ -294,6 +295,10 @@ function buildChapterUserMessage(params: {
   const channelMemoryBlock = formatChannelMemoryBlock(
     params.channelMemory ?? params.bible.channelMemory,
   );
+  // P4-T2: cross-episode visual continuity (stage context, Layer 8): what earlier episodes of the series drew.
+  const seriesLexiconBlock = formatSeriesVisualLexiconBlock(
+    params.channelMemory ?? params.bible.channelMemory,
+  );
   const partSuffix =
     params.partCount && params.partCount > 1
       ? ` (Part ${(params.partIndex ?? 0) + 1} of ${params.partCount})`
@@ -313,6 +318,7 @@ function buildChapterUserMessage(params: {
         }`
       : '',
     channelMemoryBlock,
+    seriesLexiconBlock,
     `Current rolling ContinuityBible (carry forward & refine):\n${JSON.stringify(params.continuityBible, null, 2)}`,
     params.emittedCardsSummary.length > 0
       ? `Previously emitted editorial cards and motion diagrams (do NOT duplicate these):\n${params.emittedCardsSummary.join('\n')}`
