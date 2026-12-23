@@ -5,6 +5,12 @@ import { AI_VIDEO_MODEL_KEYS } from '../../ai-video/types';
 
 export const DEFAULT_GENERATIVE_VIDEO_FRACTION = 0.05;
 
+// P4-T4: 195 -> 480 words. A standard 350–450-word 600 s chapter is now ONE chapter-coherent call (~4 calls
+// per episode instead of ~9), so the system prompt, continuity bible and emitted-cards summary are sent ~4 times
+// instead of ~9. If a call still hits the output ceiling (LLMCutOffError), that part alone is halved at a
+// sentence boundary and retried (see MIN_WORDS_TO_HALVE_ON_CUTOFF).
+export const MAX_WORDS_PER_VISUAL_BATCH = 480;
+
 export const VISUAL_STRATEGIES = [
   'generative-video',
   'editorial-card',

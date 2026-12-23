@@ -1,5 +1,14 @@
 import { router, publicProcedure } from '../trpc';
-import { TTS_VOICES, TTS_VOICE_KEYS, resolveMediaPurpose } from '../../media';
+import {
+  ELEVENLABS_VOICE_CATALOG,
+  TTS_MODEL_TIERS,
+  TTS_VOICES,
+  TTS_VOICE_KEYS,
+  resolveElevenLabsTtsModel,
+  resolveMediaPurpose,
+  resolveTtsPricing,
+} from '../../media';
+import { env } from '../../config/env';
 import { getPresignedDownloadUrl, isR2Configured } from '../../storage/r2-client';
 import { VISUAL_SOURCES, AUDIO_LAYERS } from '../../agents/video-generation/plan';
 
@@ -41,7 +50,33 @@ export const optionsRouter = router({
         licenceNote: voice.licenceNote,
         previews: await signPreviews(voice.previews),
       };
-    })),
+    })).then((openAiVoices) => [
+      ...openAiVoices,
+      // P4-T4 (AC1): the curated ElevenLabs documentary voices, offered only when the ElevenLabs key is configured.
+      // `key` is the el-* preset id a channel or run stores; the model shown is the default (multilingual) tier.
+      ...(env.ELEVENLABS_API_KEY
+        ? ELEVENLABS_VOICE_CATALOG.map((voice) => ({
+            key: voice.id,
+            label: voice.label,
+            provider: 'elevenlabs' as const,
+            model: resolveElevenLabsTtsModel(undefined),
+            toneTags: voice.toneTags,
+            defaultDirection: '',
+            licenceNote: 'ElevenLabs premade voice (commercial use under the ElevenLabs plan).',
+            previews: null,
+          }))
+        : []),
+    ]),
+    // P4-T4 (AC1): ElevenLabs model tiers with their real per-1k-character price, for New Brief and Channel settings.
+    ttsModelTiers: TTS_MODEL_TIERS.map((tier) => {
+      const model = resolveElevenLabsTtsModel(tier);
+      return {
+        key: tier,
+        label: tier === 'flash' ? 'Balanced (Flash)' : 'Studio (Multilingual)',
+        model,
+        usdPer1kChars: Math.round(resolveTtsPricing(model).perCharacterUsd * 1000 * 10_000) / 10_000,
+      };
+    }),
     visualSources: VISUAL_SOURCES,
     moodTags: AUDIO_LAYERS,
   })),

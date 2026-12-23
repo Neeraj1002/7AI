@@ -114,6 +114,8 @@ export function buildCreateRunPayload(args: {
   minutes: number | null;
   formatLocksLength: boolean;
   maxSpendUsd: number | null;
+  /** P4-T4: ElevenLabs narration tier picked for this run; null keeps the channel's own setting. */
+  ttsModelTier?: string | null;
 }) {
   const isLong = args.kind === 'long';
   const effectiveVisual = resolveVisualForKind(args.visual, isLong);
@@ -125,6 +127,7 @@ export function buildCreateRunPayload(args: {
     voice: args.voice as never,
     visualSource: effectiveVisual as never,
     ...(args.music ? { audioLayer: args.music as never } : {}),
+    ...(isLong && args.ttsModelTier ? { ttsModelTier: args.ttsModelTier as never } : {}),
     ...(!isLong && !args.activeKey && flags.briefLength ? ({ targetDurationSec: args.length } as object) : {}),
     ...longRunFields({
       kind: args.kind,

@@ -1054,6 +1054,7 @@ export const runsRouter = router({
           targetSeconds: request.targetSeconds,
           secondsPerStill: request.secondsPerStill,
           presetKey: request.profile?.direction?.preset,
+          ttsModelTier: input.ttsModelTier ?? request.profile?.audio?.ttsModelTier ?? null,
           ...(effectiveVisualSource && { visualSource: effectiveVisualSource }),
         });
         maxCostUsd = input.maxCostUsd ?? estimate.suggestedMaxUsd;
@@ -1131,7 +1132,13 @@ export const runsRouter = router({
         videoKind: z.enum(['short', 'long']),
         targetDurationSec: z.number().int().optional(),
         visualSource: z.enum(VISUAL_SOURCES).optional(),
-        options: z.object({ secondsPerStill: z.number().min(1).max(10).optional() }).optional(),
+        options: z
+          .object({
+            secondsPerStill: z.number().min(1).max(10).optional(),
+            // P4-T4: lets New Brief price the chosen ElevenLabs tier before the run is created.
+            ttsModelTier: z.enum(TTS_MODEL_TIERS).optional(),
+          })
+          .optional(),
       }),
     )
     .query(async ({ input, ctx }) => {
@@ -1153,6 +1160,7 @@ export const runsRouter = router({
         targetSeconds: request.targetSeconds,
         secondsPerStill: input.options?.secondsPerStill ?? request.secondsPerStill,
         presetKey: request.profile?.direction?.preset,
+        ttsModelTier: input.options?.ttsModelTier ?? request.profile?.audio?.ttsModelTier ?? null,
         ...(effectiveVisualSource && { visualSource: effectiveVisualSource }),
       });
       let remainingWeeklyUsd: number;

@@ -92,6 +92,9 @@ export default function NewBriefScreen() {
     params.audioLayer !== undefined ? params.audioLayer : undefined,
   );
   const [voiceOpen, setVoiceOpen] = useState(false);
+  // P4-T4: ElevenLabs narration tier for this run (null = the channel's setting). Long videos only.
+  const [ttsTierOverride, setTtsTierOverride] = useState<string | null>(null);
+  const [ttsTierOpen, setTtsTierOpen] = useState(false);
   const [musicOpen, setMusicOpen] = useState(false);
   // Sprint 4 FE E3 (sources) and E4 (format). Freeform = no format; `formatKey` is only ever sent when one is picked.
   const [sources, setSources] = useState<string[]>([]);
@@ -139,7 +142,12 @@ export default function NewBriefScreen() {
   );
   // Task 4/E7 — live from options.list (B9), falling back to the static
   // lists in pipeline-options.ts while it loads or on error.
-  const { voices: VOICES, visualSources: VISUAL_SOURCES, moodTags: MUSIC_MOODS } = useOptionLists();
+  const {
+    voices: VOICES,
+    visualSources: VISUAL_SOURCES,
+    moodTags: MUSIC_MOODS,
+    ttsModelTiers: TTS_TIERS,
+  } = useOptionLists();
 
   useEffect(() => {
     if (params.channelId) setSelectedChannelId(params.channelId);
@@ -175,12 +183,20 @@ export default function NewBriefScreen() {
   const longVisual = visual === 'ai-stills' ? ('ai-stills' as const) : ('hybrid' as const);
   // At most one estimate request every 500 ms while Type, Length, Visuals, format or channel change.
   const estimateKey =
-    isLong && selectedChannelId && lengthSec !== null ? `${selectedChannelId}|${lengthSec}|${longVisual}` : null;
+    isLong && selectedChannelId && lengthSec !== null
+      ? `${selectedChannelId}|${lengthSec}|${longVisual}|${ttsTierOverride ?? ''}`
+      : null;
   const settledKey = useDebouncedValue(estimateKey, 500);
   const estimateQuery = useQuery({
     ...trpc.runs.estimateCost.queryOptions(
       estimateKey && settledKey === estimateKey && selectedChannelId && lengthSec !== null
-        ? { channelId: selectedChannelId, videoKind: 'long', targetDurationSec: lengthSec, visualSource: longVisual }
+        ? {
+            channelId: selectedChannelId,
+            videoKind: 'long',
+            targetDurationSec: lengthSec,
+            visualSource: longVisual,
+            ...(ttsTierOverride ? { options: { ttsModelTier: ttsTierOverride as 'flash' | 'multilingual' } } : {}),
+          }
         : skipToken,
     ),
     retry: false,
@@ -202,6 +218,9 @@ export default function NewBriefScreen() {
   // R13: the credential exists but Google rejected it; the run would fail at upload, so say so up front (not blocked).
   const needsReconnect = selected !== undefined && selected.hasYoutubeCredential && youtubeNeedsReconnect(selected);
   const voiceLabel = VOICES.find((v) => v.value === voice)?.label ?? voice;
+  const ttsTierLabel = ttsTierOverride
+    ? (TTS_TIERS.find((t) => t.value === ttsTierOverride)?.label ?? ttsTierOverride)
+    : 'Channel setting';
   const musicLabel = music ? (MUSIC_MOODS.find((m) => m.value === music)?.label ?? music) : BY_SCRIPT_MOOD_LABEL;
 
   const createRun = useMutation(
@@ -280,6 +299,7 @@ export default function NewBriefScreen() {
         minutes,
         formatLocksLength,
         maxSpendUsd: parseMoney(maxSpend),
+        ttsModelTier: ttsTierOverride,
       }),
     );
   };
@@ -554,6 +574,16 @@ export default function NewBriefScreen() {
             </View>
             <Feather name="chevron-right" size={20} color={color.muted} />
           </Pressable>
+          {isLong ? (
+            <Pressable style={styles.optionRow} onPress={() => setTtsTierOpen(true)} accessibilityRole="button">
+              <Feather name="sliders" size={20} color={color.muted} />
+              <View style={styles.channelText}>
+                <Text style={styles.channelMeta}>Narration quality</Text>
+                <Text style={styles.channelName} numberOfLines={1}>{ttsTierLabel}</Text>
+              </View>
+              <Feather name="chevron-right" size={20} color={color.muted} />
+            </Pressable>
+          ) : null}
           <Pressable style={styles.optionRow} onPress={() => setMusicOpen(true)} accessibilityRole="button">
             <Feather name="music" size={20} color={color.muted} />
             <View style={styles.channelText}>
@@ -648,6 +678,14 @@ export default function NewBriefScreen() {
         }}
       />
       <OptionSheet
+        visible={ttsTierOpen}
+        onClose={() => setTtsTierOpen(false)}
+        title="Narration quality"
+        options={[{ value: '', label: 'Channel setting' }, ...TTS_TIERS]}
+        selected={ttsTierOverride ?? ''}
+        onSelect={(v) => setTtsTierOverride(v ? v : null)}
+      />
+      <OptionSheet
         visible={musicOpen}
         onClose={() => setMusicOpen(false)}
         title="Background music"
@@ -665,6 +703,7 @@ export default function NewBriefScreen() {
           setSelectedChannelId(id);
           setFormatKey(null);
           setVoiceOverride(null);
+          setTtsTierOverride(null);
           setVisualOverride(null);
           setMusicOverride(undefined);
           setLengthOverride(null);

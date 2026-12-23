@@ -27,14 +27,17 @@ describe('estimateRunCost (long)', () => {
     const e = estimateRunCost({ videoKind: 'long', targetSeconds: 600 });
     const pricing = resolveImagePricing(resolveAiVisualsPurpose('still-generation').model);
     expect(e.breakdown.stillCount).toBe(120);
-    expect(e.breakdown.stillsUsd).toBeCloseTo(
-      120 *
-        resolvePlanningStillUsd(pricing, {
-          landscape: true,
-          continuityEditFraction: 0.25,
-          heroFraction: MAX_HERO_STILLS_LONG / 120,
-        }),
-      4,
+    // stillsUsd is reported rounded to 4 dp, so compare against the same rounding.
+    expect(e.breakdown.stillsUsd).toBe(
+      Math.round(
+        120 *
+          resolvePlanningStillUsd(pricing, {
+            landscape: true,
+            continuityEditFraction: 0.25,
+            heroFraction: MAX_HERO_STILLS_LONG / 120,
+          }) *
+          10_000,
+      ) / 10_000,
     );
     expect(e.estimateUsd).toBeGreaterThan(2.0);
     expect(e.estimateUsd).toBeLessThan(2.9);
@@ -105,5 +108,22 @@ describe('estimateRunCost (Path B Explainer)', () => {
     expect(e.estimateUsd).toBeGreaterThan(3.5);
     expect(e.suggestedMaxUsd).toBeGreaterThanOrEqual(e.retryAllowanceUsd);
     expect(e.suggestedMaxUsd).toBeLessThanOrEqual(10);
+  });
+});
+
+describe('estimateRunCost (Path B Explainer, P4-T4 recalibration)', () => {
+  it('prices native ElevenLabs alignment at $0 transcription and the Scribe fallback only when asked', () => {
+    const native = estimateRunCost({ videoKind: 'long', targetSeconds: 600, presetKey: 'explainer' });
+    const scribe = estimateRunCost({ videoKind: 'long', targetSeconds: 600, presetKey: 'explainer', nativeAlignment: false });
+    expect(native.breakdown.transcriptionUsd).toBe(0);
+    expect(scribe.breakdown.transcriptionUsd).toBeGreaterThan(0);
+    expect(scribe.estimateUsd).toBeGreaterThan(native.estimateUsd);
+  });
+
+  it('halves narration on the flash tier', () => {
+    const multi = estimateRunCost({ videoKind: 'long', targetSeconds: 600, presetKey: 'explainer', ttsModelTier: 'multilingual' });
+    const flash = estimateRunCost({ videoKind: 'long', targetSeconds: 600, presetKey: 'explainer', ttsModelTier: 'flash' });
+    expect(flash.breakdown.narrationUsd).toBeCloseTo(multi.breakdown.narrationUsd / 2, 3);
+    expect(flash.estimateUsd).toBeLessThan(multi.estimateUsd);
   });
 });

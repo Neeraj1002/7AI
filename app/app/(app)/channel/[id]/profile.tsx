@@ -48,7 +48,7 @@ const FACT_POLICIES = [
   { value: 'brief-plus-common', label: 'Brief plus common knowledge' },
 ];
 
-type SheetName = 'voice' | 'fact' | 'category' | null;
+type SheetName = 'voice' | 'ttsTier' | 'fact' | 'category' | null;
 
 // Path B P4-T3: the channel's Studio settings. Three Studio Essentials (Narrative style & tone guide, Visual style,
 // YouTube packaging) are open to read at a glance; power-user fields sit in one collapsed "Advanced studio overrides"
@@ -62,7 +62,7 @@ export default function ContentProfileScreen() {
   const { userId } = useAuth();
   const { channelById } = useChannels();
   const channel = channelById(id);
-  const { voices } = useOptionLists();
+  const { voices, ttsModelTiers } = useOptionLists();
 
   const active = useQuery(trpc.channels.getActiveProfile.queryOptions({ channelId: id }));
   const versions = useQuery(trpc.channels.listProfileVersions.queryOptions({ channelId: id }));
@@ -314,6 +314,9 @@ export default function ContentProfileScreen() {
             </View>
             <SelectField fieldKey="defaultVoice" register={register} label="Narrator voice" value={labelOf(voices, form.defaultVoice, '')} error={fieldErrors.defaultVoice}
               onPress={() => setSheet('voice')} />
+            <SelectField fieldKey="ttsModelTier" register={register} label="Narration quality (ElevenLabs)"
+              value={labelOf(ttsModelTiers, form.ttsModelTier, 'Studio (default)')} error={fieldErrors.ttsModelTier}
+              onPress={() => setSheet('ttsTier')} />
           </Card>
 
           <Card>
@@ -429,6 +432,14 @@ export default function ContentProfileScreen() {
         defaultLabel="Leave blank (channel default)"
         selected={form.defaultVoice || null}
         onSelect={(v) => set('defaultVoice', v ?? '')}
+      />
+      <OptionSheet
+        visible={sheet === 'ttsTier'}
+        onClose={() => setSheet(null)}
+        title="Narration quality"
+        options={[{ value: '', label: 'Leave blank (Studio default)' }, ...ttsModelTiers]}
+        selected={form.ttsModelTier}
+        onSelect={(v) => set('ttsModelTier', v ?? '')}
       />
       <OptionSheet
         visible={sheet === 'category'}

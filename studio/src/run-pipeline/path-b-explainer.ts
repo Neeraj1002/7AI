@@ -21,6 +21,7 @@ import { insertReviewLog, listReviewLogsForRun, updateReviewLogRationale } from 
 import { insertUsageEvent } from '../models/repositories/usage-event.repository';
 import { getObjectText, isR2Configured, uploadToR2 } from '../storage/r2-client';
 import { resolveAiVisualsPurpose } from '../ai-visuals';
+import { sharedStillsCacheDir } from '../ai-visuals/cache';
 import { pickAudioBedTracks, type MoodTag } from '../audio-bed';
 import { resolveCardCompositeMode, type EditorialCardSpec } from '../editorial-cards';
 import {
@@ -1788,6 +1789,8 @@ export async function runPathBVideoGenerationStage(runId: string): Promise<Pipel
       priorSpentUsd,
       videoCacheDir: path.join(runDir, 'video-clips'),
       stillsCacheDir: path.join(runDir, 'stills'),
+      // P4-T4 (AC3): identical (prompt, model, size, quality, refs) stills are reused across this channel's runs.
+      sharedStillsCacheDir: sharedStillsCacheDir(run.channelId),
       signal,
       onProgress: (p) => {
         void emitHeartbeat(stage.id, { phase: `asset_${p.stage}`, done: p.done, total: p.total }).catch(() => undefined);
@@ -2143,6 +2146,7 @@ export async function runPathBVideoReviewStage(runId: string): Promise<PipelineR
           chapters: gate1Out.chapters,
           chapterTimings,
           voice: config.audioDefaultVoice,
+          ttsModelTier: config.audioTtsModelTier ?? undefined,
           presetKey: config.direction.presetKey,
           audioWorkDir: path.join(runDir, 'narration-work'),
         },

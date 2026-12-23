@@ -2,12 +2,14 @@ import { resolvePurpose, resolvePricing } from '../llm';
 import {
   ELEVENLABS_SCRIBE_MODEL,
   ELEVENLABS_SFX_MODEL,
-  ELEVENLABS_TTS_MODEL,
+  resolveElevenLabsTtsModel,
   resolveMediaPurpose,
   resolveSfxPricing,
   resolveTtsPricing,
   resolveTranscriptionPricing,
+  type TtsModelTier,
 } from '../media';
+import { DEFAULT_GENERATIVE_VIDEO_FRACTION, MAX_WORDS_PER_VISUAL_BATCH } from '../agents/visual-director/schema';
 import { resolveAiVisualsPurpose, resolveImagePricing, resolvePlanningStillUsd } from '../ai-visuals/registry';
 import { resolveVideoRatePerSecondUsd, type AiVideoModelKey } from '../ai-video';
 import { MAX_HERO_STILLS_LONG, MAX_HERO_STILLS_SHORT } from '../ai-visuals/sizes';
@@ -34,7 +36,10 @@ const ATTEMPTS_WORST_CASE = 3;
 // Estimated share of Long-form stills that use `images.edit` continuity references.
 const DEFAULT_LONG_CONTINUITY_EDIT_FRACTION = 0.25;
 // Phase 4 Task 1: calibrated Path B Explainer visual mix (~5% selective AI video, ~35% $0 deterministic diagrams).
-export const DEFAULT_GENERATIVE_VIDEO_FRACTION = 0.05;
+// P4-T4: the video fraction has one owner (visual-director/schema), re-exported here for existing callers.
+export { DEFAULT_GENERATIVE_VIDEO_FRACTION };
+// P4-T4 (AC2): per-call Visual Director system/schema prompt carried by every batch (low effort, few reasoning tokens).
+const VISUAL_DIRECTOR_PROMPT_TOKENS_PER_CALL = 2_500;
 const DEFAULT_EXPLAINER_DIAGRAM_FRACTION = 0.35;
 const DEFAULT_EXPLAINER_SECONDS_PER_STILL = 7.0;
 const EXPLAINER_WORDS_PER_MINUTE = 145;
@@ -91,6 +96,10 @@ export function estimateRunCost(params: {
   continuityEditFraction?: number;
   presetKey?: DirectionPresetKey | string | null;
   ttsProvider?: 'openai' | 'elevenlabs';
+  // P4-T4 (AC1): ElevenLabs model tier (flash is half the multilingual per-character price).
+  ttsModelTier?: TtsModelTier | null;
+  // P4-T4 (AC1): ElevenLabs /with-timestamps alignment replaces Scribe; false prices the Scribe fallback.
+  nativeAlignment?: boolean;
   generativeVideoFraction?: number;
   videoModel?: AiVideoModelKey;
 }): CostEstimate {
@@ -135,12 +144,18 @@ export function estimateRunCost(params: {
     const narrationUsd =
       explainerWords *
       CHARS_PER_WORD *
-      resolveTtsPricing(useElevenLabs ? ELEVENLABS_TTS_MODEL : resolveMediaPurpose('tts').model).perCharacterUsd;
-    const transcriptionUsd =
-      params.targetSeconds *
-      resolveTranscriptionPricing(
-        useElevenLabs ? ELEVENLABS_SCRIBE_MODEL : resolveMediaPurpose('transcription').model,
-      ).perSecondUsd;
+      resolveTtsPricing(
+        useElevenLabs ? resolveElevenLabsTtsModel(params.ttsModelTier ?? undefined) : resolveMediaPurpose('tts').model,
+      ).perCharacterUsd;
+    // ElevenLabs returns character alignment with the audio, so word timings cost nothing extra; Scribe is
+    // only the per-chunk fallback when that alignment fails validation.
+    const nativeAlignment = useElevenLabs && params.nativeAlignment !== false;
+    const transcriptionUsd = nativeAlignment
+      ? 0
+      : params.targetSeconds *
+        resolveTranscriptionPricing(
+          useElevenLabs ? ELEVENLABS_SCRIBE_MODEL : resolveMediaPurpose('transcription').model,
+        ).perSecondUsd;
     const sfxSeconds = Math.max(
       0,
       Math.round((params.targetSeconds / 60) * DEFAULT_EXPLAINER_SFX_CUES_PER_MIN) * DEFAULT_EXPLAINER_SFX_DURATION_SEC,
@@ -155,8 +170,14 @@ export function estimateRunCost(params: {
       llmUsd('script-review', explainerScriptTokens + 2_000, 1_000) +
       llmUsd('story-cold-reader', 1_200, 500);
     const beatCount = Math.max(12, Math.ceil(params.targetSeconds / (params.secondsPerStill ?? DEFAULT_EXPLAINER_SECONDS_PER_STILL)));
+    // P4-T4 (AC2): ~480-word batches, so a 600 s script is ~4 Visual Director calls, each carrying the prompt.
+    const visualBatches = Math.max(1, Math.ceil(explainerWords / MAX_WORDS_PER_VISUAL_BATCH));
     const videoWork =
-      llmUsd('visual-director', explainerScriptTokens + 2_500, beatCount * 120) +
+      llmUsd(
+        'visual-director',
+        explainerScriptTokens + visualBatches * VISUAL_DIRECTOR_PROMPT_TOKENS_PER_CALL,
+        beatCount * 120,
+      ) +
       llmUsd('multimodal-video-critic', Math.round(params.targetSeconds * 300) + 3_000, 1_500);
 
     const packagingUsd =
