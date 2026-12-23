@@ -1,8 +1,8 @@
-# Path B Phase 4 Task 1B Report — `600s` Long-Form Explainer Scaling (B1 Pause Gate)
+# Path B Phase 4 Task 1B Report — `600s` Long-Form Explainer Scaling (`B1` + `B2` Complete; `B3` Deferred)
 
-**Date**: 2026-12-22  
-**Status**: Paused at **B1 (`600s`) Founder Watch Gate** (`B2` / `B3` `600s` held pending founder watch approval)  
-**Branch / worktree / PR**: `PATH_B_P4_T1B_BE` / `D:/Study Material/7AI-PATH_B_P4_T1B_BE` / Draft PR (see PR link in handoff)  
+**Date**: 2026-12-23  
+**Status**: **`B1` and `B2` (`600s`) verified complete**; **`B3` (`600s`) intentionally deferred until after `P4-T2` and the Cost-Cutting PR land**  
+**Branch / worktree / PR**: `PATH_B_P4_T1B_BE` / `D:/Study Material/7AI-PATH_B_P4_T1B_BE` / PR `#232`  
 **Base / Task doc**: Fresh from `origin/main` (`68e8914`, PRs `#228`, `#229`, `#230`, `#231` confirmed merged) / `docs/execution/path-b/tasks/phase4-task1-scale-longform-600s-and-reintegrate.md` (`r4`, identical on `origin/main`)  
 **Scope**: **P4-T1B = Step 1 ONLY** (scale the `180s` Explainer engine to `600s` on `B1`–`B3` within `--max-usd 8.00` per episode; `app/`, `docs/NORTH_STAR.md`, `STATUS.md`, `P4-T1A` orchestrator cutover, and frozen channels untouched).
 
@@ -231,8 +231,8 @@ All commands below ran cleanly after the final TypeScript code edit in `D:/Study
 
 ## 6. Pause Gate & Next Action
 
-- **Held at `B2` Founder Watch Gate:** `B3` (`600s`) live run has **not** been started.
-- **Founder Review Targets:**
-  - Polished `B1` (`600s`): [`output.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B1/2026-12-22_12-06-05/output.mp4) (`514.0s`)
-  - Latest Cleaned `B2` (`600s`): [`output-r1.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B2/2026-12-23_12-08-51/output-r1.mp4) (`530.43s`)
-- **Next:** Wait for founder watch approval on `B2` (`2026-12-23_12-08-51/output-r1.mp4`) and ElevenLabs top-up confirmation before launching `B3` (`600s`).
+- **`B1` & `B2` (`600s`) Verified Complete:**
+  - Verified `B1` (`600s`): [`output.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B1/2026-12-22_12-06-05/output.mp4) (`514.0s`)
+  - Verified `B2` (`600s`): [`output-r1.mp4`](file:///D:/Study%20Material/7AI-PATH_B_P4_T1B_BE/studio/data/benchmarks/B2/2026-12-23_12-08-51/output-r1.mp4) (`530.43s`)
+- **`B3` (`600s`) Intentionally Deferred:** `B3` (`600s`) has **not** been started and is intentionally paused until after `P4-T2` and the Cost-Cutting PR land on `main`, so running `B3` verifies both the cost reduction and `3/3` quality together.
+- **Next:** PR `#232` marked ready (`gh pr ready 232`) for merge into `main`.
