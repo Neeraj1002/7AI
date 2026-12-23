@@ -142,6 +142,27 @@ const SINGLE_FRAME_COMPOSITION_RULE =
   'Single unified full-frame composition spanning the entire 16:9 canvas with zero panel dividers, gutters, or collages.';
 const SINGLE_FRAME_NEGATIVE_ADDON =
   'no multi-panel grids, no split screens, no diptychs, no triptychs, no inset boxes, no circular magnifier insets, no zoom loupes, no storyboard contact sheets, no collages';
+const ILLUSTRATED_STYLE_LOCK_RULE =
+  'Flat 2D hand-drawn architectural engineering field illustration on matte paper (never 3D CGI, never photorealistic)';
+const ILLUSTRATED_NEGATIVE_ADDON =
+  'no photorealistic 3D renders, no CGI architectural visualizations, no raytraced reflections, no aerial satellite photography, no live-action photos';
+const OVER_STILL_CLEAN_RULE =
+  'no lower-third banners, no text labels, no captions anywhere in the illustration, keep bottom-left area clean negative space';
+
+export function sanitizeOverStillBackgroundPrompt(rawPrompt: string): string {
+  return rawPrompt
+    .replace(/\b(?:lower[- ]third(?:\s+(?:slate|banner|card|overlay|label))?|title\s+slate|card\s+slate)\b/gi, '')
+    .replace(/(?<!-)\bslate(?=\s+over\b)/gi, '')
+    .replace(/,?\s*\bnaming\s+(?:the\s+)?[^.,;]+/gi, '')
+    .replace(/,?\s*\b(?:built|completed|erected)\s+(?:in\s+)?(?:\d{4}(?:\s*[–—-]\s*\d{4})?|[^.,;]{0,30})/gi, '')
+    .replace(/["'“”‘’][^"'“”‘’]{2,80}["'“”‘’]/g, '')
+    .replace(/\bwith\s*(?=[.,;]|$)/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([.,;])/g, '$1')
+    .replace(/([.,;])\s*[.,;]+/g, '$1')
+    .replace(/^[.,;\s]+|[.,;\s]+$/g, '')
+    .trim();
+}
 
 function buildContinuityEnrichedPrompt(params: {
   beat: VisualPlanBeat;
@@ -149,10 +170,12 @@ function buildContinuityEnrichedPrompt(params: {
   stylePrompt?: string | null;
   negativePrompt?: string | null;
   purpose?: 'fallback-still' | 'i2v-keyframe';
+  isOverStillCard?: boolean;
 }): string {
   const { beat, continuityBible } = params;
   const isKeyframe = params.purpose === 'i2v-keyframe';
-  const base = isKeyframe
+  const illustrated = isPurelyIllustratedStyle(params.stylePrompt);
+  const rawBase = isKeyframe
     ? beat.initialStateStillPrompt?.trim() ||
       beat.stillPrompt?.trim() ||
       beat.videoPrompt?.trim() ||
@@ -160,6 +183,7 @@ function buildContinuityEnrichedPrompt(params: {
     : beat.stillPrompt?.trim() ||
       beat.videoPrompt?.trim() ||
       `Clean visual composition illustrating: ${beat.clauseText.slice(0, 140)}`;
+  const base = params.isOverStillCard ? sanitizeOverStillBackgroundPrompt(rawBase) || rawBase : rawBase;
 
   const entityMap = new Map<string, ContinuityEntity>();
   for (const e of continuityBible?.recurringEntities ?? []) {
@@ -174,14 +198,18 @@ function buildContinuityEnrichedPrompt(params: {
   }
   const parts = [base];
   if (refLines.length > 0) parts.push(`Continuity anchors: ${refLines.join('; ')}`);
+  if (illustrated) parts.push(ILLUSTRATED_STYLE_LOCK_RULE);
   parts.push(SINGLE_FRAME_COMPOSITION_RULE);
   if (isKeyframe) parts.push(KEYFRAME_CLEAN_CONSTRAINT);
+  if (params.isOverStillCard) parts.push(OVER_STILL_CLEAN_RULE);
   const promptWithRefs = parts.join('. ');
 
   const mergedNegative = [
     params.negativePrompt?.trim(),
     SINGLE_FRAME_NEGATIVE_ADDON,
+    illustrated ? ILLUSTRATED_NEGATIVE_ADDON : undefined,
     isKeyframe ? KEYFRAME_NEGATIVE_ADDON : undefined,
+    params.isOverStillCard ? OVER_STILL_CLEAN_RULE : undefined,
   ]
     .filter(Boolean)
     .join(', ');
@@ -467,6 +495,7 @@ export async function resolveAssetsForVisualPlan(
         stylePrompt,
         negativePrompt,
         purpose: isI2vKeyframe ? 'i2v-keyframe' : 'fallback-still',
+        isOverStillCard: cardOverStill[idx],
       });
     });
 

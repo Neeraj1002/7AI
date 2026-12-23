@@ -1,8 +1,11 @@
+import os from 'os';
+import fs from 'fs/promises';
+import path from 'path';
 import { describe, expect, it, vi } from 'vitest';
 import type { callLLM, LLMResponse } from '../../llm';
 import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
 import type { ProductionBible } from '../../types/production-bible';
-import { buildStubVisualPlan, planVisualsForBible, splitIntoSemanticClauses } from './index';
+import { buildStubVisualPlan, planVisualsForBible, splitChapterTextForVisualBatch, splitIntoSemanticClauses } from './index';
 import { buildStoryArchitectSystemPrompt, buildVisualDirectorSystemPrompt } from '../../prompts/system-prompts';
 
 function makeApprovedBible(overrides?: Partial<ProductionBible>): ProductionBible {
@@ -341,7 +344,7 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
     expect(res.visualPlan.beats[0].sfxHint).toBe('heavy stone valve closing with rushing water');
   });
 
-  it('locks veo-lite clips to 4s by default and caps 180s bible budget around 12-16s (9%)', async () => {
+  it('locks veo-lite clips to 4s by default and caps 180s bible budget around 8-9s (5%)', async () => {
     const bible = makeApprovedBible({ targetSeconds: 180 });
     const mockComplete = vi.fn(async (req: { messages: Array<{ content: string }> }) => {
       const isCh0 = (req.messages[0]?.content ?? '').includes('Chapter 1 of 2');
@@ -454,11 +457,11 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
     });
 
     const result = await planVisualsForBible({ bible }, mockComplete as unknown as typeof callLLM);
-    expect(result.generativeVideoSecondsPlanned).toBe(16); // Math.round(180 * 0.09) = 16s = 4 x 4s clips
+    expect(result.generativeVideoSecondsPlanned).toBe(8); // Math.round(180 * 0.05) = 9s -> 2 x 4s clips
     expect(result.visualPlan.beats[0].videoDurationSec).toBe(4);
     expect(result.visualPlan.beats[1].videoDurationSec).toBe(4);
-    expect(result.visualPlan.beats[2].videoDurationSec).toBe(4);
-    expect(result.visualPlan.beats[3].videoDurationSec).toBe(4);
+    expect(result.visualPlan.beats[2].visualStrategy).toBe('ai-still');
+    expect(result.visualPlan.beats[3].visualStrategy).toBe('ai-still');
     expect(result.visualPlan.beats[4].visualStrategy).toBe('ai-still');
   });
 
@@ -834,5 +837,189 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
     expect((res.visualPlan.beats[0].motionDiagram as { cameraFocus?: unknown }).cameraFocus).toBeUndefined();
     expect(res.visualPlan.beats[1].visualStrategy).toBe('motion-diagram');
     expect(res.visualPlan.beats[1].detailLoupe).toBeUndefined();
+  });
+
+  it('splits long 600s chapters (>210 words) at sentence boundaries into rolling ContinuityBible sub-batches', async () => {
+    const longChapterText = Array.from(
+      { length: 24 },
+      (_, idx) => `Sentence ${idx + 1} explains how groundwater pumping lowers clay pore pressure across ten distinct structural layers.`,
+    ).join(' ');
+    const batches = splitChapterTextForVisualBatch(longChapterText);
+    expect(batches.length).toBeGreaterThanOrEqual(2);
+    expect(batches.join(' ')).toBe(longChapterText);
+
+    const bible = makeApprovedBible({
+      targetSeconds: 600,
+      channelProfile: {
+        offeredFormatKeys: ['chaptered-explainer'],
+        direction: { preset: 'explainer', note: 'Trace real physical mechanisms.' },
+        visual: {
+          defaultSource: 'hybrid',
+          stylePrompt: 'Architectural field-diagram illustrations on warm ivory and slate backgrounds.',
+          negativePrompt: 'no text in generated images, logos',
+        },
+        audio: { defaultVoice: 'cedar' },
+      },
+      script: {
+        status: 'approved',
+        sanctionedScriptText: longChapterText,
+        sanctionedChapters: [{ title: 'Deep Basin Mechanics', text: longChapterText }],
+        drafts: [],
+      },
+    });
+    const seenMsgs: string[] = [];
+    const mockComplete = vi.fn(async (req: { messages: Array<{ content: string }> }) => {
+      const msg = req.messages[0]?.content ?? '';
+      seenMsgs.push(msg);
+      const isPart1 = msg.includes('(Part 1 of');
+      return {
+        text: JSON.stringify({
+          continuityBible: {
+            paletteTokens: ['warm-ivory'],
+            eraSetting: 'modern',
+            scaleRules: ['left-to-right'],
+            recurringEntities: isPart1
+              ? [
+                  {
+                    id: 'clay_strata',
+                    label: 'Clay Strata',
+                    visualDescriptor: 'Layered volcanic clay cross-section',
+                    orientationRule: 'Left-to-right elevation',
+                    era: 'modern',
+                  },
+                ]
+              : [],
+          },
+          ...(isPart1 && { audioLayer: 'tense' }),
+          beats: [
+            {
+              clauseText: isPart1 ? 'Sentence 1 explains how groundwater pumping lowers clay pore pressure.' : 'Sentence 13 explains how groundwater pumping lowers clay pore pressure.',
+              spokenAnchor: isPart1 ? 'Sentence 1 explains how' : 'Sentence 13 explains how',
+              estimatedDurationSec: 4.5,
+              pacingIntent: isPart1 ? 'hook-fast' : 'standard',
+              visualStrategy: 'ai-still',
+              cameraIntent: 'push-in',
+              transitionOut: 'cut',
+              focalBox: null,
+              continuityRefs: ['clay_strata'],
+              cardSpec: null,
+              motionDiagramSpec: null,
+              stillPrompt: 'Architectural cross-section of clay strata.',
+            },
+          ],
+        }),
+        model: 'claude-sonnet-test',
+        usage: { inputTokens: 50, outputTokens: 50 },
+        stopReason: 'stop',
+        costUsd: '0.005000',
+      } as unknown as LLMResponse;
+    });
+
+    const res = await planVisualsForBible({ bible }, mockComplete as unknown as typeof callLLM);
+    expect(mockComplete).toHaveBeenCalledTimes(batches.length);
+    expect(seenMsgs[0]).toContain('(Part 1 of');
+    expect(seenMsgs[0]).toContain('Opening-hook constraint');
+    expect(seenMsgs[1]).toContain('(Part 2 of');
+    expect(seenMsgs[1]).toContain('Continuation of Chapter 1');
+    expect(seenMsgs[1]).toContain('clay_strata');
+    expect(seenMsgs[1]).not.toContain('Opening-hook constraint');
+    expect(res.visualPlan.beats.map((b) => b.beatId)).toEqual(batches.map((_, idx) => `0:${idx}`));
+    expect((res.visualPlan.audioDirection as { audioLayer?: string })?.audioLayer).toBe('tense');
+  });
+
+  it('persists per-chapter plan-cache entries so an interrupted Stage B run resumes without re-billing completed chapters', async () => {
+    const tmpCache = await fs.mkdtemp(path.join(os.tmpdir(), 'vd-plan-cache-'));
+    try {
+      const baseBible = makeApprovedBible({ targetSeconds: 180 });
+      const bible = makeApprovedBible({
+        targetSeconds: 180,
+        channelProfile: {
+          ...baseBible.channelProfile,
+          audio: { defaultVoice: 'cedar' },
+        },
+      });
+      let failCh2 = true;
+      const mockComplete = vi.fn(async (req: { messages: Array<{ content: string }> }) => {
+        const isCh1 = (req.messages[0]?.content ?? '').includes('Chapter 1 of 2');
+        if (!isCh1 && failCh2) {
+          throw new Error('Transient simulated billing interruption on chapter 2');
+        }
+        return {
+          text: JSON.stringify({
+            continuityBible: {
+              paletteTokens: ['warm-ivory #F6F2E9'],
+              eraSetting: 'modern',
+              scaleRules: ['left-to-right'],
+              recurringEntities: [
+                {
+                  id: isCh1 ? 'clay_pores' : 'canal_slope',
+                  label: isCh1 ? 'Clay Pores' : 'Canal Slope',
+                  visualDescriptor: isCh1 ? 'Porous clay cross-section' : 'Reversed canal gradient',
+                  orientationRule: 'Left-to-right flow',
+                  era: 'modern',
+                },
+              ],
+            },
+            ...(isCh1 && { audioLayer: 'tense' }),
+            beats: [
+              {
+                clauseText: isCh1
+                  ? 'Every year, the ground beneath the district drops several centimeters.'
+                  : 'Decades later, the main drainage canal actually slopes uphill.',
+                spokenAnchor: isCh1 ? 'Every year, the ground' : 'Decades later, the main',
+                estimatedDurationSec: 4.5,
+                pacingIntent: 'standard',
+                visualStrategy: 'generative-video',
+                cameraIntent: 'none',
+                transitionOut: 'cut',
+                focalBox: null,
+                continuityRefs: [isCh1 ? 'clay_pores' : 'canal_slope'],
+                cardSpec: null,
+                videoPrompt: isCh1 ? 'Sinking ground motion' : 'Canal flow reversing',
+                videoMode: 'text-to-video',
+                videoDurationSec: 4,
+                stillPrompt: isCh1 ? 'Ground elevation diagram' : 'Canal slope diagram',
+                stockQuery: null,
+              },
+            ],
+          }),
+          model: 'claude-sonnet-5-5',
+          usage: { inputTokens: 100, outputTokens: 100 },
+          stopReason: 'stop',
+          costUsd: '0.025000',
+        } as unknown as LLMResponse;
+      });
+
+      await expect(
+        planVisualsForBible({ bible, planCacheDir: tmpCache }, mockComplete as unknown as typeof callLLM),
+      ).rejects.toThrow('Transient simulated billing interruption');
+      expect(mockComplete).toHaveBeenCalledTimes(2);
+
+      failCh2 = false;
+      mockComplete.mockClear();
+      const resumed = await planVisualsForBible(
+        { bible, planCacheDir: tmpCache },
+        mockComplete as unknown as typeof callLLM,
+      );
+      // Chapter 1 served from cache ($0.00); only Chapter 2 billed once.
+      expect(mockComplete).toHaveBeenCalledTimes(1);
+      expect(mockComplete.mock.calls[0]?.[0]?.messages[0]?.content).toContain('Chapter 2 of 2');
+      expect(resumed.visualPlan.beats).toHaveLength(2);
+      expect(resumed.generativeVideoSecondsPlanned).toBe(8);
+      expect((resumed.visualPlan.audioDirection as { audioLayer?: string })?.audioLayer).toBe('tense');
+      expect(resumed.continuityBible.recurringEntities.map((e) => e.id)).toEqual(['clay_pores', 'canal_slope']);
+
+      // Re-running identical bible hits 100% cache with 0 LLM calls.
+      mockComplete.mockClear();
+      const allCached = await planVisualsForBible(
+        { bible, planCacheDir: tmpCache },
+        mockComplete as unknown as typeof callLLM,
+      );
+      expect(mockComplete).toHaveBeenCalledTimes(0);
+      expect(allCached.visualPlan.beats).toHaveLength(2);
+      expect(allCached.costUsd).toBe(0);
+    } finally {
+      await fs.rm(tmpCache, { recursive: true, force: true });
+    }
   });
 });

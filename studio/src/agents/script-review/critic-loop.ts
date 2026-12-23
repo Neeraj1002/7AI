@@ -1,3 +1,4 @@
+import type { EvidencePacket } from '../../content-evidence/packet';
 import { createHash } from 'node:crypto';
 import type { LLMResponse, Purpose, RetryGuard } from '../../llm';
 import { PART_B_CAP_USD } from '../../story-tests/constants';
@@ -143,6 +144,7 @@ function normalizeIssueKey(category: CriticIssueCategory, title: string, quote?:
 export function runDeterministicScriptAudit(params: {
   scriptOutput: Pick<ScriptGenerationOutput, 'scriptText' | 'chapters'>;
   briefText?: string;
+  evidence?: EvidencePacket;
   factPolicy: 'brief-only' | 'brief-plus-common';
   bannedOpeners?: string[];
   bannedEndings?: string[];
@@ -154,8 +156,15 @@ export function runDeterministicScriptAudit(params: {
     params.bannedOpeners,
     params.bannedEndings,
   );
-  const briefChecks = params.briefText
-    ? checkBrief(params.briefText, params.scriptOutput.scriptText)
+  const approvedExcerpts = (params.evidence?.sources ?? [])
+    .filter((s) => s.status === 'approved-excerpt' && s.excerpt)
+    .map((s) => s.excerpt!);
+  const groundingSourceText =
+    params.briefText && approvedExcerpts.length > 0
+      ? `${params.briefText}\n\n${approvedExcerpts.join('\n\n')}`
+      : params.briefText;
+  const briefChecks = groundingSourceText
+    ? checkBrief(groundingSourceText, params.scriptOutput.scriptText)
     : null;
 
   const blockingIssues: CriticBlockingIssue[] = [];
@@ -516,6 +525,7 @@ export async function runScriptCriticLoop(
     const audit = runDeterministicScriptAudit({
       scriptOutput: scriptOut,
       briefText: params.writerParams.briefText,
+      evidence: params.writerParams.evidence,
       factPolicy: effectivePolicy,
       bannedOpeners: params.writerParams.bannedOpeners,
       bannedEndings: params.writerParams.bannedEndings,

@@ -450,4 +450,39 @@ describe('runScriptCriticLoop (B2-2 bounded Writer <-> Critic loop)', () => {
     expect(genMock.mock.calls[2][0].priorDraft).toBeUndefined();
     expect(genMock.mock.calls[2][0].fixNotes).toContain('CRITICAL: Your previous revision returned the prior draft unchanged');
   });
+
+  it('grounds numbers appearing in approved-excerpt evidence sources under brief-only policy', () => {
+    const briefText = 'Topic: Flood defenses. The storm killed 1,836 people in the Netherlands.';
+    const scriptOutput = {
+      scriptText: 'The storm killed 1,836 people in the Netherlands, while 2,551 died across the region.',
+    };
+    const withoutEvidence = runDeterministicScriptAudit({
+      scriptOutput,
+      briefText,
+      factPolicy: 'brief-only',
+    });
+    expect(withoutEvidence.blockingIssues.some((b) => b.detail.includes('2,551'))).toBe(true);
+
+    const withEvidence = runDeterministicScriptAudit({
+      scriptOutput,
+      briefText,
+      factPolicy: 'brief-only',
+      evidence: {
+        version: 1,
+        briefText,
+        factPolicy: 'brief-only',
+        hash: 'a'.repeat(64),
+        sources: [
+          {
+            id: 'source-1',
+            citation: 'https://source.example/flood',
+            status: 'approved-excerpt',
+            excerpt: 'Total deaths across all affected countries reached 2,551.',
+            excerptHash: 'b'.repeat(64),
+          },
+        ],
+      },
+    });
+    expect(withEvidence.blockingIssues).toEqual([]);
+  });
 });

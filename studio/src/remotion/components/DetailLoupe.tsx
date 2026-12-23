@@ -144,6 +144,7 @@ export const DetailLoupeView: React.FC<DetailLoupeViewProps> = ({
           adjustments={diagramAdjustments}
           scaleX={geom.scaleX}
           scaleY={geom.scaleY}
+          hideLabels
         />
       </svg>
     );

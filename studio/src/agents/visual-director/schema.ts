@@ -3,7 +3,7 @@ import { PACING_INTENTS } from '../video-generation/pacing';
 import { AUDIO_LAYERS } from '../video-generation/plan';
 import { AI_VIDEO_MODEL_KEYS } from '../../ai-video/types';
 
-export const DEFAULT_GENERATIVE_VIDEO_FRACTION = 0.09;
+export const DEFAULT_GENERATIVE_VIDEO_FRACTION = 0.05;
 
 export const VISUAL_STRATEGIES = [
   'generative-video',

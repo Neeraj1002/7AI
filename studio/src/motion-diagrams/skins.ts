@@ -327,9 +327,12 @@ export function resolveSkinMotionDiagramTheme(params: {
   skin: StudioVisualSkinConfig;
   theme: ResolvedMotionDiagramTheme;
 } {
+  const hasExplicitSkin = Boolean(params.skin);
   const skinCfg = resolveStudioVisualSkin(params.skin);
-  // Default skin keeps exact historical light/dark resolution via resolveMotionDiagramTheme
-  if (skinCfg.key === 'warm-drafting-plate') {
+  // When no explicit VisualSkin is passed (standalone tests), keep historical light/dark resolution
+  // so standalone dark diagram fixtures render identically. When an explicit VisualSkin IS active,
+  // lock diagram tone to skinCfg.baseTone so an ivory episode can never flip a random beat dark.
+  if (skinCfg.key === 'warm-drafting-plate' && !hasExplicitSkin) {
     const mergedLight = params.paletteOverride
       ? resolveSkinCardPalette(skinCfg.key, params.paletteOverride)
       : undefined;
@@ -339,9 +342,9 @@ export function resolveSkinMotionDiagramTheme(params: {
     };
   }
 
-  // Dark-native skins (blueprint-force-slate, noir-dossier) stay dark even when diagram.tone defaults to 'light'
-  const effectiveTone: MotionDiagramTone =
-    skinCfg.baseTone === 'dark'
+  const effectiveTone: MotionDiagramTone = hasExplicitSkin
+    ? skinCfg.baseTone
+    : skinCfg.baseTone === 'dark'
       ? 'dark'
       : params.diagramTone === 'dark'
         ? 'dark'

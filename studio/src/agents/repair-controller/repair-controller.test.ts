@@ -1077,4 +1077,352 @@ describe('Surgical Self-Healing Loop (P3-T2)', () => {
     expect(res.bible.visualPlan?.beats[2].detailLoupe).toBeUndefined();
     expect(res.history[0].action).toContain('drop detailLoupe:0:2');
   });
+
+  it('regenerates the background still while preserving place-date-lower-third when Critic flags an era anachronism on card or still target', async () => {
+    const { bible } = make20BeatBible();
+    bible.visualPlan!.beats[4] = {
+      beatId: '0:4',
+      chapterIndex: 0,
+      clauseText: 'That is the difference from 1953.',
+      spokenAnchor: 'That is the difference',
+      visualStrategy: 'editorial-card',
+      cardSpec: {
+        kind: 'place-date-lower-third',
+        place: 'North Sea coast',
+        date: '1953',
+        position: 'bottom',
+      },
+      stillPrompt: 'Side-elevation of a coastal dike under storm surge on warm ivory',
+      estimatedDurationSec: 3.0,
+    };
+
+    const generateStillsFn = vi.fn(async (params: GenerateStillsParams): Promise<GeneratedStillsResult> => {
+      const p = path.join(tmpDir, 'repaired-1953-dike.png');
+      await fs.writeFile(p, Buffer.from('repaired-1953'));
+      expect(params.scenePrompts[0]).toContain('mid-20th-century');
+      expect(params.scenePrompts[0]).toContain('bottom-left area clean negative space');
+      expect(params.scenePrompts[0]).not.toContain('North Sea coast — 1953');
+      expect(params.repairNonces?.[0]).toBeTruthy();
+      return {
+        imagePaths: [p],
+        provider: 'openai',
+        model: 'gpt-image-2.5-flare-2026-09-08',
+        costUsd: '0.013000',
+        promptIndexes: [0],
+      };
+    });
+
+    const renderAndCritiqueFn = vi.fn(async (): Promise<RenderAndCritiqueResult> => ({
+      mp4Path: '/tmp/out-1953-fixed.mp4',
+      verdict: makePassVerdict(9),
+      criticCostUsd: 0.02,
+    }));
+
+    const resCardTarget = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRunCostUsd: 2.0,
+      priorSpentUsd: 0.1,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-1953-r0.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Lower-third card cites 1953 over modern cranes.',
+          defects: [
+            {
+              beatId: '0:4',
+              chapterIndex: 0,
+              timestampSec: 16,
+              category: 'factual_contradiction',
+              severity: 'blocking',
+              repairTarget: 'card',
+              detail: 'Lower-third card reads 1953, but background depicts modern 1990s container cranes.',
+              fixGuidance: 'Replace background with a 1953-era stormy coastal dike illustration.',
+            },
+          ],
+          evaluatedAt: '2026-12-21T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn: vi.fn() },
+    });
+
+    expect(resCardTarget.status).toBe('repaired_and_passed');
+    expect(generateStillsFn).toHaveBeenCalledTimes(1);
+    expect(resCardTarget.bible.visualPlan?.beats[4].visualStrategy).toBe('editorial-card');
+    expect(resCardTarget.history[0].action).toContain('card+over_still_regen:0:4');
+
+    const resStillTarget = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRunCostUsd: 2.0,
+      priorSpentUsd: 0.1,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-1953-r0b.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Background still anachronism.',
+          defects: [
+            {
+              beatId: '0:4',
+              chapterIndex: 0,
+              timestampSec: 16,
+              category: 'visual_physics_error',
+              severity: 'blocking',
+              repairTarget: 'still',
+              detail: 'Background still depicts modern container cranes under a 1953 lower-third.',
+              fixGuidance: 'Show a 1953-era earthen dike.',
+            },
+          ],
+          evaluatedAt: '2026-12-21T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn: vi.fn() },
+    });
+
+    expect(resStillTarget.status).toBe('repaired_and_passed');
+    expect(generateStillsFn).toHaveBeenCalledTimes(2);
+    expect(resStillTarget.bible.visualPlan?.beats[4].visualStrategy).toBe('editorial-card');
+    expect(resStillTarget.history[0].action).toContain('regen over_still:0:4');
+  });
+
+  it('respects noAudioRepair and targetBeatIds during targeted single-pass repair', async () => {
+    const { bible, dir, tmpDir } = await (async () => {
+      const base = make20BeatBible();
+      const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'rc-targeted-'));
+      const png = path.join(tmp, 'fixed.png');
+      await fs.writeFile(png, Buffer.from('PNG'));
+      return { bible: base.bible, dir: png, tmpDir: tmp };
+    })();
+    try {
+
+    const generateStillsFn = vi.fn(async (p: { scenePrompts: string[] }) => ({
+      imagePaths: p.scenePrompts.map(() => dir),
+      promptIndexes: p.scenePrompts.map((_, i) => i),
+      provider: 'openai' as const,
+      model: 'gpt-image-2.5-flare-2026-09-08',
+      costUsd: '0.010000',
+    }));
+    const repairAudioFn = vi.fn();
+    const renderAndCritiqueFn = vi.fn(async (): Promise<RenderAndCritiqueResult> => ({
+      mp4Path: '/tmp/out-targeted-r1.mp4',
+      verdict: makePassVerdict(9),
+      criticCostUsd: 0.02,
+    }));
+
+    const res = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRepairLoops: 1,
+      noAudioRepair: true,
+      targetBeatIds: ['0:4'],
+      maxRunCostUsd: 0.8,
+      priorSpentUsd: 0,
+      repairAudioFn,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-targeted-r0.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Audio + two visuals flagged.',
+          defects: [
+            {
+              beatId: '0:1',
+              chapterIndex: 0,
+              timestampSec: 4,
+              category: 'narration_mispronunciation',
+              severity: 'blocking',
+              repairTarget: 'audio_line',
+              detail: 'Audio line mispronounced.',
+            },
+            {
+              beatId: '0:2',
+              chapterIndex: 0,
+              timestampSec: 8,
+              category: 'visual_physics_error',
+              severity: 'blocking',
+              repairTarget: 'still',
+              detail: 'Unselected beat still.',
+            },
+            {
+              beatId: '0:4',
+              chapterIndex: 0,
+              timestampSec: 16,
+              category: 'visual_physics_error',
+              severity: 'blocking',
+              repairTarget: 'still',
+              detail: 'Selected beat still.',
+              fixGuidance: 'Fix 0:4 cleanly.',
+            },
+          ],
+          evaluatedAt: '2026-12-22T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn: vi.fn() },
+    });
+
+    expect(repairAudioFn).not.toHaveBeenCalled();
+    expect(generateStillsFn).toHaveBeenCalledTimes(1);
+    expect(res.touchedBeatIds).toEqual(['0:4']);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('escalates ai-still mechanical-state or reversed-flow defects to motion-diagram instead of retrying gpt-image', async () => {
+    const { bible } = make20BeatBible();
+    const generateStillsFn = vi.fn();
+    const repairMotionDiagramFn = vi.fn(async ({ beat }: { beat: { beatId: string; clauseText: string } }) => ({
+      ok: true as const,
+      costUsd: 0.015,
+      summary: `Converted ${beat.beatId} to sealed barrier diagram`,
+      motionDiagram: {
+        variant: 'chamber-pressure' as const,
+        theme: { tone: 'light' as const },
+        title: 'Closed Flood Gate Seal',
+        callout: 'Water sealed out',
+        zones: [{ label: 'Harbor side', tone: 'water' as const, rect: { x: 40, y: 120, w: 400, h: 280 } }],
+        flows: [{ points: [{ x: 420, y: 260 }, { x: 320, y: 260 }], label: 'Blocked', tone: 'water' as const }],
+        barriers: [{ label: 'Lowered gate', rect: { x: 440, y: 100, w: 32, h: 320 }, tone: 'structure' as const, animation: { type: 'slide-y' as const, fromY: 40, toY: 100, startAt: 0.1, endAt: 0.4 } }],
+        metrics: [],
+        annotations: [],
+        callouts: [],
+      },
+    }));
+
+    const renderAndCritiqueFn = vi.fn(async (): Promise<RenderAndCritiqueResult> => ({
+      mp4Path: '/tmp/out-escalated-r1.mp4',
+      verdict: makePassVerdict(9),
+      criticCostUsd: 0.02,
+    }));
+
+    const res = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRepairLoops: 1,
+      maxRunCostUsd: 1.0,
+      priorSpentUsd: 0,
+      repairMotionDiagramFn,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-escalated-r0.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Mechanical gate state inverted.',
+          defects: [
+            {
+              beatId: '0:2',
+              chapterIndex: 0,
+              timestampSec: 8,
+              category: 'visual_physics_error',
+              severity: 'blocking',
+              repairTarget: 'still',
+              detail: 'Floodgates are drawn raised and open while surge passes underneath.',
+              fixGuidance: 'Show gates lowered and sealed shut against high tide.',
+            },
+            {
+              beatId: '0:5',
+              chapterIndex: 0,
+              timestampSec: 20,
+              category: 'reversed_flow_direction',
+              severity: 'blocking',
+              repairTarget: 'still',
+              detail: 'Discharge flow arrow points downward instead of upward.',
+              fixGuidance: 'Invert arrow direction.',
+            },
+          ],
+          evaluatedAt: '2026-12-22T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn: vi.fn() },
+    });
+
+    expect(res.status).toBe('repaired_and_passed');
+    expect(generateStillsFn).not.toHaveBeenCalled();
+    expect(repairMotionDiagramFn).toHaveBeenCalledTimes(2);
+    expect(res.bible.visualPlan?.beats[2].visualStrategy).toBe('motion-diagram');
+    expect(res.bible.visualPlan?.beats[2].cameraIntent).toBe('static-diagram');
+    expect(res.bible.visualPlan?.beats[5].visualStrategy).toBe('motion-diagram');
+    expect(res.bible.renderedAssets?.shotAssets[2].strategy).toBe('motion-diagram');
+    expect(res.bible.renderedAssets?.shotAssets[5].strategy).toBe('motion-diagram');
+    expect(res.history[0].action).toContain('escalate ai-still->motion-diagram:0:2');
+    expect(res.history[0].action).toContain('escalate ai-still->motion-diagram:0:5');
+  });
+
+  it('clamps chamber-and-barrier slide fromValue to toValue at $0.00 when Critic flags a hovering gap before sealing', async () => {
+    const { bible } = make20BeatBible();
+    bible.visualPlan!.beats[2] = {
+      beatId: '0:2',
+      chapterIndex: 0,
+      clauseText: 'Gate stays sealed against the surge.',
+      spokenAnchor: 'Gate stays sealed',
+      visualStrategy: 'motion-diagram',
+      cameraIntent: 'static-diagram',
+      motionDiagram: {
+        kind: 'chamber-and-barrier',
+        variant: 'chamber-and-barrier',
+        theme: { tone: 'light' },
+        title: 'Surge held back',
+        zones: [
+          { id: 'sea', label: 'Seaward', tone: 'water', x: 40, y: 150, width: 420, height: 290 },
+          { id: 'sill', label: 'Sill', tone: 'soil', x: 40, y: 440, width: 920, height: 80 },
+        ],
+        barriers: [
+          {
+            id: 'gate',
+            label: 'Sealed gate',
+            x: 470,
+            y: 150,
+            width: 60,
+            height: 290,
+            motion: 'slide-y',
+            fromValue: 0,
+            toValue: 1,
+            startAt: 0,
+            endAt: 0.5,
+            tone: 'structure',
+          },
+        ],
+      },
+      estimatedDurationSec: 3.0,
+    };
+    const repairMotionDiagramFn = vi.fn();
+    const renderAndCritiqueFn = vi.fn(async (): Promise<RenderAndCritiqueResult> => ({
+      mp4Path: '/tmp/out-clamp-r1.mp4',
+      verdict: makePassVerdict(9),
+      criticCostUsd: 0.02,
+    }));
+
+    const res = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRepairLoops: 1,
+      maxRunCostUsd: 0.5,
+      priorSpentUsd: 0,
+      repairMotionDiagramFn,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-clamp-r0.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Gate hovers above sill.',
+          defects: [
+            {
+              beatId: '0:2',
+              chapterIndex: 0,
+              timestampSec: 8,
+              category: 'visual_contradiction',
+              severity: 'blocking',
+              repairTarget: 'video_clip',
+              detail: "Barrier 'Sealed gate' hovers leaving an open gap above the sill.",
+              fixGuidance: 'Seal the gate firmly against the sill.',
+            },
+          ],
+          evaluatedAt: '2026-12-23T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn: vi.fn(), generateVideoClipFn: vi.fn() },
+    });
+
+    expect(res.status).toBe('repaired_and_passed');
+    expect(repairMotionDiagramFn).not.toHaveBeenCalled();
+    const diag = res.bible.visualPlan?.beats[2].motionDiagram as
+      | { variant: string; barriers?: Array<{ fromValue?: number; toValue?: number }> }
+      | undefined;
+    expect(diag?.variant).toBe('chamber-and-barrier');
+    expect(diag?.barriers?.[0].fromValue).toBe(1);
+    expect(diag?.barriers?.[0].toValue).toBe(1);
+    expect(res.history[0].action).toContain('clamp motion_diagram_barrier_closed:0:2 ($0.00)');
+  });
 });

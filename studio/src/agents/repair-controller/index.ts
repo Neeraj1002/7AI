@@ -6,6 +6,7 @@ import { resolveAiVisualsPurpose, resolveImagePricing, resolvePlanningStillUsd }
 import {
   compactCardForDwell,
   EditorialCardSpecSchema,
+  resolveCardCompositeMode,
   validateCardLayout,
   type EditorialCardSpec,
 } from '../../editorial-cards';
@@ -107,6 +108,8 @@ export type AudioRepairFn = (params: {
 export type SurgicalRepairConfig = {
   maxRepairLoops?: number;
   maxRepairShotFraction?: number;
+  noAudioRepair?: boolean;
+  targetBeatIds?: string[];
   maxRunCostUsd: number;
   priorSpentUsd?: number;
   initialRenderResult?: RenderAndCritiqueResult;
@@ -776,6 +779,37 @@ async function defaultRepairAudio(params: {
   };
 }
 
+function isOverStillEditorialCard(beat: VisualPlanBeat): EditorialCardSpec | null {
+  if (beat.visualStrategy !== 'editorial-card' || !beat.cardSpec) return null;
+  const parsed = EditorialCardSpecSchema.safeParse(beat.cardSpec);
+  if (!parsed.success) return null;
+  return resolveCardCompositeMode(parsed.data) === 'over-still' ? parsed.data : null;
+}
+
+function hasBackgroundStillMismatchDefect(defects: MultimodalCriticDefect[]): boolean {
+  return defects.some((d) =>
+    /(anachronis|era\b|historical|factual|background|underlying|depicts|contradict|style_rupture|style rupture|\b(?:18|19|20)\d{2}\b)/i.test(
+      `${d.category} ${d.detail} ${d.fixGuidance ?? ''}`,
+    ),
+  );
+}
+
+function describeVisualEraCue(dateText?: string): string {
+  const m = (dateText ?? '').match(/\b(1[89]\d{2}|20\d{2})\b/);
+  if (!m) return 'historical architectural engineering scene matching the chapter era';
+  const year = Number(m[1]);
+  if (year < 1900) return '19th-century engineering infrastructure and period architecture';
+  if (year < 1935) return 'early-20th-century industrial engineering and period construction';
+  if (year < 1980) return 'mid-20th-century civil infrastructure and period engineering attire';
+  return 'early-21st-century modern heavy-civil tunneling and portal architecture';
+}
+
+function buildOverStillAnchorSuffix(card: EditorialCardSpec): string {
+  if (card.kind !== 'place-date-lower-third') return '';
+  const eraCue = describeVisualEraCue(card.date);
+  return ` Visually depict ${eraCue}; keep bottom-left area clean negative space with zero text, plaques, signage, or lower-third banners.`;
+}
+
 function estimateMediaRepairCostUsd(params: {
   beatsToRepair: VisualPlanBeat[];
   defaultVideoModel: AiVideoModelKey;
@@ -793,7 +827,7 @@ function estimateMediaRepairCostUsd(params: {
       const dur = snapDurationForModel(modelKey, beat.videoDurationSec ?? 4);
       total += Number(estimateVideoClipCostUsd(modelKey, dur, { resolution, audio: false }));
       if (beat.videoMode === 'image-to-video') total += estStillUsd;
-    } else if (beat.visualStrategy === 'ai-still') {
+    } else if (beat.visualStrategy === 'ai-still' || isOverStillEditorialCard(beat)) {
       total += estStillUsd;
     }
   }
@@ -905,14 +939,25 @@ export async function runSurgicalRepairLoop(
     config.signal?.throwIfAborted();
     const beforeVerdict = currentCut.verdict;
     const beforeScore = scoreCriticVerdict(beforeVerdict);
-    const blockingDefects = beforeVerdict.defects.filter((d) => d.severity === 'blocking');
+    const beats = workingBible.visualPlan?.beats ?? [];
+    const totalBeats = beats.length;
+    const rawBlocking = beforeVerdict.defects.filter((d) => d.severity === 'blocking');
+    const afterAudioFilter = config.noAudioRepair
+      ? rawBlocking.filter((d) => d.repairTarget !== 'audio_line')
+      : rawBlocking;
+    const allowedBeats =
+      config.targetBeatIds && config.targetBeatIds.length > 0 ? new Set(config.targetBeatIds) : null;
+    const blockingDefects = allowedBeats
+      ? afterAudioFilter.filter((d) => {
+          const mappedIdx = resolveBeatIndexForDefect(d, beats, currentCut.sceneMapping);
+          const mappedId = mappedIdx >= 0 ? beats[mappedIdx]?.beatId : undefined;
+          return Boolean((d.beatId && allowedBeats.has(d.beatId)) || (mappedId && allowedBeats.has(mappedId)));
+        })
+      : afterAudioFilter;
 
     if (blockingDefects.length === 0) {
       return finalize(roundsCompleted > 0 ? 'repaired_and_passed' : 'passed');
     }
-
-    const beats = workingBible.visualPlan?.beats ?? [];
-    const totalBeats = beats.length;
 
     // 1. Escalate cleanly if systemic script/architecture rewrite is required.
     const hasScriptRewrite =
@@ -1025,6 +1070,8 @@ export async function runSurgicalRepairLoop(
     );
     let projectedVideoSec = plannedVideoSecBefore;
 
+    let roundDeltaCostUsd = 0;
+
     for (const [beatId, group] of mediaGroups) {
       const beat = candidateBeats[group.beatIdx];
       if (!beat) continue;
@@ -1059,7 +1106,16 @@ export async function runSurgicalRepairLoop(
           ) {
             beat.visualStrategy = 'ai-still';
             if (!beat.cameraIntent || beat.cameraIntent === 'none') beat.cameraIntent = 'push-in';
-            beat.stillPrompt = appendRepairGuidance(beat.stillPrompt ?? beat.videoPrompt ?? beat.clauseText, guidance);
+            const cleanedGuidance = guidance
+              .replace(/\bRe-render the video clip[^.]*\.?/gi, '')
+              .replace(/\s{2,}/g, ' ')
+              .trim();
+            const invariantHint = beat.visualInvariant?.trim()
+              ? ` Active scene flow: ${beat.visualInvariant.trim()}`
+              : '';
+            const downgradePromptBase = `${beat.stillPrompt ?? beat.videoPrompt ?? beat.clauseText}${invariantHint}`;
+            const downgradeGuidance = `${cleanedGuidance ? `${cleanedGuidance} ` : ''}Single unified 16:9 architectural cross-section still with zero UI overlays, zero charts, zero coordinate axes, zero tick marks, zero text labels, and clean warm-ivory margins.`;
+            beat.stillPrompt = appendRepairGuidance(downgradePromptBase, downgradeGuidance);
             projectedVideoSec = Math.max(0, projectedVideoSec - clipDur);
             actionSummaries.push(
               wantsIllustrationStill
@@ -1095,7 +1151,71 @@ export async function runSurgicalRepairLoop(
           }
         }
       } else {
-        beat.visualStrategy = 'ai-still';
+        const overStillCard = isOverStillEditorialCard(beat);
+        const wantsCardRemoved = group.defects.some((d) =>
+          /\b(?:remove|drop|delete)\s+(?:the\s+)?(?:lower[- ]third|card)\b/i.test(
+            `${d.detail} ${d.fixGuidance ?? ''}`,
+          ),
+        );
+        const hadPriorStillRepair = repairHistory.some(
+          (entry) =>
+            Boolean(entry.beatIds?.includes(beatId) || entry.beatId === beatId) &&
+            typeof entry.action === 'string' &&
+            entry.action.includes(`regen still:${beatId}`),
+        );
+        const hasMechanicalOrFlowDefect = group.defects.some(
+          (d) => d.category === 'visual_physics_error' || d.category === 'reversed_flow_direction',
+        );
+        const hasDirectionalFlowDefect = group.defects.some(
+          (d) => d.category === 'reversed_flow_direction',
+        );
+        const hasOperationalStateMismatch = group.defects.some((d) =>
+          /\b(open|closed|shut|lowered|raised|retracted|extended|sunk|sealed|flow\s+direction|flow\s+arrow|invert\s+(?:the\s+)?.*arrow)\b/i.test(
+            `${d.detail} ${d.fixGuidance ?? ''}`,
+          ),
+        );
+        if (
+          !overStillCard &&
+          beat.visualStrategy === 'ai-still' &&
+          hasMechanicalOrFlowDefect &&
+          (hasDirectionalFlowDefect || hadPriorStillRepair || hasOperationalStateMismatch)
+        ) {
+          const repairFn = config.repairMotionDiagramFn ?? repairMotionDiagramBeat;
+          const diagRes = await repairFn({
+            beat,
+            fixGuidance: guidance,
+            visualSkin: candidateBible.channelProfile.visual?.visualSkin,
+            stub,
+          });
+          const diagCost = stub ? 0 : roundUsd(diagRes.costUsd);
+          roundDeltaCostUsd = roundUsd(roundDeltaCostUsd + diagCost);
+          totalSpentUsd = roundUsd(totalSpentUsd + diagCost);
+          if (diagRes.ok) {
+            const idxInMedia = mediaBeatIds.lastIndexOf(beatId);
+            if (idxInMedia >= 0) mediaBeatIds.splice(idxInMedia, 1);
+            delete repairNoncesByBeatId[beatId];
+            beat.visualStrategy = 'motion-diagram';
+            beat.cameraIntent = 'static-diagram';
+            beat.motionDiagram = diagRes.motionDiagram;
+            delete beat.focalBox;
+            delete beat.detailLoupe;
+            const prevShot = existingShots[group.beatIdx];
+            if (prevShot) {
+              existingShots[group.beatIdx] = {
+                beatId,
+                strategy: 'motion-diagram',
+                durationSec: prevShot.durationSec ?? beat.estimatedDurationSec ?? 4.5,
+                costUsd: 0,
+                cached: true,
+              };
+            }
+            actionSummaries.push(`escalate ai-still->motion-diagram:${beatId} (${diagRes.summary})`);
+            continue;
+          }
+        }
+        if (!overStillCard || wantsCardRemoved) {
+          beat.visualStrategy = 'ai-still';
+        }
         const { hasLoupeDefect, hasUnderlyingStillIssue } = classifyLoupeDefect(beat, group.defects);
         if (hasLoupeDefect && !hasUnderlyingStillIssue) {
           delete beat.detailLoupe;
@@ -1113,16 +1233,33 @@ export async function runSurgicalRepairLoop(
             `${d.category} ${d.detail} ${d.fixGuidance ?? ''}`,
           ),
         );
-        const baseStillPrompt = sanitizeStillRepairPrompt(
+        const hasSplitPanelDefect = group.defects.some((d) =>
+          /\b(multi[- ]?(?:strip|panel)|horizontally\s+stacked|stacked\s+strips|tiling\s+artifact|slic(?:ed|ing)\s+(?:and\s+tiling|horizontally)|corrupted_frame)\b/i.test(
+            `${d.category} ${d.detail} ${d.fixGuidance ?? ''}`,
+          ),
+        );
+        let baseStillPrompt = sanitizeStillRepairPrompt(
           beat.stillPrompt ?? beat.videoPrompt ?? beat.clauseText,
           hasCompositeOrGhostDefect,
         );
-        const sanitizedGuidance = hasLoupeDefect
+        if (hasSplitPanelDefect) {
+          baseStillPrompt = baseStillPrompt.replace(/\b[Aa]\s+separate\s+/g, 'An integrated parallel ');
+        }
+        const rawSanitizedGuidance = hasLoupeDefect
           ? stripLoupeGuidance(guidance)
           : guidance;
+        const sanitizedGuidance = hasSplitPanelDefect
+          ? rawSanitizedGuidance
+              .replace(/\b(?:without|no)\s+multi[- ]?(?:strip|panel)\s+collage\s+artifacts\b/gi, '')
+              .trim()
+          : rawSanitizedGuidance;
+        const anchorSuffix = overStillCard && !wantsCardRemoved ? buildOverStillAnchorSuffix(overStillCard) : '';
+        const splitLockSuffix = hasSplitPanelDefect
+          ? ' Render strictly ONE continuous unbroken top-down 16:9 map scene filling all edges cleanly from top to bottom with zero secondary profile bands along the bottom edge, zero horizontal divider strips, and zero dotted markings or pseudo-lettering.'
+          : '';
         const effectiveGuidance = hasCompositeOrGhostDefect
-          ? `${sanitizedGuidance} Single crisp opaque illustration with zero double exposure, zero transparent bleed, and zero ghost overlays.`
-          : sanitizedGuidance;
+          ? `${sanitizedGuidance}${anchorSuffix}${splitLockSuffix} Single crisp opaque illustration with zero double exposure, zero transparent bleed, and zero ghost overlays.`
+          : `${sanitizedGuidance}${anchorSuffix}${splitLockSuffix}`;
         beat.stillPrompt = appendRepairGuidance(baseStillPrompt, effectiveGuidance);
         if (hasCompositeOrGhostDefect) {
           beat.transitionOut = 'cut';
@@ -1131,11 +1268,15 @@ export async function runSurgicalRepairLoop(
             prevBeat.transitionOut = 'cut';
           }
         }
-        actionSummaries.push(hasLoupeDefect ? `drop detailLoupe+regen still:${beatId}` : `regen still:${beatId}`);
+        actionSummaries.push(
+          hasLoupeDefect
+            ? `drop detailLoupe+regen still:${beatId}`
+            : overStillCard && !wantsCardRemoved
+              ? `regen over_still:${beatId}`
+              : `regen still:${beatId}`,
+        );
       }
     }
-
-    let roundDeltaCostUsd = 0;
 
     for (const [beatId, group] of cardGroups) {
       const beat = candidateBeats[group.beatIdx];
@@ -1150,6 +1291,35 @@ export async function runSurgicalRepairLoop(
         }
         if (hasLoupeDefect) {
           delete beat.detailLoupe;
+        }
+        const barrierSealComplaint = group.defects.some((d) =>
+          /\b(hovers?|open\s+gap|gap\s+between|sill|seal(?:ed|ing)?\s+the\s+(?:channel|estuary|gap)|already\s+closed|firmly\s+contact)\b/i.test(
+            `${d.detail} ${d.fixGuidance ?? ''}`,
+          ),
+        );
+        const mdKind =
+          (beat.motionDiagram as { kind?: string; variant?: string } | undefined)?.kind ??
+          beat.motionDiagram?.variant;
+        const diagBarriers =
+          mdKind === 'chamber-and-barrier' &&
+          Array.isArray((beat.motionDiagram as { barriers?: unknown[] }).barriers)
+            ? ((beat.motionDiagram as { barriers: Array<{ fromValue?: number; toValue?: number; [k: string]: unknown }> }).barriers)
+            : null;
+        if (
+          barrierSealComplaint &&
+          diagBarriers &&
+          diagBarriers.some((b) => b.fromValue !== undefined && b.toValue !== undefined && b.fromValue < b.toValue)
+        ) {
+          beat.motionDiagram = {
+            ...beat.motionDiagram!,
+            barriers: diagBarriers.map((b) =>
+              b.fromValue !== undefined && b.toValue !== undefined && b.fromValue < b.toValue
+                ? { ...b, fromValue: b.toValue, toValue: b.toValue }
+                : b,
+            ),
+          };
+          actionSummaries.push(`clamp motion_diagram_barrier_closed:${beatId} ($0.00)`);
+          continue;
         }
         const rawGuidance = group.defects.map((d) => d.fixGuidance ?? d.detail).join(' | ');
         const guidance = hasLoupeDefect ? stripLoupeGuidance(rawGuidance) : rawGuidance;
@@ -1167,7 +1337,12 @@ export async function runSurgicalRepairLoop(
           actionSummaries.push(`downgrade motion_diagram->ai-still:${beatId} (repeated defect)`);
         } else {
           const repairFn = config.repairMotionDiagramFn ?? repairMotionDiagramBeat;
-          const diagRes = await repairFn({ beat, fixGuidance: guidance, stub });
+          const diagRes = await repairFn({
+            beat,
+            fixGuidance: guidance,
+            visualSkin: candidateBible.channelProfile.visual?.visualSkin,
+            stub,
+          });
           const diagCost = stub ? 0 : roundUsd(diagRes.costUsd);
           roundDeltaCostUsd = roundUsd(roundDeltaCostUsd + diagCost);
           totalSpentUsd = roundUsd(totalSpentUsd + diagCost);
@@ -1190,7 +1365,17 @@ export async function runSurgicalRepairLoop(
       }
       const res = repairEditorialCardSpec(beat, group.defects);
       beat.cardSpec = res.cardSpec;
-      actionSummaries.push(`card:${beatId} (${res.summary})`);
+      const overStillCard = isOverStillEditorialCard(beat);
+      if (overStillCard && hasBackgroundStillMismatchDefect(group.defects)) {
+        const rawGuidance = group.defects.map((d) => d.fixGuidance ?? d.detail).join(' | ');
+        const effectiveGuidance = `${rawGuidance}${buildOverStillAnchorSuffix(overStillCard)}`;
+        beat.stillPrompt = appendRepairGuidance(beat.stillPrompt ?? beat.clauseText, effectiveGuidance);
+        repairNoncesByBeatId[beatId] = makeRepairNonce(candidateBible.runId, round, beatId, effectiveGuidance);
+        mediaBeatIds.push(beatId);
+        actionSummaries.push(`card+over_still_regen:${beatId} (${res.summary})`);
+      } else {
+        actionSummaries.push(`card:${beatId} (${res.summary})`);
+      }
     }
 
     if (!candidateBible.renderedAssets) {

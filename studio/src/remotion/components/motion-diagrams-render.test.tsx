@@ -573,4 +573,158 @@ describe('Remotion MotionDiagramView multi-frame render assertions', () => {
     expect(warmHtml).toContain('fill="rgba(246, 242, 233, 0.920)"');
     expect(warmHtml).toContain('Hollow steel arm');
   });
+
+  it('renders vertical corridor separation, thin zone pill without structure highlight stain, <=12 deg wide rotate, opaque iso-block fill, and top SVG labels', () => {
+    // 1. Vertical corridor-motion label + startEdgeLabel separated cleanly
+    const vertCorridorHtml = renderToStaticMarkup(
+      <MotionDiagramView
+        diagram={{
+          kind: 'corridor-motion',
+          title: 'Peak rate',
+          tone: 'light',
+          lanes: [
+            {
+              id: 'fast',
+              label: 'Fast zone',
+              orientation: 'vertical',
+              centerFraction: 0.5,
+              widthFraction: 0.3,
+              startEdgeLabel: 'Datum',
+              endEdgeLabel: '20-50 cm/yr',
+            },
+          ],
+          bodies: [
+            { id: 'g', label: 'Ground', laneId: 'fast', glyph: 'orb', direction: 'forward', startProgress: 0.05, endProgress: 0.45, tone: 'accent' },
+          ],
+        }}
+        palette={EXPLAINER_IVORY_PALETTE}
+        width={1920}
+        height={1080}
+        progress={0.5}
+      />,
+    );
+    expect(vertCorridorHtml).toContain('y="26"');
+    expect(vertCorridorHtml).toContain('y="56"');
+    expect(vertCorridorHtml).toContain('Fast zone');
+    expect(vertCorridorHtml).toContain('Datum');
+
+    // 2. Thin zone h:4 placed above bar with pill, highlightSweep never stains structure pill, and wide rotate capped <= 12 deg
+    const thinRotateHtml = renderToStaticMarkup(
+      <MotionDiagramView
+        diagram={{
+          kind: 'chamber-and-barrier',
+          title: 'Century drop',
+          tone: 'light',
+          zones: [
+            { id: 'datum', label: 'Original level', rect: { x: 80, y: 150, w: 840, h: 4 }, tone: 'neutral' },
+            { id: 'street', label: 'Street today', rect: { x: 80, y: 330, w: 840, h: 150 }, highlightSweep: true, tone: 'structure' },
+          ],
+          barriers: [
+            { id: 'pipe', x: 150, y: 250, width: 700, height: 30, motion: 'rotate', fromValue: 0, toValue: 1, startAt: 0.2, endAt: 0.8, tone: 'accent' },
+          ],
+          flows: [
+            { id: 'f1', points: [[80, 152], [900, 152]], particleStyle: 'droplet', direction: 'forward', activeFrom: 0, activeTo: 1, tone: 'fluid' },
+          ],
+        }}
+        palette={EXPLAINER_IVORY_PALETTE}
+        width={1920}
+        height={1080}
+        progress={1.0}
+      />,
+    );
+    expect(thinRotateHtml).toContain('data-zone-label-pill="datum"');
+    expect(thinRotateHtml).toContain('y="134"');
+    expect(thinRotateHtml).toContain('data-zone-label-pill="street"');
+    expect(thinRotateHtml).not.toContain('data-highlight-sweep=');
+    expect(thinRotateHtml).toContain('transform="rotate(12.0 500 250)"');
+    expect(thinRotateHtml).not.toContain('rotate(68.0');
+    // Top SVG label layer: flow particles render BEFORE zone-label-pill="datum"
+    expect(thinRotateHtml.indexOf('data-flow-id="f1"')).toBeLessThan(
+      thinRotateHtml.indexOf('data-zone-label-pill="datum"'),
+    );
+
+    // 3. Narrow gate keeps 68 deg rotation and system-flow iso-block has opaque surface base fill
+    const narrowAndSysHtml = renderToStaticMarkup(
+      <MotionDiagramView
+        diagram={{
+          kind: 'chamber-and-barrier',
+          tone: 'light',
+          zones: [{ id: 'ch', rect: { x: 80, y: 120, w: 800, h: 300 }, tone: 'ambient' }],
+          barriers: [{ id: 'gate', x: 400, y: 200, width: 30, height: 140, motion: 'rotate', fromValue: 0, toValue: 1, startAt: 0, endAt: 1, tone: 'structure' }],
+        }}
+        palette={EXPLAINER_IVORY_PALETTE}
+        width={1920}
+        height={1080}
+        progress={1.0}
+      />,
+    );
+    expect(narrowAndSysHtml).toContain('rotate(68.0');
+
+    const sysFlowHtml = renderToStaticMarkup(
+      <MotionDiagramView
+        diagram={{
+          kind: 'system-flow',
+          tone: 'light',
+          layout: 'horizontal',
+          nodes: [
+            { id: 'a', label: 'Pump', shape: 'iso-block', slotIndex: 0, stateFrom: 'normal', stateTo: 'active', switchAt: 0.3 },
+            { id: 'b', label: 'Drop', shape: 'iso-block', slotIndex: 1, stateFrom: 'normal', stateTo: 'blocked', switchAt: 0.3 },
+          ],
+          edges: [{ from: 'a', to: 'b', flowActiveFrom: 0, flowActiveTo: 1, tone: 'accent' }],
+        }}
+        palette={EXPLAINER_IVORY_PALETTE}
+        width={1920}
+        height={1080}
+        progress={0.8}
+      />,
+    );
+    expect(sysFlowHtml).toContain(`fill="${EXPLAINER_IVORY_PALETTE.surface}"`);
+
+    // 4. Active light VisualSkin locks diagram tone='dark' (B2 3:32) to ivory light + sequenced-matrix settles by progress=0.68 (B2 0:30)
+    const darkFlipGuardHtml = renderToStaticMarkup(
+      <MotionDiagramView
+        diagram={{
+          kind: 'chamber-and-barrier',
+          title: 'Breached in places',
+          tone: 'dark',
+          zones: [{ id: 'sea', label: 'Sea', rect: { x: 40, y: 120, w: 300, h: 300 }, tone: 'fluid' }],
+        }}
+        palette={EXPLAINER_IVORY_PALETTE}
+        visualSkin="warm-drafting-plate"
+        width={1920}
+        height={1080}
+        progress={0.5}
+      />,
+    );
+    expect(darkFlipGuardHtml).toContain('data-diagram-tone="light"');
+    expect(darkFlipGuardHtml).toContain(EXPLAINER_IVORY_PALETTE.bg);
+
+    const polderTradeMatrix: MotionDiagramSpec = {
+      kind: 'sequenced-matrix',
+      title: "The polder's trade",
+      tone: 'light',
+      variant: 'tradeoff-rows',
+      columns: [
+        { id: 'gain', label: 'Gain', tone: 'fluid' },
+        { id: 'cost', label: 'Cost', tone: 'danger' },
+      ],
+      rows: [
+        { label: 'Land', revealAt: 0.15, cells: [{ text: 'Dry' }, { text: 'Embanked' }] },
+        { label: 'Drainage', revealAt: 0.45, cells: [{ text: 'Pumped' }, { text: 'Active' }] },
+        { label: 'Dependence', revealAt: 0.85, cells: [{ text: 'Safe' }, { text: 'Permanent' }] },
+      ],
+    };
+    const matrixMid = renderToStaticMarkup(
+      <MotionDiagramView
+        diagram={polderTradeMatrix}
+        palette={EXPLAINER_IVORY_PALETTE}
+        visualSkin="warm-drafting-plate"
+        width={1920}
+        height={1080}
+        progress={0.68}
+      />,
+    );
+    expect(matrixMid).not.toContain('data-row-opacity="0.00"');
+    expect(matrixMid.match(/data-row-opacity="1\.00"/g)).toHaveLength(3);
+  });
 });

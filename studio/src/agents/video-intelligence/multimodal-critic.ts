@@ -631,18 +631,29 @@ async function encode720pReviewProxy(srcPath: string, dstPath: string): Promise<
 }
 
 async function extractMp4Segment(srcPath: string, dstPath: string, startSec: number, endSec: number): Promise<void> {
+  const durationSec = Math.max(0.5, endSec - startSec);
   await execFileAsync(env.FFMPEG_PATH, [
     '-y',
     '-ss',
     startSec.toFixed(3),
-    '-to',
-    endSec.toFixed(3),
     '-i',
     srcPath,
-    '-c',
-    'copy',
-    '-avoid_negative_ts',
-    'make_zero',
+    '-t',
+    durationSec.toFixed(3),
+    '-vf',
+    'scale=-2:720',
+    '-c:v',
+    'libx264',
+    '-preset',
+    'veryfast',
+    '-crf',
+    '23',
+    '-c:a',
+    'aac',
+    '-b:a',
+    '128k',
+    '-movflags',
+    '+faststart',
     dstPath,
   ]);
 }
