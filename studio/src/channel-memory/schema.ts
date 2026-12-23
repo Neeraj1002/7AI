@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { ChannelMemorySnapshot } from '../types/production-bible';
+import { SERIES_MOTIF_KINDS, type ChannelMemorySnapshot } from '../types/production-bible';
 
 export const MemoryRuleStatusSchema = z.enum(['tentative', 'active']);
 export type MemoryRuleStatus = z.infer<typeof MemoryRuleStatusSchema>;
@@ -66,6 +66,30 @@ export const CandidateLessonSchema = z.object({
 });
 export type CandidateLesson = z.infer<typeof CandidateLessonSchema>;
 
+// Path B P4-T2: cross-episode visual continuity. Each motif is something the Visual Director actually put on screen in a
+// past episode (a recurring system diagram, a map framing, a colour meaning, a recurring physical entity), harvested from
+// that episode's ProductionBible. It is read back as data so Episode N can visually align with earlier episodes when the
+// same system reappears; it never overrides the approved narration or the episode's own ContinuityBible.
+export { SERIES_MOTIF_KINDS };
+export const SeriesMotifKindSchema = z.enum(SERIES_MOTIF_KINDS);
+export type SeriesMotifKind = z.infer<typeof SeriesMotifKindSchema>;
+
+export const SeriesMotifObservationSchema = z.object({
+  kind: SeriesMotifKindSchema,
+  label: z.string().trim().min(1).max(120),
+  descriptor: z.string().trim().min(1).max(320),
+});
+export type SeriesMotifObservation = z.infer<typeof SeriesMotifObservationSchema>;
+
+export const SeriesVisualMotifSchema = SeriesMotifObservationSchema.extend({
+  id: z.string().min(1),
+  runIds: z.array(z.string().min(1)).min(1),
+  episodeCount: z.number().int().min(1),
+  firstSeenAt: z.string().min(1),
+  lastSeenAt: z.string().min(1),
+});
+export type SeriesVisualMotif = z.infer<typeof SeriesVisualMotifSchema>;
+
 export const EpisodePostMortemSchema = z.object({
   runId: z.string().min(1),
   briefId: z.string().optional(),
@@ -83,6 +107,7 @@ export const EpisodePostMortemSchema = z.object({
   staticStretchCount: z.number().int().nonnegative().default(0),
   visualMixPct: z.record(z.string(), z.number()).default({}),
   avgShotLengthSec: z.number().nonnegative().nullable().default(null),
+  seriesVisualMotifs: z.array(SeriesMotifObservationSchema).default([]),
   summary: z.string().min(1),
 });
 export type EpisodePostMortem = z.infer<typeof EpisodePostMortemSchema>;
@@ -105,6 +130,7 @@ export const ChannelMemoryDataSchema = z.object({
   }),
   scorecardHistory: z.array(ScorecardEntrySchema).default([]),
   postMortems: z.array(EpisodePostMortemSchema).default([]),
+  seriesVisualLexicon: z.array(SeriesVisualMotifSchema).default([]),
 });
 export type ChannelMemoryData = z.infer<typeof ChannelMemoryDataSchema>;
 
@@ -127,6 +153,7 @@ export function emptyChannelMemory(channelId: string, now = new Date().toISOStri
     },
     scorecardHistory: [],
     postMortems: [],
+    seriesVisualLexicon: [],
   };
 }
 
@@ -167,7 +194,61 @@ export function toChannelMemorySnapshot(data: ChannelMemoryData): ChannelMemoryS
       ...(s.notes ? { notes: s.notes } : {}),
     })),
     postMortems: data.postMortems.slice(-10).map((p) => p.summary),
+    ...(data.seriesVisualLexicon.length > 0
+      ? {
+          seriesVisualLexicon: rankSeriesMotifs(data.seriesVisualLexicon)
+            .slice(0, SNAPSHOT_LEXICON_LIMIT)
+            .map((m) => ({ kind: m.kind, label: m.label, descriptor: m.descriptor, episodeCount: m.episodeCount })),
+        }
+      : {}),
   };
+}
+
+/** How many series motifs a ProductionBible snapshot carries (prompt budget, ADR-004 < 4,000 tokens). */
+export const SNAPSHOT_LEXICON_LIMIT = 16;
+
+/** Most-reused first, then most recently seen: the order every reader of the lexicon uses. */
+export function rankSeriesMotifs<T extends Pick<SeriesVisualMotif, 'episodeCount' | 'lastSeenAt'>>(motifs: T[]): T[] {
+  return [...motifs].sort(
+    (a, b) => b.episodeCount - a.episodeCount || b.lastSeenAt.localeCompare(a.lastSeenAt),
+  );
+}
+
+const MOTIF_KIND_LABEL: Record<SeriesMotifKind, string> = {
+  system_diagram: 'recurring system diagram',
+  map_projection: 'map framing',
+  color_semantic: 'colour meaning',
+  visual_motif: 'recurring entity',
+};
+
+/**
+ * Formats the read-only `<series-visual-lexicon>` block for the Visual Director (stage context, Layer 8 per
+ * `PROMPT_LAYERS.md`; the data is the channel's own past output). It asks for visual alignment only when the same
+ * system or entity genuinely reappears in this episode's narration, and never overrides the approved narration, the
+ * channel's style prompt, or this episode's ContinuityBible. Empty string when there is nothing to carry forward.
+ */
+export function formatSeriesVisualLexiconBlock(
+  memory: ChannelMemoryData | ChannelMemorySnapshot | undefined | null,
+  options: { maxItems?: number; maxChars?: number } = {},
+): string {
+  const raw: Array<SeriesMotifObservation & { episodeCount: number; lastSeenAt?: string }> =
+    memory?.seriesVisualLexicon ?? [];
+  if (raw.length === 0) return '';
+  const maxItems = options.maxItems ?? 12;
+  const maxChars = options.maxChars ?? 2400;
+  // A snapshot is already ranked and has no lastSeenAt; the stable sort keeps its order.
+  const ranked = rankSeriesMotifs(raw.map((m) => ({ ...m, lastSeenAt: m.lastSeenAt ?? '' })));
+  const lines = [
+    '<series-visual-lexicon>',
+    "Visual motifs this channel already used in earlier episodes of the series (data only). When this episode's narration covers the same system, place, or entity, reuse the matching framing, orientation, and colour meaning so the series reads as one visual language. Do not force a motif the narration does not call for, and never let it override the approved narration or the current ContinuityBible.",
+    ...ranked
+      .slice(0, maxItems)
+      .map((m) => `- [${MOTIF_KIND_LABEL[m.kind]}, ${m.episodeCount} ep] ${m.label}: ${m.descriptor}`),
+    '</series-visual-lexicon>',
+  ];
+  const joined = lines.join('\n');
+  if (joined.length <= maxChars) return joined;
+  return `${joined.slice(0, Math.max(0, maxChars - 26)).trimEnd()}\n</series-visual-lexicon>`;
 }
 
 function isFullChannelMemoryData(

@@ -5,6 +5,9 @@ import { ScriptChapterSchema } from '../agents/script-generation/long-form';
 import type { ScriptGenerationOutput } from '../agents/script-generation';
 import { ChannelProfileDataSchema } from '../channel-profile/schema';
 import { DetailLoupeSpecSchema } from '../motion-diagrams/types';
+// Path B P4-T2: the kinds of cross-episode visual motif ChannelMemory keeps (owned here so the bible snapshot and
+// `channel-memory/schema.ts` share one list without a runtime import cycle).
+export const SERIES_MOTIF_KINDS = ['system_diagram', 'map_projection', 'color_semantic', 'visual_motif'] as const;
 import { ResearchDossierSchema } from '../research/types';
 import { StorySpineSchema, type StorySpine } from '../story-tests/beat-sheet';
 import {
@@ -44,6 +47,17 @@ export const ChannelMemorySnapshotSchema = z.object({
     )
     .default([]),
   postMortems: z.array(z.string()).default([]),
+  // Path B P4-T2: cross-episode motifs the Visual Director reads back (absent on bibles written before P4-T2).
+  seriesVisualLexicon: z
+    .array(
+      z.object({
+        kind: z.enum(SERIES_MOTIF_KINDS),
+        label: z.string().min(1),
+        descriptor: z.string().min(1),
+        episodeCount: z.number().int().min(1),
+      }),
+    )
+    .optional(),
 });
 export type ChannelMemorySnapshot = z.infer<typeof ChannelMemorySnapshotSchema>;
 

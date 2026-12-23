@@ -344,6 +344,81 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
     expect(res.visualPlan.beats[0].sfxHint).toBe('heavy stone valve closing with rushing water');
   });
 
+  it('P4-T2: injects the cross-episode <series-visual-lexicon> block from ChannelMemory and omits it when empty', async () => {
+    const reply = {
+      text: JSON.stringify({
+        continuityBible: { paletteTokens: ['ivory'], eraSetting: 'modern', scaleRules: [], recurringEntities: [] },
+        audioLayer: 'calm',
+        beats: [
+          {
+            clauseText: 'Water drains below.',
+            spokenAnchor: 'Water drains below.',
+            estimatedDurationSec: 4.0,
+            pacingIntent: 'standard',
+            visualStrategy: 'ai-still',
+            cameraIntent: 'none',
+            transitionOut: 'cut',
+            focalBox: null,
+            continuityRefs: [],
+            cardSpec: null,
+            videoPrompt: null,
+            videoMode: null,
+            videoDurationSec: null,
+            stillPrompt: 'Cross section of water table',
+            stockQuery: null,
+            sfxHint: null,
+          },
+        ],
+      }),
+      model: 'claude-sonnet-test',
+      usage: { inputTokens: 10, outputTokens: 10 },
+      stopReason: 'stop',
+      costUsd: '0.001000',
+    } as unknown as LLMResponse;
+
+    const withLexicon = makeApprovedBible({
+      channelMemory: {
+        version: 1,
+        provenHookPatterns: [],
+        dropOffHazards: [],
+        scorecardHistory: [],
+        postMortems: [],
+        seriesVisualLexicon: [
+          {
+            kind: 'system_diagram',
+            label: 'Aquifer pumping cross-section',
+            descriptor: 'system-flow diagram (light tone), elements: Aquifer, Clay layer, Pump',
+            episodeCount: 2,
+          },
+          { kind: 'color_semantic', label: 'groundwater blue', descriptor: 'Palette token carried through the episode: groundwater blue', episodeCount: 1 },
+        ],
+      },
+    });
+    const seenWith: string[] = [];
+    await planVisualsForBible(
+      { bible: withLexicon },
+      (async (req: { messages: Array<{ content: string }> }) => {
+        seenWith.push(req.messages[0]?.content ?? '');
+        return reply;
+      }) as unknown as typeof callLLM,
+    );
+    expect(seenWith[0]).toContain('<series-visual-lexicon>');
+    expect(seenWith[0]).toContain('[recurring system diagram, 2 ep] Aquifer pumping cross-section');
+    expect(seenWith[0]).toContain('[colour meaning, 1 ep] groundwater blue');
+    // Most-reused motif is listed first.
+    expect(seenWith[0].indexOf('Aquifer pumping')).toBeLessThan(seenWith[0].indexOf('groundwater blue'));
+
+    const seenWithout: string[] = [];
+    await planVisualsForBible(
+      { bible: makeApprovedBible({}) },
+      (async (req: { messages: Array<{ content: string }> }) => {
+        seenWithout.push(req.messages[0]?.content ?? '');
+        return reply;
+      }) as unknown as typeof callLLM,
+    );
+    expect(seenWithout[0]).not.toContain('<series-visual-lexicon>');
+  });
+
   it('locks veo-lite clips to 4s by default and caps 180s bible budget around 8-9s (5%)', async () => {
     const bible = makeApprovedBible({ targetSeconds: 180 });
     const mockComplete = vi.fn(async (req: { messages: Array<{ content: string }> }) => {

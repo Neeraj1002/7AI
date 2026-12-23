@@ -133,7 +133,31 @@ beforeEach(() => {
 });
 
 describe('NewBriefScreen rendering', () => {
-  it('Shorts renders 3 Visuals chips, 3 Length chips, zero Auto, helper caption, and channel defaults', () => {
+  it('P4-T2: defaults to a Path B Long-Form Explainer 10-second flow with secondary controls collapsed', () => {
+    const html = renderToStaticMarkup(createElement(NewBriefScreen));
+    // Visible: Channel, brief box, 5/10/15 min pills, live Cost and Create video.
+    expect(html).toContain('Channel One');
+    expect(html).toContain('What&#x27;s the video about?');
+    expect(html).toContain('5 min');
+    expect(html).toContain('10 min');
+    expect(html).toContain('15 min');
+    expect(html).toContain('Estimated cost');
+    expect(html).toContain('Create video');
+    // Collapsed drawer with a one-line summary of the defaults (Video, Freeform, AI + Motion, channel voice and music).
+    expect(html).toContain('Customize this episode');
+    expect(html).toContain('Video · Freeform · AI + Motion · Onyx · Calm');
+    // Format chips, Type, Voice picker, Visuals switcher, Sources and Max spend stay inside the collapsed drawer.
+    expect(html).not.toContain('>Freeform<');
+    expect(html).not.toContain('Background music');
+    expect(html).not.toContain('Max spend for this video');
+    expect(html).not.toContain('+ Add a source link');
+    expect(html).not.toContain('Shorts');
+    // Long + hybrid defaults reach the estimate upfront.
+    expect(state.estimateCalls[0]).toMatchObject({ channelId: 'c1', videoKind: 'long', targetDurationSec: 600, visualSource: 'hybrid' });
+  });
+
+  it('Shorts (re-run prefill) opens the drawer: 3 Visuals chips, 3 Length chips, zero Auto, helper caption, and channel defaults', () => {
+    state.params = { videoKind: 'short' };
     const html = renderToStaticMarkup(createElement(NewBriefScreen));
     expect(html).toContain('AI + Motion');
     expect(html).toContain('Stock footage');
@@ -144,6 +168,7 @@ describe('NewBriefScreen rendering', () => {
     expect(html).toContain('60s');
     expect(html).toContain('Onyx');
     expect(html).toContain('Calm');
+    expect(html).toContain('Create short');
     expect(html).not.toContain('Hybrid (AI + Stock)');
     expect(html).not.toContain('Auto (let the pipeline pick)');
     expect(html).not.toContain('>Auto<');
@@ -151,6 +176,7 @@ describe('NewBriefScreen rendering', () => {
   });
 
   it('switching channels updates pre-selected Voice, Visuals, and Background music defaults', () => {
+    state.params = { videoKind: 'short' };
     state.selectedChannelId = 'c2';
     const html = renderToStaticMarkup(createElement(NewBriefScreen));
     expect(html).toContain('Nova');
@@ -158,11 +184,13 @@ describe('NewBriefScreen rendering', () => {
     expect(html).not.toContain('AI stills with animated cards, maps &amp; charts.');
   });
 
-  it('Long-form renders AI + Motion and AI images (no Stock footage note) and passes visualSource to estimateCost', () => {
-    state.params = { videoKind: 'long' };
+  it('Long-form drawer (opened by a prefill override) shows AI + Motion and AI images (no Stock footage), Max spend, and passes visualSource to estimateCost', () => {
+    state.params = { videoKind: 'long', voice: 'onyx' };
     const html = renderToStaticMarkup(createElement(NewBriefScreen));
     expect(html).toContain('AI + Motion');
     expect(html).toContain('AI images');
+    expect(html).toContain('Max spend for this video');
+    expect(html).toContain('Custom length');
     expect(html).not.toContain('Stock footage');
     expect(html).not.toContain('available for videos');
     expect(state.estimateCalls[0]).toMatchObject({

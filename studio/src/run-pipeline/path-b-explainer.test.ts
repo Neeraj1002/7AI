@@ -89,7 +89,13 @@ const store = vi.hoisted(() => {
   const usageEvents: Array<Record<string, unknown>> = [];
   const reviewLogs: Array<Record<string, unknown>> = [];
   let heartbeatCount = 0;
+  // P4-T2: extra ChannelProfileData fields merged into the mocked profile version (e.g. autonomyMode).
+  const profileExtra: Record<string, unknown> = {};
+  // P4-T2: when true, the (real, stubbed) script critic loop's result is reported as a clean pass.
+  const critic = { forcePass: false };
   return {
+    profileExtra,
+    critic,
     r2Objects,
     run,
     stages,
@@ -186,6 +192,7 @@ vi.mock('../models/repositories/channel-profile-version.repository', async (orig
     data: {
       direction: { preset: 'explainer' },
       script: { factPolicy: 'brief-only' },
+      ...store.profileExtra,
     },
     createdAt: new Date(),
   })),
@@ -196,6 +203,7 @@ vi.mock('../models/repositories/channel-profile-version.repository', async (orig
     data: {
       direction: { preset: 'explainer' },
       script: { factPolicy: 'brief-only' },
+      ...store.profileExtra,
     },
     createdAt: new Date(),
   })),
@@ -331,6 +339,17 @@ vi.mock('./run-budget', async (orig) => ({
     }
   }),
 }));
+
+vi.mock('../agents/script-review/critic-loop', async (orig) => {
+  const actual = await orig<typeof import('../agents/script-review/critic-loop')>();
+  return {
+    ...actual,
+    runScriptCriticLoop: vi.fn(async (params: Parameters<typeof actual.runScriptCriticLoop>[0]) => {
+      const res = await actual.runScriptCriticLoop(params);
+      return store.critic.forcePass ? { ...res, passed: true, stopReason: 'passed' as const } : res;
+    }),
+  };
+});
 
 vi.mock('./preflight-gate', () => ({
   preflightGate: vi.fn(async () => null),
@@ -567,10 +586,12 @@ import {
   runVideoReviewStage,
 } from './state-machine';
 import { registerAbortCleanup } from './abort-exec';
-import { clearRunAbortController, registerRunAbortController, requestCancellation } from './cancellation-registry';
+import { clearCancellation, clearRunAbortController, registerRunAbortController, requestCancellation } from './cancellation-registry';
 import { deriveScriptVersions } from './script-versions';
 import { deriveLongFormRunFields } from '../long-form/run-fields';
-import { deriveVideoReviewView } from '../api/routers/runs';
+import { deriveProductionIntelligence, deriveVideoReviewView } from '../api/routers/runs';
+import { runAngleStepForRun } from './story-tests-stage';
+import type { StoredStoryTests } from '../story-tests/schemas';
 import { resumeStaleWindowMs } from './resume-on-startup';
 import { ProductionBibleSchema } from '../types/production-bible';
 import * as visualDirectorMod from '../agents/visual-director';
@@ -589,6 +610,8 @@ beforeEach(() => {
   store.budgetOk = true;
   store.r2Configured = false;
   store.heartbeatCount = 0;
+  for (const k of Object.keys(store.profileExtra)) delete store.profileExtra[k];
+  store.critic.forcePass = false;
   clearRunAbortController(store.run.id);
   store.run.id = 'run-pathb-1';
   store.run.status = 'pending';
@@ -843,4 +866,193 @@ describe('Path B Explainer Orchestrator Cutover', () => {
     expect(scene.assetPath).toBe('');
     expect(scene.motionDiagram).toEqual(diagSpec);
   });
+});
+
+describe('P4-T2 Calibrated Single-Gate Autonomy ($0.00, stubbed pipeline)', () => {
+  beforeEach(() => {
+    // An earlier test in this file requests cancellation of the shared run id; start each autonomy case clean.
+    clearCancellation(store.run.id);
+  });
+
+  const waitingStoryTests = (readerTopId: string | null): StoredStoryTests => ({
+    version: 1,
+    angleStep: {
+      status: 'waiting',
+      notRunReason: null,
+      angles: [
+        { id: 'a1', title: 'The valve that saves the boiler', promise: 'How one spring prevents an explosion.', figureFlag: null },
+        { id: 'a2', title: 'Pressure in numbers', promise: 'The margins engineers design for.', figureFlag: null },
+      ],
+      readerRuns: [],
+      mark: readerTopId ? 'clear_winner' : 'no_clear_winner',
+      readerTopId,
+      chosenId: null,
+      choseReaderPick: null,
+      chosenAt: null,
+    },
+    calls: [],
+    costUsd: 0,
+    tags: { storyTests: 'on', partA: 'used' },
+  });
+
+  const approveGate1Manually = () => {
+    const genStage = store.stages.find((s) => s.stageName === 'script_generation' && s.status === 'completed');
+    const genOut = genStage!.output as { scriptText: string; chapters: Array<{ title: string; text: string }> };
+    store.stages.push({
+      id: `stage-gate1-manual-${store.stages.length}`,
+      pipelineRunId: store.run.id,
+      stageName: 'gate1',
+      attemptNumber: 1,
+      status: 'completed',
+      input: {},
+      output: { outcome: 'approve', sanctionedScriptText: genOut.scriptText, chapters: genOut.chapters },
+      errorMessage: null,
+      startedAt: new Date(),
+      completedAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+  };
+
+  it("'two_gate' (default, no autonomyMode) keeps paused_angle and paused_gate1 exactly as before", async () => {
+    vi.mocked(runAngleStepForRun).mockResolvedValueOnce(waitingStoryTests('a1'));
+    await runIntakeStage(store.run.id);
+    expect(store.run.status).toBe('paused_angle');
+    expect(store.reviewLogs.filter((l) => l.agent === 'autonomy')).toHaveLength(0);
+
+    // Founder chooses later; for this test, resume straight to script generation without an angle.
+    store.run.status = 'running';
+    store.run.currentStage = 'script_generation';
+    await runScriptGenerationStage(store.run.id);
+    await runScriptReviewStage(store.run.id);
+    expect(store.run.status).toBe('paused_gate1');
+    expect(store.reviewLogs.filter((l) => l.agent === 'system' && l.verdict === 'auto-approve')).toHaveLength(0);
+  }, 30_000);
+
+  it("'single_gate' runs Brief -> Research -> Story -> Critic -> Visuals -> Render -> Critic -> Gate 2 with zero mid-run pauses on a clean run", async () => {
+    store.profileExtra.autonomyMode = 'single_gate';
+    store.critic.forcePass = true;
+    vi.mocked(runAngleStepForRun).mockResolvedValueOnce(waitingStoryTests('a1'));
+    const statuses: string[] = [];
+
+    await runIntakeStage(store.run.id);
+    statuses.push(store.run.status);
+    expect(store.run.status).toBe('running');
+    expect(store.run.currentStage).toBe('script_generation');
+    const intake = store.stages.find((s) => s.stageName === 'intake' && s.status === 'completed');
+    const storedAngle = (intake!.output as { storyTests: StoredStoryTests }).storyTests.angleStep;
+    expect(storedAngle.status).toBe('chosen');
+    expect(storedAngle.chosenId).toBe('a1');
+    const angleLog = store.reviewLogs.find((l) => l.agent === 'autonomy');
+    expect(angleLog).toMatchObject({ verdict: 'auto-angle' });
+    expect(String(angleLog!.rationale)).toContain('The valve that saves the boiler');
+
+    await runScriptGenerationStage(store.run.id);
+    statuses.push(store.run.status);
+    // The chosen angle reaches the writer.
+    const gen = store.stages.find((s) => s.stageName === 'script_generation');
+    expect((gen!.input as { chosenAngle: { id: string } | null }).chosenAngle?.id).toBe('a1');
+
+    await runScriptReviewStage(store.run.id);
+    statuses.push(store.run.status);
+    expect(store.run.status).toBe('running');
+    expect(store.run.currentStage).toBe('video_generation');
+    const gate1 = store.stages.find((s) => s.stageName === 'gate1');
+    expect(gate1?.status).toBe('completed');
+    expect((gate1!.output as { outcome: string }).outcome).toBe('approve');
+    const autoLog = store.reviewLogs.find((l) => l.agent === 'system' && l.verdict === 'auto-approve');
+    expect(String(autoLog!.rationale)).toContain('Calibrated autonomy auto-approved Gate 1');
+    const reviewedBible = await loadRunProductionBible(store.run as never);
+    expect(reviewedBible?.script?.status).toBe('approved');
+
+    await runVideoGenerationStage(store.run.id);
+    statuses.push(store.run.status);
+    expect(store.run.lastError).toBeNull();
+    await runVideoReviewStage(store.run.id);
+
+    // Gate 2 always waits for a person: autonomy never auto-publishes.
+    expect(store.run.status).toBe('paused_gate2');
+    expect(store.run.currentStage).toBe('gate2');
+    expect(statuses.filter((s) => s.startsWith('paused'))).toEqual([]);
+  }, 30_000);
+
+  it("'single_gate' writes from the brief (no pause) when the angle readers found no clear winner", async () => {
+    store.profileExtra.autonomyMode = 'single_gate';
+    vi.mocked(runAngleStepForRun).mockResolvedValueOnce(waitingStoryTests(null));
+    await runIntakeStage(store.run.id);
+    expect(store.run.status).toBe('running');
+    const intake = store.stages.find((s) => s.stageName === 'intake' && s.status === 'completed');
+    expect((intake!.output as { storyTests: StoredStoryTests }).storyTests.angleStep.status).toBe('skipped');
+    expect(store.reviewLogs.find((l) => l.agent === 'autonomy')).toMatchObject({ verdict: 'auto-angle-brief' });
+  });
+
+  it("'single_gate' pauses safely at Gate 1 with the exact gap callout when research gaps remain", async () => {
+    store.profileExtra.autonomyMode = 'single_gate';
+    store.critic.forcePass = true;
+    await runIntakeStage(store.run.id);
+    const bible = await loadRunProductionBible(store.run as never);
+    bible!.research!.gaps = ['No primary source confirms the 1904 boiler failure count.'];
+    await persistRunProductionBible({ ...store.run } as never, bible!);
+
+    await runScriptGenerationStage(store.run.id);
+    await runScriptReviewStage(store.run.id);
+
+    expect(store.run.status).toBe('paused_gate1');
+    expect(store.run.currentStage).toBe('gate1');
+    expect(store.stages.some((s) => s.stageName === 'gate1')).toBe(false);
+    expect(store.reviewLogs.some((l) => l.agent === 'system' && l.verdict === 'auto-approve')).toBe(false);
+    const pauseLog = store.reviewLogs.find((l) => l.agent === 'autonomy' && l.verdict === 'paused-gate1');
+    expect(String(pauseLog!.rationale)).toContain('1 research gap(s): No primary source confirms the 1904 boiler failure count.');
+
+    // After a person approves Gate 1, the run continues to Gate 2 as usual.
+    approveGate1Manually();
+    store.run.status = 'running';
+    store.run.currentStage = 'video_generation';
+    await runVideoGenerationStage(store.run.id);
+    await runVideoReviewStage(store.run.id);
+    expect(store.run.status).toBe('paused_gate2');
+  }, 30_000);
+
+  it("'single_gate' pauses at Gate 1 when the script critic leaves blocking findings (stub critic does not pass)", async () => {
+    store.profileExtra.autonomyMode = 'single_gate';
+    await runIntakeStage(store.run.id);
+    await runScriptGenerationStage(store.run.id);
+    await runScriptReviewStage(store.run.id);
+    expect(store.run.status).toBe('paused_gate1');
+    const pauseLog = store.reviewLogs.find((l) => l.agent === 'autonomy' && l.verdict === 'paused-gate1');
+    expect(String(pauseLog!.rationale)).toContain('the script critic did not pass');
+  }, 30_000);
+
+  it("'autonomous_private' follows the same gate rules and still stops at Gate 2", async () => {
+    store.profileExtra.autonomyMode = 'autonomous_private';
+    store.critic.forcePass = true;
+    await runIntakeStage(store.run.id);
+    await runScriptGenerationStage(store.run.id);
+    await runScriptReviewStage(store.run.id);
+    expect(store.run.currentStage).toBe('video_generation');
+    await runVideoGenerationStage(store.run.id);
+    await runVideoReviewStage(store.run.id);
+    expect(store.run.status).toBe('paused_gate2');
+  }, 30_000);
+
+  it('runs.get productionIntelligence projects the Path B bible and degrades to null for a legacy run', async () => {
+    store.profileExtra.autonomyMode = 'single_gate';
+    store.critic.forcePass = true;
+    vi.mocked(runAngleStepForRun).mockResolvedValueOnce(waitingStoryTests('a1'));
+    await runIntakeStage(store.run.id);
+    await runScriptGenerationStage(store.run.id);
+    await runScriptReviewStage(store.run.id);
+    await runVideoGenerationStage(store.run.id);
+    await runVideoReviewStage(store.run.id);
+
+    const pi = await deriveProductionIntelligence(store.run as never, 'single_gate', store.reviewLogs as never);
+    expect(pi?.autonomyMode).toBe('single_gate');
+    expect(pi?.storyArc?.chapters.length).toBeGreaterThan(0);
+    expect(pi?.research?.gapCount).toBe(0);
+    // The stub video review records no Multimodal verdict in the bible; critic/repair projection is unit-tested in
+    // production-intelligence.test.ts.
+    expect(pi?.autonomyDecisions.map((d) => d.verdict)).toEqual(['auto-angle']);
+
+    expect(await deriveProductionIntelligence({ id: 'legacy-run', productionBibleKey: null }, 'two_gate', [])).toBeNull();
+  }, 30_000);
 });

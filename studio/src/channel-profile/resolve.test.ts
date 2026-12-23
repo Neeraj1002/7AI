@@ -10,6 +10,7 @@ const none = { profile: null };
 describe('resolveChannelConfig', () => {
   it('(a) no profile, no overrides gives every platform default', () => {
     expect(resolveChannelConfig(none)).toEqual({
+      autonomyMode: 'two_gate',
       direction: {
         presetKey: 'neutral',
         presetVersion: 1,

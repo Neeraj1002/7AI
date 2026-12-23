@@ -83,8 +83,17 @@ export const OfferedFormatKeysSchema = z
   .array(z.string().refine((key) => findFormat(key) !== undefined, { message: 'unknown format key' }))
   .refine((keys) => new Set(keys).size === keys.length, { message: 'duplicate format key' });
 
+// Path B P4-T2: how many human stops a calibrated channel keeps. Absent means 'two_gate' (every gate pauses, as
+// before). 'single_gate' lets the pipeline pick the angle and pass Gate 1 by itself, but only when the research has no
+// gaps and the script critic has no blocking finding; Gate 2 (the finished video) always waits for a person.
+// 'autonomous_private' follows the same gate rules; it never publishes anything as public on its own.
+export const AUTONOMY_MODES = ['two_gate', 'single_gate', 'autonomous_private'] as const;
+export type AutonomyMode = (typeof AUTONOMY_MODES)[number];
+export const DEFAULT_AUTONOMY_MODE: AutonomyMode = 'two_gate';
+
 export const ChannelProfileDataSchema = z
   .object({
+    autonomyMode: z.enum(AUTONOMY_MODES).optional(),
     offeredFormatKeys: OfferedFormatKeysSchema.optional(),
     direction: z.object({
       preset: z.enum(DIRECTION_PRESET_KEYS),

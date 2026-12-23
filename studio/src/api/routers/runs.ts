@@ -71,7 +71,8 @@ import { buildCostBreakdown, buildVideoAttempts, summarizeStages } from '../../r
 import { deriveDisplayChapters, deriveScriptVersions } from '../../run-pipeline/script-versions';
 import { forecastLength, resolveVoicePace } from '../../run-pipeline/length-forecast';
 import { LONG_WORDS_PER_MINUTE } from '../../agents/script-generation/long-form';
-import type { ChannelProfileData } from '../../channel-profile';
+import type { AutonomyMode, ChannelProfileData } from '../../channel-profile';
+import { buildProductionIntelligence, type ProductionIntelligence } from '../../run-pipeline/production-intelligence';
 import { readStillsProgress } from '../../run-pipeline/stills-progress';
 import { estimateRunCost } from '../../run-pipeline/cost-estimate';
 import { readPackaging } from '../../run-pipeline/packaging-stage';
@@ -590,6 +591,23 @@ export function deriveChapterBounds(
   }
 }
 
+// Path B P4-T2: never throws. A missing or unreadable bible degrades to null (the card is simply not shown).
+export async function deriveProductionIntelligence(
+  run: Pick<PipelineRun, 'id' | 'productionBibleKey'>,
+  autonomyMode: AutonomyMode,
+  reviewLogs: Array<Pick<ReviewLog, 'agent' | 'verdict' | 'rationale' | 'timestamp'>>,
+): Promise<ProductionIntelligence | null> {
+  if (!run.productionBibleKey) return null;
+  try {
+    const { loadRunProductionBible } = await import('../../run-pipeline/path-b-explainer');
+    const bible = await loadRunProductionBible(run);
+    return buildProductionIntelligence({ bible, autonomyMode, reviewLogs });
+  } catch (err) {
+    console.warn(`[runs.get] run ${run.id}: production intelligence unavailable - ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+}
+
 async function getRunDetail(id: string, ctx: Context) {
   const run = await findPipelineRunById(id);
   if (!run) {
@@ -671,6 +689,8 @@ async function getRunDetail(id: string, ctx: Context) {
     scriptReviewOutput: latestScriptReview?.output, currentScriptText: forecastText ?? null,
   });
 
+  const productionIntelligence = await deriveProductionIntelligence(run, resolved.autonomyMode, reviewLogs);
+
   const latestVideoGen = [...stages]
     .filter((s) => s.stageName === 'video_generation')
     .sort((a, b) => b.attemptNumber - a.attemptNumber)[0];
@@ -682,6 +702,9 @@ async function getRunDetail(id: string, ctx: Context) {
   return {
     thumbnail,
     storyTests,
+    // Path B P4-T2: Story Arc, research grounding, Multimodal Critic scores, self-healing and memory applied, read
+    // from the run's ProductionBible. null for a run without one (legacy runs), so the app omits the card.
+    productionIntelligence,
     stillsProgress,
     run,
     channel,

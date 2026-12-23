@@ -1,4 +1,4 @@
-import type { ChannelProfileData } from './schema';
+import { DEFAULT_AUTONOMY_MODE, type AutonomyMode, type ChannelProfileData } from './schema';
 import type { VisualSource } from '../agents/video-generation/plan';
 import { resolveCardPalette, type EditorialCardPalette } from '../editorial-cards/types';
 import { resolveSkinCardPalette, type VisualSkinKey } from '../motion-diagrams/skins';
@@ -25,6 +25,8 @@ export type ResolvedDirection = {
 // fallback is retired; the profile owns both).
 
 export type ResolvedChannelConfig = {
+  // Path B P4-T2: platform default 'two_gate' (every gate pauses), so an uncalibrated channel never skips a stop.
+  autonomyMode: AutonomyMode;
   direction: ResolvedDirection;
   scriptGuide: string | null;
   // Sprint 4 Task 6: the chosen format's structural hint, null when no valid format.
@@ -83,6 +85,7 @@ export function resolveChannelConfig(params: {
     profileSeconds ??
     (videoKind === 'long' ? LONG_DEFAULT_SEC : SHORT_DEFAULT_SEC);
   return {
+    autonomyMode: p.autonomyMode ?? DEFAULT_AUTONOMY_MODE,
     direction: (() => {
       const preset = directionPreset(p.direction?.preset ?? FALLBACK_PRESET);
       return {

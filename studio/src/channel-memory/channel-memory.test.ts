@@ -10,10 +10,14 @@ import {
 } from '../models/repositories/channel-memory.repository';
 import {
   analyzeEpisodeRetention,
+  ChannelMemoryDataSchema,
   computeCompositeEpisodeScore,
   emptyChannelMemory,
   formatChannelMemoryBlock,
+  formatSeriesVisualLexiconBlock,
   JsonChannelMemoryStore,
+  MAX_SERIES_MOTIFS,
+  mergeSeriesVisualLexicon,
   PostgresChannelMemoryStore,
   toChannelMemorySnapshot,
   updateChannelMemory,
@@ -378,5 +382,127 @@ describe('Retention alignment & ChannelMemory (P3-T2 / ADR-004)', () => {
     expect(updated.dropOffHazards[0].status).toBe('active');
     expect(updated.dropOffHazards[0].founderConfirmed).toBe(true);
     expect(formatChannelMemoryBlock(updated)).toContain("motion-diagram");
+  });
+});
+
+describe('Cross-episode seriesVisualLexicon (P4-T2)', () => {
+  function withVisuals(runId: string, opts: { diagramTitle: string; mapTitle?: string; entity: string; palette: string[] }): ProductionBible {
+    const base = makeBible(runId);
+    return {
+      ...base,
+      visualPlan: {
+        continuityBible: {
+          paletteTokens: opts.palette,
+          eraSetting: 'present-day',
+          eraProgression: [],
+          scaleRules: [],
+          recurringEntities: [
+            { id: 'e1', label: opts.entity, visualDescriptor: 'grey clay band under the city', orientationRule: 'surface at top', era: 'present-day' },
+          ],
+        },
+        audioDirection: {},
+        beats: [
+          {
+            beatId: `${runId}-b0`,
+            chapterIndex: 0,
+            clauseText: 'Water leaves the clay.',
+            spokenAnchor: 'Water leaves the clay',
+            visualStrategy: 'motion-diagram',
+            motionDiagram: {
+              kind: 'system-flow',
+              title: opts.diagramTitle,
+              tone: 'light',
+              nodes: [{ id: 'n1', label: 'Aquifer' }, { id: 'n2', label: 'Clay layer' }],
+              edges: [],
+            },
+          },
+          {
+            beatId: `${runId}-b1`,
+            chapterIndex: 1,
+            clauseText: 'The basin sits on an old lake.',
+            spokenAnchor: 'old lake',
+            visualStrategy: 'editorial-card',
+            cardSpec: {
+              kind: 'map-route',
+              ...(opts.mapTitle ? { title: opts.mapTitle } : {}),
+              waypoints: [{ label: 'Basin', lat: 19.4, lon: -99.1 }, { label: 'Outfall', lat: 20, lon: -99 }],
+              connectRoute: true,
+            },
+          },
+        ],
+      },
+    } as ProductionBible;
+  }
+
+  it('harvests diagrams, map framings, palette meanings and recurring entities into the post-mortem', () => {
+    const pm = analyzeEpisodeRetention(
+      withVisuals('ep-1', { diagramTitle: 'Aquifer pumping cross-section', mapTitle: 'Basin to outfall', entity: 'Lake-bed clay', palette: ['groundwater blue'] }),
+      null,
+    );
+    const byKind = Object.fromEntries(pm.seriesVisualMotifs.map((m) => [m.kind, m]));
+    expect(byKind.system_diagram).toMatchObject({ label: 'Aquifer pumping cross-section' });
+    expect(byKind.system_diagram.descriptor).toContain('system-flow diagram (light tone), elements: Aquifer, Clay layer');
+    expect(byKind.map_projection).toMatchObject({ label: 'Basin to outfall' });
+    expect(byKind.map_projection.descriptor).toContain('Basin → Outfall');
+    expect(byKind.color_semantic).toMatchObject({ label: 'groundwater blue' });
+    expect(byKind.visual_motif).toMatchObject({ label: 'Lake-bed clay' });
+    expect(byKind.visual_motif.descriptor).toContain('orientation: surface at top');
+    // A bible with no visual plan contributes nothing (and old post-mortems default to []).
+    const noVisuals = { ...makeBible('empty') } as ProductionBible;
+    delete noVisuals.visualPlan;
+    expect(analyzeEpisodeRetention(noVisuals, null).seriesVisualMotifs).toEqual([]);
+  });
+
+  it('accumulates across episodes, never double-counts a re-analysed run, and reaches the Visual Director snapshot', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cm-lexicon-'));
+    tmpDirs.push(dir);
+    const store = new JsonChannelMemoryStore(path.join(dir, 'channel-memory.json'));
+
+    const ep1 = analyzeEpisodeRetention(
+      withVisuals('ep-1', { diagramTitle: 'Aquifer pumping cross-section', entity: 'Lake-bed clay', palette: ['groundwater blue'] }),
+      null,
+    );
+    await updateChannelMemory(store, 'ch-series', ep1, { now: '2026-12-01T00:00:00.000Z' });
+    const dup = await updateChannelMemory(store, 'ch-series', ep1, { now: '2026-12-02T00:00:00.000Z' });
+    expect(dup.seriesVisualLexicon.find((m) => m.label === 'Lake-bed clay')?.episodeCount).toBe(1);
+
+    // Episode 5 reuses the same clay entity (case/punctuation differ) and diagram, and adds a new palette meaning.
+    const ep5 = analyzeEpisodeRetention(
+      withVisuals('ep-5', { diagramTitle: 'Aquifer Pumping Cross-Section', entity: 'lake bed clay', palette: ['subsidence red'] }),
+      null,
+    );
+    const after = await updateChannelMemory(store, 'ch-series', ep5, { now: '2026-12-20T00:00:00.000Z' });
+    const clay = after.seriesVisualLexicon.find((m) => m.kind === 'visual_motif')!;
+    expect(clay.episodeCount).toBe(2);
+    expect(clay.runIds).toEqual(['ep-1', 'ep-5']);
+    expect(clay.firstSeenAt).toBe('2026-12-01T00:00:00.000Z');
+    expect(clay.lastSeenAt).toBe('2026-12-20T00:00:00.000Z');
+    expect(after.seriesVisualLexicon.filter((m) => m.kind === 'color_semantic').map((m) => m.label).sort()).toEqual([
+      'groundwater blue',
+      'subsidence red',
+    ]);
+    // Most-reused motifs first.
+    expect(after.seriesVisualLexicon[0].episodeCount).toBe(2);
+
+    const snapshot = toChannelMemorySnapshot(after);
+    expect(snapshot.seriesVisualLexicon?.[0]).toMatchObject({ episodeCount: 2 });
+    const block = formatSeriesVisualLexiconBlock(snapshot);
+    expect(block).toContain('<series-visual-lexicon>');
+    expect(block).toContain('[recurring entity, 2 ep]');
+    expect(block).toContain('</series-visual-lexicon>');
+    // The block is the Visual Director's only; the shared <channel-memory> block is unchanged.
+    expect(formatChannelMemoryBlock(snapshot)).not.toContain('series-visual-lexicon');
+  });
+
+  it('is bounded, and an empty or legacy memory yields no block', () => {
+    const many = Array.from({ length: 60 }, (_, i) => ({ kind: 'visual_motif' as const, label: `Entity ${i}`, descriptor: 'd' }));
+    const merged = mergeSeriesVisualLexicon([], many, 'ep-x', '2026-12-23T00:00:00.000Z');
+    expect(merged).toHaveLength(MAX_SERIES_MOTIFS);
+    expect(formatSeriesVisualLexiconBlock(emptyChannelMemory('ch'))).toBe('');
+    expect(formatSeriesVisualLexiconBlock(null)).toBe('');
+    // Legacy stored memory (written before P4-T2) parses with an empty lexicon.
+    const legacy = { ...emptyChannelMemory('ch') } as Record<string, unknown>;
+    delete legacy.seriesVisualLexicon;
+    expect(ChannelMemoryDataSchema.parse(legacy).seriesVisualLexicon).toEqual([]);
   });
 });
