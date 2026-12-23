@@ -1712,7 +1712,12 @@ export async function runPathBVideoGenerationStage(runId: string): Promise<Pipel
     const runDir = path.join(DATA_DIR, 'videos', runId);
     const narrationAudioPath = path.join(runDir, `${attemptNumber}.narration.mp3`);
     const narrationWorkDir = path.join(runDir, 'narration-work');
-    const resolvedTtsModel = resolveMediaPurpose('tts', audioPlan.voice, audioPlan.ttsProvider).model;
+    const resolvedTtsModel = resolveMediaPurpose(
+      'tts',
+      audioPlan.voice,
+      audioPlan.ttsProvider,
+      config.audioTtsModelTier,
+    ).model;
     const resolvedSttModel = resolveMediaPurpose('transcription', audioPlan.voice, audioPlan.transcriptionProvider).model;
 
     const narration = await narrateChapters({
@@ -1721,6 +1726,7 @@ export async function runPathBVideoGenerationStage(runId: string): Promise<Pipel
       presetKey: config.direction.presetKey,
       direction: config.direction.parts.persona,
       ttsProvider: audioPlan.ttsProvider,
+      ttsModelTier: config.audioTtsModelTier,
       transcriptionProvider: audioPlan.transcriptionProvider,
       chapterDirections: audioPlan.chapters.map((ch) => ({
         direction: ch.deliveryCue,

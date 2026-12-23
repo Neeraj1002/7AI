@@ -242,7 +242,11 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     model: "claude-sonnet-5-5",
     label: "Visual Director",
     maxOutputTokens: 32_000,
-    reasoning: { effort: "medium" },
+    // P4-T4: 'medium' -> 'low'. With chapter-coherent ~480-word batches the planning problem is per-clause
+    // structure (beat split, strategy, prompts), not open-ended reasoning; 'low' cuts hidden reasoning tokens
+    // (billed as output) while the halving retry in planVisualsForBible absorbs any output-ceiling hit.
+    // Story/script purposes above stay "adaptive" (task doc Non-Goals).
+    reasoning: { effort: "low" },
     cacheSystem: true,
   },
 

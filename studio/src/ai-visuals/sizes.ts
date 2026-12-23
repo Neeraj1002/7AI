@@ -14,7 +14,9 @@ export type StillQuality = typeof STILL_QUALITY_DEFAULT | typeof STILL_QUALITY_H
 export const STILL_QUALITY = STILL_QUALITY_DEFAULT;
 
 export const MAX_HERO_STILLS_SHORT = 3;
-export const MAX_HERO_STILLS_LONG = 12;
+// P4-T4: 12 -> 3. On a 600 s explainer the `medium` tier ($0.050 vs $0.013 `low`) is reserved for the hook
+// frame plus up to two reveal anchors; routine continuity anchors and chapter openers render at `low`.
+export const MAX_HERO_STILLS_LONG = 3;
 
 export type SceneQualityReason = {
   isHook?: boolean;

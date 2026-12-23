@@ -59,6 +59,30 @@ import {
 export const MAX_VIDEO_CLIP_ATTEMPTS = 2;
 export const MAX_VIDEO_CONCURRENCY = 3;
 
+// P4-T4: smallest plausible generated keyframe; anything below is a truncated or placeholder write.
+const MIN_KEYFRAME_BYTES = 2_048;
+
+/** A keyframe is usable when it is a non-trivial PNG/JPEG/WebP file on disk. */
+export async function isUsableKeyframe(filePath: string): Promise<boolean> {
+  try {
+    const handle = await fs.open(filePath, 'r');
+    try {
+      const { size } = await handle.stat();
+      if (size < MIN_KEYFRAME_BYTES) return false;
+      const head = Buffer.alloc(12);
+      await handle.read(head, 0, 12, 0);
+      const isPng = head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      const isJpeg = head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+      const isWebp = head.subarray(0, 4).toString('ascii') === 'RIFF' && head.subarray(8, 12).toString('ascii') === 'WEBP';
+      return isPng || isJpeg || isWebp;
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
 export type AssetDowngrade = {
   beatId: string;
   from: VisualStrategy;
@@ -74,6 +98,11 @@ export type AssetRouterOptions = {
   videoConcurrency?: number;
   videoCacheDir?: string;
   stillsCacheDir?: string;
+  /**
+   * P4-T4: opt-in cross-run content-addressed still cache (see `sharedStillsCacheDir` in ai-visuals/cache.ts).
+   * Unset = per-run cache only. Beats carrying a repair nonce never read or write it.
+   */
+  sharedStillsCacheDir?: string;
   /** Optional subset of beatIds to regenerate during surgical repair; all others reuse `existingShotAssets` at $0.00. */
   targetBeatIds?: string[];
   /** Existing beat assets preserved untouched for any beat outside `targetBeatIds`. */
@@ -500,13 +529,19 @@ export async function resolveAssetsForVisualPlan(
       });
     });
 
+    // P4-T4: `medium` ("hero") is reserved for the opening hook frame and the Visual Director's own reveal
+    // beats (pacingIntent 'reveal-hold' / purpose 'reveal'), up to MAX_HERO_STILLS_LONG. Continuity anchors and
+    // chapter openers are routine frames and stay `low`: continuity comes from the reference-image edit chain,
+    // not from the quality tier.
     const qualities: StillQuality[] = resolveSceneQualities({
       count: stillBeatIndices.length,
       isLong: true,
       reasons: stillBeatIndices.map((idx) => ({
         isHook: idx === 0,
-        isContinuityAnchor: Boolean(beats[idx].continuityRefs?.length),
-        purpose: beats[idx].purpose ?? (beats[idx].pacingIntent === 'reveal-hold' ? 'emphasis' : undefined),
+        editorialRole:
+          beats[idx].pacingIntent === 'reveal-hold' || beats[idx].purpose?.toLowerCase() === 'reveal'
+            ? 'reveal'
+            : null,
       })),
     });
 
@@ -522,6 +557,7 @@ export async function resolveAssetsForVisualPlan(
       size: STILL_SIZE_LANDSCAPE,
       perSceneQuality: qualities,
       cacheDir: resolvedStillsCacheDir,
+      ...(options.sharedStillsCacheDir && { sharedCacheDir: options.sharedStillsCacheDir }),
       sceneRefs,
       ...(hasRepairNonces && { repairNonces }),
       signal: options.signal,
@@ -593,6 +629,7 @@ export async function resolveAssetsForVisualPlan(
       size: STILL_SIZE_LANDSCAPE,
       quality: beatIdx === 0 ? 'medium' : 'low',
       cacheDir: resolvedStillsCacheDir,
+      ...(options.sharedStillsCacheDir && { sharedCacheDir: options.sharedStillsCacheDir }),
       ...(nonce && { repairNonces: [nonce] }),
       signal: options.signal,
     });
@@ -619,6 +656,21 @@ export async function resolveAssetsForVisualPlan(
     const estClipUsd = Number(estimateVideoClipCostUsd(modelKey, durationSec, { resolution, audio: false }));
 
     const keyframePath = stillPathByBeat.get(beatIdx);
+    // P4-T4 keyframe-first guard: an image-to-video beat dispatches Veo only once its $0.013 start keyframe
+    // exists and passes a frame sanity check. A missing/broken keyframe (moderation skip, spend cap, truncated
+    // file) no longer silently degrades to a style-less text-to-video clip: the beat falls back to its still.
+    if (beat.videoMode === 'image-to-video' && !(keyframePath && (stub || (await isUsableKeyframe(keyframePath))))) {
+      recordDowngrade(beatIdx, 'ai-still', keyframePath ? 'i2v_keyframe_failed_sanity_check' : 'i2v_keyframe_unavailable');
+      if (keyframePath) {
+        // Never reuse the broken keyframe as the fallback; the fallback-still prompt has its own cache key.
+        stillPathByBeat.delete(beatIdx);
+        stillHashByBeat.delete(beatIdx);
+      }
+      await ensureFallbackStill(beatIdx);
+      videoDone += 1;
+      options.onProgress?.({ stage: 'video', done: videoDone, total: videoIndices.length });
+      return;
+    }
     const mode =
       beat.videoMode === 'image-to-video' && keyframePath ? 'image-to-video' : 'text-to-video';
     const rawVideoPrompt = beat.videoPrompt?.trim() || beat.stillPrompt?.trim() || beat.clauseText;

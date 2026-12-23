@@ -2,7 +2,7 @@ import { DEFAULT_AUTONOMY_MODE, type AutonomyMode, type ChannelProfileData } fro
 import type { VisualSource } from '../agents/video-generation/plan';
 import { resolveCardPalette, type EditorialCardPalette } from '../editorial-cards/types';
 import { resolveSkinCardPalette, type VisualSkinKey } from '../motion-diagrams/skins';
-import { DEFAULT_TTS_VOICE } from '../media';
+import { DEFAULT_TTS_VOICE, type TtsModelTier } from '../media';
 import { findFormat, type VideoKind } from '../formats/manifest';
 import { LONG_DEFAULT_SEC, SHORT_DEFAULT_SEC, SHORT_MAX_SEC } from '../formats/video-kind';
 import { resolveProfileVisualStyle } from './visual-presets';
@@ -51,6 +51,8 @@ export type ResolvedChannelConfig = {
   visualSkin: VisualSkinKey | null;
   audioDefaultVoice: string; // always concrete, like resolveVoice
   audioDefaultMoodTag: string | null;
+  // P4-T4: ElevenLabs TTS tier (run override > channel > null = provider default 'multilingual').
+  audioTtsModelTier: TtsModelTier | null;
   titleGuidance: string | null;
   // Sprint 6 Task 3: the optional line describing the story tests' cold reader; null means the platform's neutral reader.
   readerPersona: string | null;
@@ -69,6 +71,7 @@ export function resolveChannelConfig(params: {
   runOverrideVoice?: string | null; // PipelineRun.creationOptions.voice
   runOverrideVisualSource?: string | null; // creationOptions.visualSource
   runOverrideAudioLayer?: string | null; // creationOptions.audioLayer
+  runOverrideTtsModelTier?: TtsModelTier | null; // creationOptions.ttsModelTier
   runOverrideTargetSeconds?: number | null; // creationOptions.targetDurationSec
   runOverrideVideoKind?: VideoKind | null; // creationOptions.videoKind
   formatKey?: string | null; // creationOptions.formatKey; unknown keys are ignored
@@ -124,6 +127,7 @@ export function resolveChannelConfig(params: {
     audioDefaultVoice:
       params.runOverrideVoice ?? p.audio?.defaultVoice ?? DEFAULT_TTS_VOICE,
     audioDefaultMoodTag: params.runOverrideAudioLayer ?? p.audio?.defaultMoodTag ?? null,
+    audioTtsModelTier: params.runOverrideTtsModelTier ?? p.audio?.ttsModelTier ?? null,
     titleGuidance: p.packaging?.titleGuidance ?? null,
     readerPersona: p.storyTests?.readerPersona?.trim() || null,
     descriptionTemplate: p.packaging?.descriptionTemplate ?? null,

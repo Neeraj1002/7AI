@@ -44,6 +44,9 @@ export const CreationOptionsSchema = z.object({
   presetKey: z.enum(DIRECTION_PRESET_KEYS).optional(),
   presetVersion: z.number().int().positive().optional(),
   voice: z.string().optional(),
+  // P4-T4: ElevenLabs TTS model tier for this run ('multilingual' default, 'flash' half price); overrides the
+  // channel's audio.ttsModelTier. Ignored when the run speaks through OpenAI.
+  ttsModelTier: z.enum(['multilingual', 'flash']).optional(),
   visualSource: z.string().optional(),
   audioLayer: z.string().optional(),
   // Sprint 3 Task 9 (R4) — a target narration length in seconds; additive,

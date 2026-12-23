@@ -10,7 +10,14 @@ import {
   validateCardLayout,
   type EditorialCardSpec,
 } from '../../editorial-cards';
-import { resolveMediaPurpose, resolveTtsPricing, resolveTranscriptionPricing, type MediaProvider, type TranscriptSegment } from '../../media';
+import {
+  resolveMediaPurpose,
+  resolveTtsPricing,
+  resolveTranscriptionPricing,
+  type MediaProvider,
+  type TranscriptSegment,
+  type TtsModelTier,
+} from '../../media';
 import type {
   CriticRepairTarget,
   MultimodalCriticDefect,
@@ -122,6 +129,8 @@ export type SurgicalRepairConfig = {
   voice?: string;
   presetKey?: string | null;
   ttsProvider?: MediaProvider;
+  /** P4-T4: ElevenLabs TTS tier of the original narration (audio repair must match it). */
+  ttsModelTier?: TtsModelTier | null;
   transcriptionProvider?: MediaProvider;
   chapters?: ScriptChapter[];
   chapterTimings?: RepairChapterTiming[];
@@ -551,8 +560,9 @@ function estimateAudioRepairCostUsd(
   ttsProvider: MediaProvider,
   transcriptionProvider: MediaProvider,
   voice?: string,
+  ttsModelTier?: TtsModelTier | null,
 ): number {
-  const ttsPricing = resolveTtsPricing(resolveMediaPurpose('tts', voice, ttsProvider).model);
+  const ttsPricing = resolveTtsPricing(resolveMediaPurpose('tts', voice, ttsProvider, ttsModelTier).model);
   const sttPricing = resolveTranscriptionPricing(
     resolveMediaPurpose('transcription', transcriptionProvider, transcriptionProvider).model,
   );
@@ -702,6 +712,8 @@ async function defaultRepairAudio(params: {
   voice?: string;
   presetKey?: string | null;
   ttsProvider?: MediaProvider;
+  /** P4-T4: same ElevenLabs tier as the original narration, so untouched chapters stay cache hits. */
+  ttsModelTier?: TtsModelTier | null;
   transcriptionProvider?: MediaProvider;
 }): Promise<AudioRepairFnResult> {
   const audioPlan = planAudioDirection({
@@ -750,7 +762,10 @@ async function defaultRepairAudio(params: {
     multiVoice: true,
     presetKey: params.presetKey ?? params.bible.channelProfile.direction?.preset ?? 'explainer',
     ttsProvider: audioPlan.ttsProvider,
+    ...(params.ttsModelTier && { ttsModelTier: params.ttsModelTier }),
     transcriptionProvider: audioPlan.transcriptionProvider,
+    // P4-T4: audio-only repair re-verifies the repaired chapter by transcription (task doc AC1).
+    preferNativeAlignment: false,
     passChunkContext: true,
     allowOpenAiFallback: true,
     chapterDirections,
@@ -1414,7 +1429,7 @@ export async function runSurgicalRepairLoop(
     const sttProvider: MediaProvider = config.transcriptionProvider ?? ttsProvider;
     const estAudioUsd =
       !stub && hasRealAudioRepair && !config.repairAudioFn
-        ? estimateAudioRepairCostUsd(chapters, affectedChapters, ttsProvider, sttProvider, config.voice)
+        ? estimateAudioRepairCostUsd(chapters, affectedChapters, ttsProvider, sttProvider, config.voice, config.ttsModelTier)
         : 0;
     const estCriticUsd = stub ? 0 : EST_CRITIC_REVERIFY_USD;
     const estRoundUsd = roundUsd(estMediaUsd + estAudioUsd + estCriticUsd);
@@ -1491,6 +1506,7 @@ export async function runSurgicalRepairLoop(
               voice: config.voice,
               presetKey: config.presetKey,
               ttsProvider,
+              ttsModelTier: config.ttsModelTier,
               transcriptionProvider: sttProvider,
             });
 

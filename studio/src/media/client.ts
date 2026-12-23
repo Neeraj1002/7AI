@@ -20,11 +20,14 @@ import {
 } from './registry';
 import {
   DEFAULT_SFX_CACHE_DIR,
+  countSpokenWords,
+  elevenlabsAlignmentToWordSegments,
   generateElevenLabsSfx,
   probeElevenLabsProvider,
   synthesizeElevenLabsSpeech,
   transcribeElevenLabsScribe,
   validateAndNormalizeWordTimestamps,
+  validateNativeWordAlignment,
 } from './elevenlabs-client';
 import type {
   MediaProvider,
@@ -43,7 +46,7 @@ import { DATA_DIR } from '../config/paths';
 // module returns is this project's own shape (types.ts); everything it catches
 // is translated to TransientStageError/NonTransientStageError before leaving.
 
-export { validateAndNormalizeWordTimestamps };
+export { validateAndNormalizeWordTimestamps, countSpokenWords, elevenlabsAlignmentToWordSegments, validateNativeWordAlignment };
 
 let client: OpenAI | null = null;
 function getClient(): OpenAI {

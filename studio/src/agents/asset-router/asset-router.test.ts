@@ -128,6 +128,15 @@ function makeBibleWithVisualPlan(): ProductionBible {
   };
 }
 
+// P4-T4: the keyframe-first guard checks a still's PNG signature and size, so fixtures look like real PNGs.
+function fakePng(label: string): Buffer {
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    Buffer.from(label),
+    Buffer.alloc(4096, 0),
+  ]);
+}
+
 describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', () => {
   it('refuses to dispatch media when script is not approved', async () => {
     const bible = makeBibleWithVisualPlan();
@@ -164,7 +173,7 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
       const paths: string[] = [];
       for (let i = 0; i < params.scenePrompts.length; i += 1) {
         const p = path.join(dir, `still-${paths.length}-${Math.random().toString(36).slice(2, 6)}.png`);
-        await fs.writeFile(p, Buffer.from(`PNG_DATA_${i}`));
+        await fs.writeFile(p, fakePng(`PNG_DATA_${i}`));
         paths.push(p);
         await params.onStillGenerated?.({ index: i, costUsd: 0.013, model: 'gpt-image-2.5-flare-2026-09-08' });
       }
@@ -299,7 +308,7 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
         seenStillPrompts.push(params.scenePrompts[i]);
         const isFallback = params.scenePrompts[i].includes('STATIC FALLBACK DIAGRAM');
         const p = path.join(dir, `${isFallback ? 'fallback' : 'keyframe'}-${seenStillPrompts.length}.png`);
-        await fs.writeFile(p, Buffer.from(isFallback ? 'FALLBACK_PNG' : 'KEYFRAME_PNG'));
+        await fs.writeFile(p, fakePng(isFallback ? 'FALLBACK_PNG' : 'KEYFRAME_PNG'));
         paths.push(p);
       }
       return {
@@ -389,7 +398,7 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
     }));
 
     const stubStillPath = path.join(dir, 'stub-still.png');
-    await fs.writeFile(stubStillPath, Buffer.from('PNG_STUB'));
+    await fs.writeFile(stubStillPath, fakePng('PNG_STUB'));
 
     const res = await resolveAssetsForVisualPlan(bible, {
       videoCacheDir: path.join(dir, 'vcache'),
@@ -447,7 +456,7 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
     const searchStockFootageFn = vi.fn();
     const generateStillsFn = vi.fn(async (_params: { scenePrompts: string[] }) => {
       const p = path.join(dir, 'illus-still.png');
-      await fs.writeFile(p, Buffer.from('PNG_ILLUS'));
+      await fs.writeFile(p, fakePng('PNG_ILLUS'));
       return {
         imagePaths: [p],
         promptIndexes: [0],
@@ -610,5 +619,94 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
 
     expect(generateStillsFn).toHaveBeenCalledTimes(1);
     expect(res.shotAssets[0].strategy).toBe('editorial-card');
+  });
+});
+
+describe('P4-T4 still tiers, keyframe-first Veo guard, shared cache wiring', () => {
+  function stillOnlyBible(): ProductionBible {
+    const bible = makeBibleWithVisualPlan();
+    const base = bible.visualPlan!.beats[0];
+    bible.visualPlan!.beats = Array.from({ length: 8 }, (_, i) => ({
+      ...base,
+      beatId: `0:${i}`,
+      clauseText: `Sentence ${i}.`,
+      spokenAnchor: `Sentence ${i}.`,
+      visualStrategy: 'ai-still' as const,
+      videoMode: undefined,
+      videoDurationSec: undefined,
+      videoModel: undefined,
+      videoPrompt: undefined,
+      stillPrompt: `Still ${i}`,
+      // Every beat is a continuity anchor; only 0:3, 0:5 and 0:6 are reveals.
+      continuityRefs: ['aquifer_profile'],
+      pacingIntent: i === 3 || i === 5 || i === 6 ? 'reveal-hold' : 'standard',
+    }));
+    return bible;
+  }
+
+  it('gives `medium` only to the hook and the first two reveal beats — never to routine continuity anchors', async () => {
+    const dir = await makeTempDir('ar-tier-');
+    const seen: string[][] = [];
+    const generateStillsFn = vi.fn(async (params: { scenePrompts: string[]; perSceneQuality?: string[] }) => {
+      seen.push(params.perSceneQuality ?? []);
+      const imagePaths: string[] = [];
+      for (let i = 0; i < params.scenePrompts.length; i += 1) {
+        const p = path.join(dir, `s-${i}.png`);
+        await fs.writeFile(p, fakePng(`S${i}`));
+        imagePaths.push(p);
+      }
+      return { imagePaths, provider: 'openai' as const, model: 'm', costUsd: '0.1' };
+    });
+    await resolveAssetsForVisualPlan(stillOnlyBible(), { generateStillsFn: generateStillsFn as never, maxRunCostUsd: 5 });
+    expect(seen[0]).toEqual(['medium', 'low', 'low', 'medium', 'low', 'medium', 'low', 'low']);
+  });
+
+  it('skips Veo and falls back to a still when an image-to-video keyframe is missing or broken', async () => {
+    const dir = await makeTempDir('ar-keyframe-');
+    const bible = makeBibleWithVisualPlan();
+    bible.visualPlan!.beats = [bible.visualPlan!.beats[3]]; // the image-to-video beat only
+    bible.visualPlan!.beats[0].beatId = '0:0';
+    let stillCalls = 0;
+    const generateStillsFn = vi.fn(async (params: { scenePrompts: string[] }) => {
+      stillCalls += 1;
+      const imagePaths: string[] = [];
+      for (let i = 0; i < params.scenePrompts.length; i += 1) {
+        const p = path.join(dir, `k-${stillCalls}-${i}.png`);
+        // First call = the i2v keyframe: a truncated non-image write. Later call = the fallback still.
+        await fs.writeFile(p, stillCalls === 1 ? Buffer.from('TRUNCATED') : fakePng('FALLBACK'));
+        imagePaths.push(p);
+      }
+      return { imagePaths, provider: 'openai' as const, model: 'm', costUsd: '0.013' };
+    });
+    const generateVideoClipFn = vi.fn();
+    const res = await resolveAssetsForVisualPlan(bible, {
+      generateStillsFn: generateStillsFn as never,
+      generateVideoClipFn: generateVideoClipFn as never,
+      maxRunCostUsd: 5,
+      videoCacheDir: path.join(dir, 'clips'),
+    });
+    expect(generateVideoClipFn).not.toHaveBeenCalled();
+    expect(res.downgrades).toEqual([
+      expect.objectContaining({ beatId: '0:0', to: 'ai-still', reason: 'i2v_keyframe_failed_sanity_check' }),
+    ]);
+    expect(res.shotAssets[0].strategy).toBe('ai-still');
+    expect(res.shotAssets[0].filePath).toContain('k-2-0.png');
+  });
+
+  it('passes the opt-in shared still cache through to still generation', async () => {
+    const dir = await makeTempDir('ar-shared-');
+    const calls: Array<{ sharedCacheDir?: string }> = [];
+    const generateStillsFn = vi.fn(async (params: { scenePrompts: string[]; sharedCacheDir?: string }) => {
+      calls.push({ sharedCacheDir: params.sharedCacheDir });
+      const p = path.join(dir, 'x.png');
+      await fs.writeFile(p, fakePng('X'));
+      return { imagePaths: params.scenePrompts.map(() => p), provider: 'openai' as const, model: 'm', costUsd: '0' };
+    });
+    await resolveAssetsForVisualPlan(stillOnlyBible(), {
+      generateStillsFn: generateStillsFn as never,
+      maxRunCostUsd: 5,
+      sharedStillsCacheDir: path.join(dir, 'shared'),
+    });
+    expect(calls[0].sharedCacheDir).toBe(path.join(dir, 'shared'));
   });
 });

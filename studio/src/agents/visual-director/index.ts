@@ -63,7 +63,36 @@ import {
 export * from './schema';
 
 const DEFAULT_VIDEO_CLIP_SEC = 4;
-const MAX_WORDS_PER_VISUAL_BATCH = 195;
+// P4-T4: 195 -> 480 words. A standard 350–450-word 600 s chapter is now ONE chapter-coherent call (~4 calls
+// per episode instead of ~9), so the system prompt, continuity bible and emitted-cards summary are sent ~4 times
+// instead of ~9. If a call still hits the output ceiling (LLMCutOffError), that part alone is halved at a
+// sentence boundary and retried (see MIN_WORDS_TO_HALVE_ON_CUTOFF).
+export const MAX_WORDS_PER_VISUAL_BATCH = 480;
+// Below this many words a cut-off part is not halved again (the cut-off is not a batch-size problem).
+export const MIN_WORDS_TO_HALVE_ON_CUTOFF = 60;
+
+/** Halves a batch that hit the output ceiling at a sentence boundary; null when it cannot be split. */
+export function halveVisualBatchOnCutoff(text: string): [string, string] | null {
+  const words = text.replace(/\s+/g, ' ').trim().split(/\s+/).filter(Boolean).length;
+  if (words < MIN_WORDS_TO_HALVE_ON_CUTOFF) return null;
+  const sentences = (text.replace(/\s+/g, ' ').trim().match(/[^.!?…]+(?:[.!?…]+["'”’)\]]*|$)/g) ?? [])
+    .map((x) => x.trim())
+    .filter(Boolean);
+  if (sentences.length < 2) return null;
+  const target = words / 2;
+  let acc = 0;
+  let cut = 1;
+  let bestDelta = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < sentences.length - 1; i += 1) {
+    acc += sentences[i].split(/\s+/).length;
+    const delta = Math.abs(acc - target);
+    if (delta < bestDelta) {
+      bestDelta = delta;
+      cut = i + 1;
+    }
+  }
+  return [sentences.slice(0, cut).join(' '), sentences.slice(cut).join(' ')];
+}
 
 export function splitChapterTextForVisualBatch(
   text: string,
@@ -943,8 +972,10 @@ export async function planVisualsForBible(
     const chapterBeats: VisualPlanBeat[] = [];
     let chapterAudioLayer: AudioLayer | undefined;
 
-    for (let partIdx = 0; partIdx < chapterParts.length; partIdx += 1) {
-      const partText = chapterParts[partIdx];
+    // P4-T4: a work list, so a part that hits the output ceiling can be replaced by its two halves in place.
+    const pendingParts = [...chapterParts];
+    for (let partIdx = 0; partIdx < pendingParts.length; partIdx += 1) {
+      const partText = pendingParts[partIdx];
       const userMessage = buildChapterUserMessage({
         bible,
         channelMemory: params.channelMemory,
@@ -958,7 +989,7 @@ export async function planVisualsForBible(
         briefVisualDirectives: params.briefVisualDirectives,
         isFirstChapter: ci === 0 && partIdx === 0,
         partIndex: partIdx,
-        partCount: chapterParts.length,
+        partCount: pendingParts.length,
       });
 
       const ledger = new CallLedger({ guard: params.retryGuard });
@@ -983,27 +1014,44 @@ export async function planVisualsForBible(
         }
       };
 
-      const first = await invoke([{ role: 'user', content: userMessage }]);
-      let parsed = parseChapterReply(first);
-      if (!parsed.ok) {
-        const taken = await ledger.take('visual-director', 'bad-json');
-        if (!taken.ok) {
-          throw new NonTransientStageError(
-            `VisualDirector chapter ${ci + 1} reply could not be parsed: ${parsed.parseError}`,
-            parsed.cause,
-          );
-        }
-        const second = await invoke(
-          buildJsonRepairMessages(userMessage, { what: parsed.what, parseError: parsed.parseError }, first.text),
-        );
-        parsed = parseChapterReply(second);
+      let parsed: ReturnType<typeof parseChapterReply>;
+      try {
+        const first = await invoke([{ role: 'user', content: userMessage }]);
+        parsed = parseChapterReply(first);
         if (!parsed.ok) {
-          throw new NonTransientStageError(
-            `VisualDirector chapter ${ci + 1} reply failed schema validation after repair: ${parsed.parseError}`,
-            parsed.cause,
+          const taken = await ledger.take('visual-director', 'bad-json');
+          if (!taken.ok) {
+            throw new NonTransientStageError(
+              `VisualDirector chapter ${ci + 1} reply could not be parsed: ${parsed.parseError}`,
+              parsed.cause,
+            );
+          }
+          const second = await invoke(
+            buildJsonRepairMessages(userMessage, { what: parsed.what, parseError: parsed.parseError }, first.text),
           );
+          parsed = parseChapterReply(second);
+          if (!parsed.ok) {
+            throw new NonTransientStageError(
+              `VisualDirector chapter ${ci + 1} reply failed schema validation after repair: ${parsed.parseError}`,
+              parsed.cause,
+            );
+          }
         }
+      } catch (error) {
+        // P4-T4: the output ceiling is a batch-size problem — retry ONLY this part as two halves. Nothing from
+        // the cut-off reply was merged, so the continuity bible and beat ids are untouched.
+        const halves = error instanceof LLMCutOffError ? halveVisualBatchOnCutoff(partText) : null;
+        if (!halves) throw error;
+        console.warn(
+          `[visual-director] chapter ${ci + 1} part ${partIdx + 1} hit the output ceiling; retrying it as 2 halves (${halves
+            .map((h) => h.split(/\s+/).length)
+            .join(' + ')} words)`,
+        );
+        pendingParts.splice(partIdx, 1, ...halves);
+        partIdx -= 1;
+        continue;
       }
+      if (!parsed.ok) continue; // unreachable: every !ok path above throws
 
       const reply = parsed.reply;
       continuityBible = mergeContinuityBible(continuityBible, reply.continuityBible, ci);
