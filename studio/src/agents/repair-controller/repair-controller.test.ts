@@ -14,6 +14,9 @@ import {
   extractSpokenTokenReplacements,
   MAX_VIDEO_REPAIR_LOOPS,
   numberTokenToSpokenEnglish,
+  planVideoCornerCrop,
+  VIDEO_CORNER_CROP_ESCALATED_SCALE,
+  VIDEO_CORNER_CROP_SCALE,
   runSurgicalRepairLoop,
   scoreCriticVerdict,
   type RenderAndCritiqueContext,
@@ -1424,5 +1427,71 @@ describe('Surgical Self-Healing Loop (P3-T2)', () => {
     expect(diag?.barriers?.[0].fromValue).toBe(1);
     expect(diag?.barriers?.[0].toValue).toBe(1);
     expect(res.history[0].action).toContain('clamp motion_diagram_barrier_closed:0:2 ($0.00)');
+  });
+});
+
+describe('P4-T4 AC4: $0.00 corner-crop recovery for generative-video', () => {
+  const cornerDefect = {
+    beatId: '0:3',
+    chapterIndex: 0,
+    timestampSec: 12,
+    category: 'hallucinated_text',
+    severity: 'blocking' as const,
+    repairTarget: 'video_clip' as const,
+    detail: 'Garbled watermark lettering appears in the bottom-right corner of an otherwise clean clip.',
+    fixGuidance: 'Remove the corner watermark.',
+  };
+
+  it('plans a 1.08x punch-in anchored opposite the flagged corner, escalates once, then yields to regen', () => {
+    const { bible } = make20BeatBible();
+    const beat = bible.visualPlan!.beats[3];
+    const first = planVideoCornerCrop(beat, [cornerDefect]);
+    expect(first).toMatchObject({ scale: VIDEO_CORNER_CROP_SCALE, anchorX: 0, anchorY: 0 });
+    beat.videoCropOverride = first!;
+    expect(planVideoCornerCrop(beat, [cornerDefect])?.scale).toBe(VIDEO_CORNER_CROP_ESCALATED_SCALE);
+    beat.videoCropOverride = { ...first!, scale: VIDEO_CORNER_CROP_ESCALATED_SCALE };
+    expect(planVideoCornerCrop(beat, [cornerDefect])).toBeNull();
+  });
+
+  it('refuses non-localized, non-text, or excluded-category defects and non-video beats', () => {
+    const { bible } = make20BeatBible();
+    const beat = bible.visualPlan!.beats[3];
+    expect(planVideoCornerCrop(beat, [{ ...cornerDefect, detail: 'Garbled text floats in the center of the frame.' }])).toBeNull();
+    expect(planVideoCornerCrop(beat, [{ ...cornerDefect, detail: 'The piston moves backwards near the left edge.', fixGuidance: undefined }])).toBeNull();
+    expect(planVideoCornerCrop(beat, [{ ...cornerDefect, category: 'video_clip_pacing' }])).toBeNull();
+    expect(planVideoCornerCrop(beat, [cornerDefect, { ...cornerDefect, detail: 'Watermark text on the top-left corner too.' }])).toBeNull();
+    expect(planVideoCornerCrop(bible.visualPlan!.beats[2], [cornerDefect])).toBeNull();
+  });
+
+  it('repairs a corner watermark at $0 media cost without calling Veo/Kling', async () => {
+    const { bible } = make20BeatBible();
+    const generateVideoClipFn = vi.fn();
+    const generateStillsFn = vi.fn();
+    const renderAndCritiqueFn = vi.fn(async (): Promise<RenderAndCritiqueResult> => ({
+      mp4Path: '/tmp/out-crop-fixed.mp4',
+      verdict: makePassVerdict(9),
+      criticCostUsd: 0.02,
+    }));
+    const res = await runSurgicalRepairLoop(bible, renderAndCritiqueFn, {
+      maxRunCostUsd: 2.0,
+      priorSpentUsd: 0.1,
+      initialRenderResult: {
+        mp4Path: '/tmp/out-crop-r0.mp4',
+        verdict: {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          rationale: 'Corner watermark.',
+          defects: [cornerDefect],
+          evaluatedAt: '2026-12-24T00:00:00.000Z',
+        },
+      },
+      assetRouterOptions: { generateStillsFn, generateVideoClipFn },
+    });
+    expect(res.status).toBe('repaired_and_passed');
+    expect(generateVideoClipFn).not.toHaveBeenCalled();
+    expect(generateStillsFn).not.toHaveBeenCalled();
+    expect(res.bible.visualPlan?.beats[3].videoCropOverride).toMatchObject({ scale: VIDEO_CORNER_CROP_SCALE });
+    expect(res.bible.visualPlan?.beats[3].visualStrategy).toBe('generative-video');
+    expect(res.history[0].action).toContain('crop video_clip:0:3');
   });
 });

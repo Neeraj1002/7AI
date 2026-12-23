@@ -2186,6 +2186,8 @@ async function run(): Promise<void> {
                 }
               : {}),
             ...(beat.focalBox && { focalBox: beat.focalBox }),
+            ...((visualKind === 'video-clip' || visualKind === 'stock-clip') &&
+              beat.videoCropOverride && { videoCropOverride: beat.videoCropOverride }),
             move: cameraIntentToFramingMove(item.cameraIntentOverride ?? beat.cameraIntent, beat.focalBox),
             ...(card && { editorialCard: card, cardCompositeMode: compositeMode }),
             ...(diagram && {

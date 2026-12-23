@@ -91,6 +91,15 @@ export const StoryArchitectureSchema = z.object({
 });
 export type StoryArchitecture = z.infer<typeof StoryArchitectureSchema>;
 
+export const VIDEO_CROP_MAX_SCALE = 1.25;
+export const VideoCropOverrideSchema = z.object({
+  scale: z.number().min(1).max(VIDEO_CROP_MAX_SCALE),
+  anchorX: z.number().min(0).max(1),
+  anchorY: z.number().min(0).max(1),
+  reason: z.string().optional(),
+});
+export type VideoCropOverride = z.infer<typeof VideoCropOverrideSchema>;
+
 export const VisualPlanBeatSchema = z.object({
   beatId: z.string().min(1),
   chapterIndex: z.number().int().min(0),
@@ -124,6 +133,13 @@ export const VisualPlanBeatSchema = z.object({
   sfxHint: z.string().optional(),
   maxHoldSec: z.number().positive().max(30).optional(),
   purpose: z.string().optional(),
+  /**
+   * P4-T4 (AC4): $0.00 deterministic punch-in set by the RepairController when the Critic flags only a
+   * corner/edge text artifact (watermark, hallucinated glyphs) on an otherwise passing generative-video clip.
+   * The Remotion renderer scales the clip about (anchorX, anchorY) so the flagged edge leaves the frame,
+   * instead of paying for a full Veo/Kling regeneration.
+   */
+  videoCropOverride: VideoCropOverrideSchema.optional(),
 });
 export type VisualPlanBeat = z.infer<typeof VisualPlanBeatSchema>;
 
