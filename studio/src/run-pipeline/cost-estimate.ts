@@ -33,8 +33,8 @@ const SHORT_SECONDS_PER_STILL = 2.5;
 const ATTEMPTS_WORST_CASE = 3;
 // Estimated share of Long-form stills that use `images.edit` continuity references.
 const DEFAULT_LONG_CONTINUITY_EDIT_FRACTION = 0.25;
-// Phase 4 Task 1: calibrated Path B Explainer visual mix (~9% selective AI video, ~35% $0 deterministic diagrams).
-export const DEFAULT_GENERATIVE_VIDEO_FRACTION = 0.09;
+// Phase 4 Task 1: calibrated Path B Explainer visual mix (~5% selective AI video, ~35% $0 deterministic diagrams).
+export const DEFAULT_GENERATIVE_VIDEO_FRACTION = 0.05;
 const DEFAULT_EXPLAINER_DIAGRAM_FRACTION = 0.35;
 const DEFAULT_EXPLAINER_SECONDS_PER_STILL = 7.0;
 const EXPLAINER_WORDS_PER_MINUTE = 145;

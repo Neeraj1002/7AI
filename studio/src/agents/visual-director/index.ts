@@ -1,3 +1,7 @@
+import crypto from 'crypto';
+import fs from 'fs/promises';
+import path from 'path';
+import { STUDIO_ROOT } from '../../config/paths';
 import { resolveChannelConfig } from '../../channel-profile/resolve';
 import {
   EditorialCardSpecSchema,
@@ -8,6 +12,7 @@ import {
   buildMotionDiagramPromptSpec,
   DetailLoupeSpecSchema,
   MotionDiagramSpecSchema,
+  resolveStudioVisualSkin,
   summarizeMotionDiagram,
   validateDetailLoupeLayout,
   validateMotionDiagramLayout,
@@ -22,6 +27,7 @@ import {
   describeJsonError,
   extractJsonObjectText,
   LLMCutOffError,
+  resolvePurpose,
   type LLMResponse,
   type RetryGuard,
 } from '../../llm';
@@ -55,6 +61,54 @@ import {
 export * from './schema';
 
 const DEFAULT_VIDEO_CLIP_SEC = 4;
+const MAX_WORDS_PER_VISUAL_BATCH = 195;
+
+export function splitChapterTextForVisualBatch(
+  text: string,
+  maxWords = MAX_WORDS_PER_VISUAL_BATCH,
+): string[] {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized) return [];
+  const totalWords = normalized.split(/\s+/).length;
+  if (totalWords <= maxWords + 15) return [normalized];
+
+  const sentences = (normalized.match(/[^.!?…]+(?:[.!?…]+["'”’)\]]*|$)/g) ?? [normalized])
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (sentences.length <= 1) return [normalized];
+
+  const batches: string[] = [];
+  let current: string[] = [];
+  let currentWords = 0;
+
+  for (let i = 0; i < sentences.length; i += 1) {
+    const s = sentences[i];
+    const w = s.split(/\s+/).length;
+    if (current.length > 0 && currentWords + w > maxWords) {
+      batches.push(current.join(' '));
+      current = [s];
+      currentWords = w;
+    } else {
+      current.push(s);
+      currentWords += w;
+    }
+  }
+  if (current.length > 0) {
+    // Avoid leaving a tiny 1-sentence orphan batch if merging stays within modest slack
+    if (batches.length > 0 && currentWords < 45) {
+      const prev = batches[batches.length - 1];
+      if (prev.split(/\s+/).length + currentWords <= maxWords + 45) {
+        batches[batches.length - 1] = `${prev} ${current.join(' ')}`;
+      } else {
+        batches.push(current.join(' '));
+      }
+    } else {
+      batches.push(current.join(' '));
+    }
+  }
+
+  return batches;
+}
 
 export type PlanVisualsParams = {
   bible: ProductionBible;
@@ -65,6 +119,8 @@ export type PlanVisualsParams = {
   /** Optional Layer 5/8 read-only historical telemetry override (defaults to `bible.channelMemory`). */
   channelMemory?: ChannelMemoryData | ChannelMemorySnapshot | null;
   stub?: boolean;
+  /** Optional per-chapter plan-cache directory override (defaults to `studio/data/plan-cache`, `false` disables, omitted in Vitest). */
+  planCacheDir?: string | false;
   retryGuard?: RetryGuard;
   beforeCall?: () => Promise<void>;
   onCall?: (llm: LLMResponse, chapterIndex: number) => Promise<void>;
@@ -230,15 +286,24 @@ function buildChapterUserMessage(params: {
   emittedCardsSummary: string[];
   briefVisualDirectives?: string[];
   isFirstChapter: boolean;
+  partIndex?: number;
+  partCount?: number;
 }): string {
   const arch = params.bible.storyArchitecture;
   const chapterArch = arch?.chapters.find((c) => c.chapterIndex === params.chapterIndex);
   const channelMemoryBlock = formatChannelMemoryBlock(
     params.channelMemory ?? params.bible.channelMemory,
   );
+  const partSuffix =
+    params.partCount && params.partCount > 1
+      ? ` (Part ${(params.partIndex ?? 0) + 1} of ${params.partCount})`
+      : '';
 
   const blocks = [
-    `Chapter ${params.chapterIndex + 1} of ${params.chapterCount}: "${params.chapterTitle}"`,
+    `Chapter ${params.chapterIndex + 1} of ${params.chapterCount}${partSuffix}: "${params.chapterTitle}"`,
+    params.partCount && params.partCount > 1 && (params.partIndex ?? 0) > 0
+      ? `Continuation of Chapter ${params.chapterIndex + 1}: pick up directly from the prior beats without repeating already-emitted cards or diagrams.`
+      : '',
     `Target video length: ${params.bible.targetSeconds}s | Remaining generative-video seconds budget: ${params.remainingVideoBudgetSec}s`,
     arch
       ? `Story architecture:\n- Hook paradox: ${arch.hookParadox}\n- Central question: ${arch.centralQuestion}${
@@ -296,6 +361,7 @@ function resolveStrategyAndNormalizeBeat(params: {
   seenDiagramFingerprints?: Set<string>;
   emittedCardsSummary: string[];
   stylePrompt?: string | null;
+  visualSkin?: string | null;
 }): VisualPlanBeat {
   const { raw, beatId, chapterIndex, isGlobalFirstBeat } = params;
   let strategy: VisualStrategy = raw.visualStrategy;
@@ -342,7 +408,10 @@ function resolveStrategyAndNormalizeBeat(params: {
       if (checked.droppedCameraFocusReason) {
         console.warn(`[visual-director] ${beatId} cameraFocus dropped: ${checked.droppedCameraFocusReason}`);
       }
-      const diagram = checked.diagram;
+      const diagram: MotionDiagramSpec = {
+        ...checked.diagram,
+        tone: resolveStudioVisualSkin(params.visualSkin).baseTone,
+      };
       const layout = checked.layout;
       const fp = diagramFingerprint(diagram);
       const seenDiagrams = params.seenDiagramFingerprints ?? params.seenCardFingerprints;
@@ -631,11 +700,15 @@ export function buildStubVisualPlan(params: PlanVisualsParams): PlanVisualsResul
                   },
                 ],
               };
-        const layoutCheck = validateMotionDiagramLayout(stubMotionDiagram, {
+        const checkedStub = validateMotionDiagramWithFallback(stubMotionDiagram, {
           format: 'long',
           durationSeconds: estimatedDurationSec,
         });
-        if (!layoutCheck.ok) {
+        stubMotionDiagram = {
+          ...checkedStub.diagram,
+          tone: resolveStudioVisualSkin(config.visualSkin).baseTone,
+        };
+        if (!checkedStub.layout.ok) {
           stubMotionDiagram = undefined;
           visualStrategy = 'ai-still';
         } else {
@@ -764,6 +837,11 @@ export async function planVisualsForBible(
     Math.max(8, Math.round(bible.targetSeconds * DEFAULT_GENERATIVE_VIDEO_FRACTION));
   const remainingVideoBudgetSec = { value: maxVideoSec };
   const defaultVideoModel = params.defaultVideoModel ?? 'veo-lite';
+  const vdPurpose = resolvePurpose('visual-director');
+  const planCacheDir =
+    params.planCacheDir === false
+      ? undefined
+      : (params.planCacheDir ?? (process.env.VITEST ? undefined : path.join(STUDIO_ROOT, 'data', 'plan-cache')));
 
   let continuityBible = deriveInitialContinuityBible(bible);
   let resolvedAudioLayer: AudioLayer = audioLayerOverride ?? 'calm';
@@ -775,85 +853,199 @@ export async function planVisualsForBible(
 
   for (let ci = 0; ci < chapters.length; ci += 1) {
     const ch = chapters[ci];
-    const userMessage = buildChapterUserMessage({
-      bible,
-      channelMemory: params.channelMemory,
-      chapterIndex: ci,
-      chapterCount: chapters.length,
-      chapterTitle: ch.title,
-      chapterText: ch.text,
-      continuityBible,
-      remainingVideoBudgetSec: remainingVideoBudgetSec.value,
-      emittedCardsSummary,
-      briefVisualDirectives: params.briefVisualDirectives,
-      isFirstChapter: ci === 0,
-    });
+    const chapterParts = splitChapterTextForVisualBatch(ch.text);
+    const cacheKey = planCacheDir
+      ? crypto
+          .createHash('sha256')
+          .update(
+            JSON.stringify({
+              version: 1,
+              chapterIndex: ci,
+              chapterText: ch.text,
+              subBatchConfig: {
+                maxWordsPerVisualBatch: MAX_WORDS_PER_VISUAL_BATCH,
+                partCount: chapterParts.length,
+                targetSeconds: bible.targetSeconds,
+                maxVideoSec,
+                remainingVideoBudgetSec: remainingVideoBudgetSec.value,
+                defaultVideoModel,
+              },
+              model: vdPurpose.model,
+              reasoning: vdPurpose.reasoning,
+              continuityBible,
+            }),
+          )
+          .digest('hex')
+      : undefined;
+    const cachePath = planCacheDir && cacheKey ? path.join(planCacheDir, `${cacheKey}.json`) : undefined;
 
-    const ledger = new CallLedger({ guard: params.retryGuard });
-    const invoke = async (messages: Array<{ role: 'user' | 'assistant'; content: string }>): Promise<LLMResponse> => {
-      await params.beforeCall?.();
+    if (cachePath) {
       try {
-        const llm = await complete({
-          purpose: 'visual-director',
-          system,
-          messages,
-          ledger,
-        });
-        calls.push(llm);
-        await params.onCall?.(llm, ci);
-        return llm;
-      } catch (error) {
-        if (error instanceof LLMCutOffError) {
-          calls.push(error.response);
-          await params.onCall?.(error.response, ci);
+        const rawCached = await fs.readFile(cachePath, 'utf8');
+        const parsedCached = JSON.parse(rawCached) as {
+          version?: number;
+          chapterIndex?: number;
+          beats?: VisualPlanBeat[];
+          nextContinuityBible?: ContinuityBible;
+          audioLayer?: AudioLayer;
+        };
+        if (
+          parsedCached?.version === 1 &&
+          parsedCached.chapterIndex === ci &&
+          Array.isArray(parsedCached.beats) &&
+          parsedCached.nextContinuityBible
+        ) {
+          continuityBible = parsedCached.nextContinuityBible;
+          if (ci === 0 && parsedCached.audioLayer && audioLayerOverride === undefined) {
+            resolvedAudioLayer = parsedCached.audioLayer;
+          }
+          for (const beat of parsedCached.beats) {
+            if (beat.visualStrategy === 'generative-video' && typeof beat.videoDurationSec === 'number') {
+              remainingVideoBudgetSec.value = Math.max(0, remainingVideoBudgetSec.value - beat.videoDurationSec);
+            }
+            if (beat.visualStrategy === 'editorial-card' && beat.cardSpec) {
+              const card = beat.cardSpec as { kind?: unknown; title?: unknown };
+              seenCardFingerprints.add(JSON.stringify(card));
+              emittedCardsSummary.push(
+                `- ${typeof card.kind === 'string' ? card.kind : 'card'}: ${typeof card.title === 'string' && card.title ? card.title : beat.beatId}`,
+              );
+            }
+            if (beat.visualStrategy === 'motion-diagram' && beat.motionDiagram) {
+              const diagram = beat.motionDiagram as MotionDiagramSpec;
+              seenDiagramFingerprints.add(JSON.stringify(diagram));
+              try {
+                const summary = summarizeMotionDiagram(diagram);
+                emittedCardsSummary.push(`- motion-diagram (${summary.kind}): ${summary.summary}`);
+              } catch {
+                emittedCardsSummary.push(`- motion-diagram: ${beat.beatId}`);
+              }
+            }
+            allBeats.push(beat);
+          }
+          console.info(
+            `[visual-director] chapter ${ci + 1}/${chapters.length} plan-cache hit (${cacheKey!.slice(0, 12)}) — skipped LLM calls ($0.00)`,
+          );
+          continue;
         }
-        throw error;
-      }
-    };
-
-    const first = await invoke([{ role: 'user', content: userMessage }]);
-    let parsed = parseChapterReply(first);
-    if (!parsed.ok) {
-      const taken = await ledger.take('visual-director', 'bad-json');
-      if (!taken.ok) {
-        throw new NonTransientStageError(
-          `VisualDirector chapter ${ci + 1} reply could not be parsed: ${parsed.parseError}`,
-          parsed.cause,
-        );
-      }
-      const second = await invoke(
-        buildJsonRepairMessages(userMessage, { what: parsed.what, parseError: parsed.parseError }, first.text),
-      );
-      parsed = parseChapterReply(second);
-      if (!parsed.ok) {
-        throw new NonTransientStageError(
-          `VisualDirector chapter ${ci + 1} reply failed schema validation after repair: ${parsed.parseError}`,
-          parsed.cause,
-        );
+      } catch {
+        // Cache miss or unreadable cache entry — proceed cleanly to live planning.
       }
     }
 
-    const reply = parsed.reply;
-    continuityBible = mergeContinuityBible(continuityBible, reply.continuityBible, ci);
-    if (ci === 0 && reply.audioLayer && audioLayerOverride === undefined) {
-      resolvedAudioLayer = reply.audioLayer;
-    }
+    let chapterBeatOffset = 0;
+    const chapterBeats: VisualPlanBeat[] = [];
+    let chapterAudioLayer: AudioLayer | undefined;
 
-    reply.beats.forEach((rawBeat, bi) => {
-      const beat = resolveStrategyAndNormalizeBeat({
-        raw: rawBeat,
-        beatId: `${ci}:${bi}`,
+    for (let partIdx = 0; partIdx < chapterParts.length; partIdx += 1) {
+      const partText = chapterParts[partIdx];
+      const userMessage = buildChapterUserMessage({
+        bible,
+        channelMemory: params.channelMemory,
         chapterIndex: ci,
-        isGlobalFirstBeat: ci === 0 && bi === 0,
-        defaultVideoModel,
-        remainingVideoBudgetSec,
-        seenCardFingerprints,
-        seenDiagramFingerprints,
+        chapterCount: chapters.length,
+        chapterTitle: ch.title,
+        chapterText: partText,
+        continuityBible,
+        remainingVideoBudgetSec: remainingVideoBudgetSec.value,
         emittedCardsSummary,
-        stylePrompt: config.visualStylePrompt,
+        briefVisualDirectives: params.briefVisualDirectives,
+        isFirstChapter: ci === 0 && partIdx === 0,
+        partIndex: partIdx,
+        partCount: chapterParts.length,
       });
-      allBeats.push(beat);
-    });
+
+      const ledger = new CallLedger({ guard: params.retryGuard });
+      const invoke = async (messages: Array<{ role: 'user' | 'assistant'; content: string }>): Promise<LLMResponse> => {
+        await params.beforeCall?.();
+        try {
+          const llm = await complete({
+            purpose: 'visual-director',
+            system,
+            messages,
+            ledger,
+          });
+          calls.push(llm);
+          await params.onCall?.(llm, ci);
+          return llm;
+        } catch (error) {
+          if (error instanceof LLMCutOffError) {
+            calls.push(error.response);
+            await params.onCall?.(error.response, ci);
+          }
+          throw error;
+        }
+      };
+
+      const first = await invoke([{ role: 'user', content: userMessage }]);
+      let parsed = parseChapterReply(first);
+      if (!parsed.ok) {
+        const taken = await ledger.take('visual-director', 'bad-json');
+        if (!taken.ok) {
+          throw new NonTransientStageError(
+            `VisualDirector chapter ${ci + 1} reply could not be parsed: ${parsed.parseError}`,
+            parsed.cause,
+          );
+        }
+        const second = await invoke(
+          buildJsonRepairMessages(userMessage, { what: parsed.what, parseError: parsed.parseError }, first.text),
+        );
+        parsed = parseChapterReply(second);
+        if (!parsed.ok) {
+          throw new NonTransientStageError(
+            `VisualDirector chapter ${ci + 1} reply failed schema validation after repair: ${parsed.parseError}`,
+            parsed.cause,
+          );
+        }
+      }
+
+      const reply = parsed.reply;
+      continuityBible = mergeContinuityBible(continuityBible, reply.continuityBible, ci);
+      if (ci === 0 && partIdx === 0 && reply.audioLayer && audioLayerOverride === undefined) {
+        resolvedAudioLayer = reply.audioLayer;
+        chapterAudioLayer = reply.audioLayer;
+      }
+
+      reply.beats.forEach((rawBeat, bi) => {
+        const beat = resolveStrategyAndNormalizeBeat({
+          raw: rawBeat,
+          beatId: `${ci}:${chapterBeatOffset + bi}`,
+          chapterIndex: ci,
+          isGlobalFirstBeat: ci === 0 && partIdx === 0 && bi === 0,
+          defaultVideoModel,
+          remainingVideoBudgetSec,
+          seenCardFingerprints,
+          seenDiagramFingerprints,
+          emittedCardsSummary,
+          stylePrompt: config.visualStylePrompt,
+          visualSkin: config.visualSkin,
+        });
+        chapterBeats.push(beat);
+        allBeats.push(beat);
+      });
+      chapterBeatOffset += reply.beats.length;
+    }
+
+    if (cachePath && cacheKey) {
+      try {
+        await fs.mkdir(path.dirname(cachePath), { recursive: true });
+        const tmpPath = `${cachePath}.tmp-${process.pid}`;
+        await fs.writeFile(
+          tmpPath,
+          JSON.stringify({
+            version: 1,
+            cacheKey,
+            chapterIndex: ci,
+            beats: chapterBeats,
+            nextContinuityBible: continuityBible,
+            ...(chapterAudioLayer && { audioLayer: chapterAudioLayer }),
+          }),
+          'utf8',
+        );
+        await fs.rename(tmpPath, cachePath);
+      } catch (err) {
+        console.warn(`[visual-director] Failed to persist plan-cache for chapter ${ci + 1}:`, err);
+      }
+    }
   }
 
   const generativeVideoSecondsPlanned = maxVideoSec - remainingVideoBudgetSec.value;
@@ -894,26 +1086,29 @@ export async function repairMotionDiagramBeat(
   params: {
     beat: VisualPlanBeat;
     fixGuidance: string;
+    visualSkin?: string | null;
     stub?: boolean;
     retryGuard?: RetryGuard;
   },
   complete: typeof callLLM = callLLM,
 ): Promise<RepairMotionDiagramResult> {
+  const lockedTone = resolveStudioVisualSkin(params.visualSkin).baseTone;
   if (params.stub) {
     const parsed = params.beat.motionDiagram
       ? MotionDiagramSpecSchema.safeParse(params.beat.motionDiagram)
       : null;
     if (parsed?.success) {
-      const layout = validateMotionDiagramLayout(parsed.data, {
+      const normalized = { ...parsed.data, tone: lockedTone };
+      const layout = validateMotionDiagramLayout(normalized, {
         format: 'long',
         durationSeconds: params.beat.estimatedDurationSec,
       });
       if (layout.ok) {
         return {
           ok: true,
-          motionDiagram: parsed.data as unknown as Record<string, unknown>,
+          motionDiagram: normalized as unknown as Record<string, unknown>,
           costUsd: 0,
-          summary: `stub-verified ${parsed.data.kind} (${params.fixGuidance.slice(0, 60)})`,
+          summary: `stub-verified ${normalized.kind} (${params.fixGuidance.slice(0, 60)})`,
         };
       }
     }
@@ -949,17 +1144,18 @@ export async function repairMotionDiagramBeat(
     if (!specRes.success) {
       return { ok: false, reason: specRes.error.message, costUsd };
     }
-    const layout = validateMotionDiagramLayout(specRes.data, {
+    const normalizedSpec: MotionDiagramSpec = { ...specRes.data, tone: lockedTone };
+    const layout = validateMotionDiagramLayout(normalizedSpec, {
       format: 'long',
       durationSeconds: params.beat.estimatedDurationSec,
     });
     if (!layout.ok) {
       return { ok: false, reason: layout.reason, costUsd };
     }
-    const summary = summarizeMotionDiagram(specRes.data);
+    const summary = summarizeMotionDiagram(normalizedSpec);
     return {
       ok: true,
-      motionDiagram: specRes.data as unknown as Record<string, unknown>,
+      motionDiagram: normalizedSpec as unknown as Record<string, unknown>,
       costUsd,
       summary: `re-directed ${summary.kind}: ${summary.summary}`,
     };

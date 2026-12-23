@@ -14,12 +14,136 @@ import { fitFontSize } from '../remotion/math';
 import type { CardBox, CardFormat } from '../editorial-cards/types';
 import {
   MOTION_DIAGRAM_WORKSPACE,
+  type ChamberBarrier,
   type ChamberZone,
   type DetailLoupeSpec,
   type MotionDiagramCameraBox,
   type MotionDiagramSpec,
   type SystemFlowNode,
 } from './types';
+
+type ObstacleEntry = {
+  sourceId: string;
+  label: string;
+  box: CardBox;
+  isBarrierOrRotor?: boolean;
+  isStructureZone?: boolean;
+};
+
+function computeChamberBarrierSweepBoxes(
+  b: ChamberBarrier,
+  geometry: MotionDiagramPlateGeometry,
+): CardBox[] {
+  const boxes: CardBox[] = [projectLogicalRect({ x: b.x, y: b.y, w: b.width, h: b.height }, geometry)];
+  const minVal = Math.min(b.fromValue, b.toValue);
+  const maxVal = Math.max(b.fromValue, b.toValue);
+  if (b.motion === 'slide-y') {
+    const shift = Math.min(140, b.height);
+    const dyMin = -((1 - minVal) * shift);
+    const dyMax = -((1 - maxVal) * shift);
+    const topY = Math.max(0, b.y + dyMin);
+    const bottomY = b.y + dyMax + b.height;
+    boxes.push(
+      projectLogicalRect(
+        { x: b.x, y: topY, w: b.width, h: Math.max(1, bottomY - topY) },
+        geometry,
+      ),
+    );
+  } else if (b.motion === 'slide-x') {
+    const shift = Math.min(140, b.width);
+    const dxMin = -((1 - minVal) * shift);
+    const dxMax = -((1 - maxVal) * shift);
+    const leftX = Math.max(0, b.x + dxMin);
+    const rightX = b.x + dxMax + b.width;
+    boxes.push(
+      projectLogicalRect(
+        { x: leftX, y: b.y, w: Math.max(1, rightX - leftX), h: b.height },
+        geometry,
+      ),
+    );
+  } else if (b.motion === 'rotate') {
+    const maxDeg =
+      b.width > b.height * 4
+        ? Math.min(12, b.maxDegrees ?? 12)
+        : (b.maxDegrees ?? 68);
+    const px = b.x + b.width / 2;
+    const py = b.y;
+    const corners: Array<[number, number]> = [
+      [b.x, b.y],
+      [b.x + b.width, b.y],
+      [b.x + b.width, b.y + b.height],
+      [b.x, b.y + b.height],
+    ];
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const steps = 4;
+    for (let si = 0; si <= steps; si += 1) {
+      const val = minVal + ((maxVal - minVal) * si) / steps;
+      const rad = (val * maxDeg * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      for (const [cx, cy] of corners) {
+        const dx = cx - px;
+        const dy = cy - py;
+        const rx = px + dx * cos - dy * sin;
+        const ry = py + dx * sin + dy * cos;
+        minX = Math.min(minX, rx);
+        minY = Math.min(minY, ry);
+        maxX = Math.max(maxX, rx);
+        maxY = Math.max(maxY, ry);
+      }
+    }
+    boxes.push(
+      projectLogicalRect(
+        {
+          x: Math.max(0, minX),
+          y: Math.max(0, minY),
+          w: Math.max(1, maxX - Math.max(0, minX)),
+          h: Math.max(1, maxY - Math.max(0, minY)),
+        },
+        geometry,
+      ),
+    );
+  }
+  return boxes;
+}
+
+function collectCorridorBlockerBoxes(
+  diagram: Extract<MotionDiagramSpec, { kind: 'corridor-motion' }>,
+  geometry: MotionDiagramPlateGeometry,
+): Array<{ label: string; box: CardBox }> {
+  const hasSteps = Boolean(diagram.steps?.length);
+  const laneAreaH = hasSteps ? MOTION_DIAGRAM_WORKSPACE.height - 96 : MOTION_DIAGRAM_WORKSPACE.height;
+  const out: Array<{ label: string; box: CardBox }> = [];
+  for (const bl of diagram.blockers ?? []) {
+    const lane = diagram.lanes.find((l) => l.id === bl.laneId) ?? diagram.lanes[0];
+    if (!lane) continue;
+    const isHoriz = lane.orientation === 'horizontal';
+    const hasEdgeLabels = Boolean(lane.startEdgeLabel || lane.endEdgeLabel);
+    const horizPad = hasEdgeLabels ? 135 : 60;
+    const vertPad = hasEdgeLabels ? 72 : 45;
+    const laneW = isHoriz
+      ? MOTION_DIAGRAM_WORKSPACE.width - horizPad * 2
+      : lane.widthFraction * MOTION_DIAGRAM_WORKSPACE.width;
+    const laneH = isHoriz ? lane.widthFraction * laneAreaH : laneAreaH - vertPad * 2;
+    const laneX = isHoriz
+      ? horizPad
+      : lane.centerFraction * MOTION_DIAGRAM_WORKSPACE.width - laneW / 2;
+    const laneY = isHoriz ? lane.centerFraction * laneAreaH - laneH / 2 : vertPad;
+    const bx = isHoriz ? laneX + bl.positionProgress * laneW : laneX + laneW / 2;
+    const by = isHoriz ? laneY + laneH / 2 : laneY + bl.positionProgress * laneH;
+    const logicalBox = isHoriz
+      ? { x: Math.max(0, bx - 18), y: laneY, w: 36, h: laneH }
+      : { x: laneX, y: Math.max(0, by - 18), w: laneW, h: 36 };
+    out.push({
+      label: `blocker "${bl.label ?? bl.id}"`,
+      box: projectLogicalRect(logicalBox, geometry),
+    });
+  }
+  return out;
+}
 
 export function clampCameraBox(box: MotionDiagramCameraBox): MotionDiagramCameraBox {
   const w = Math.max(260, Math.min(MOTION_DIAGRAM_WORKSPACE.width, box.w));
@@ -63,16 +187,7 @@ export function extractMotionDiagramPrimitiveBoxes(
         );
       }
       for (const b of diagram.barriers ?? []) {
-        boxes.push(projectLogicalRect({ x: b.x, y: b.y, w: b.width, h: b.height }, geometry));
-        if (b.motion === 'slide-y' && b.fromValue < b.toValue) {
-          const shift = Math.min(b.height * 0.45, 140);
-          boxes.push(
-            projectLogicalRect(
-              { x: b.x, y: Math.max(0, b.y - shift), w: b.width, h: b.height },
-              geometry,
-            ),
-          );
-        }
+        boxes.push(...computeChamberBarrierSweepBoxes(b, geometry));
       }
       for (const r of diagram.rotors ?? []) {
         const center = projectLogicalPoint(r.cx, r.cy, geometry);
@@ -306,6 +421,28 @@ export function validateDetailLoupeLayout(
     }
     const labelSafeErr = checkSafe(labelBox, 'label');
     if (labelSafeErr) return { ok: false, reason: labelSafeErr };
+  }
+
+  if (options.diagram) {
+    const geometry = computeMotionDiagramPlateGeometry(options.diagram, options.format, { width, height });
+    const collected = collectDiagramLabelsAndObstacles(options.diagram, geometry, options.format);
+    const obstructions: Array<{ label: string; box: CardBox }> = [
+      ...collected.labelEntries.map((e) => ({ label: `label "${e.id}"`, box: e.box })),
+      ...collected.obstacleBoxes
+        .filter((o) => o.isBarrierOrRotor)
+        .map((o) => ({ label: `barrier "${o.label}"`, box: o.box })),
+      ...(options.diagram.kind === 'corridor-motion'
+        ? collectCorridorBlockerBoxes(options.diagram, geometry)
+        : []),
+    ];
+    for (const obs of obstructions) {
+      if (boxesOverlap(circleBox, obs.box)) {
+        return { ok: false, reason: `detailLoupe circle overlaps diagram ${obs.label}` };
+      }
+      if (labelBox && boxesOverlap(labelBox, obs.box)) {
+        return { ok: false, reason: `detailLoupe label overlaps diagram ${obs.label}` };
+      }
+    }
   }
 
   return {
@@ -649,6 +786,546 @@ type LabelBoxEntry = {
   phaseKey?: string;
 };
 
+function collectDiagramLabelsAndObstacles(
+  diagram: MotionDiagramSpec,
+  geometry: MotionDiagramPlateGeometry,
+  format: CardFormat,
+): {
+  labelEntries: LabelBoxEntry[];
+  obstacleBoxes: ObstacleEntry[];
+  minFontPx: number;
+  errorReason?: string;
+} {
+  const isLong = format === 'long';
+  const bodyBaseFontPx = isLong ? 44 : 32;
+  const svgUnitScale = Math.max(0.5, Math.min(geometry.scaleX, geometry.scaleY));
+  const svgLabelFontPx = (svgFontSize: number) => Math.max(14, Math.round(svgFontSize * svgUnitScale));
+  const labelEntries: LabelBoxEntry[] = [];
+  const obstacleBoxes: ObstacleEntry[] = [];
+  let minFontPx = bodyBaseFontPx;
+
+  if (diagram.kind === 'chamber-and-barrier') {
+    for (const z of diagram.zones) {
+      const zBox = zonePixelBoundingBox(z, geometry);
+      if (z.tone === 'structure' || z.tone === 'substrate' || z.tone === 'danger') {
+        obstacleBoxes.push({
+          sourceId: `zone:${z.id}`,
+          label: z.label ?? z.id,
+          box: {
+            x: zBox.x,
+            y: zBox.y,
+            width: zBox.width,
+            height: z.tone === 'structure' ? zBox.height : Math.min(zBox.height, 48),
+          },
+          isStructureZone: z.tone === 'structure',
+        });
+      }
+      if (z.label) {
+        const lWrap = wrapWordsDeterministic(z.label, isLong ? 22 : 16, 2);
+        if (!lWrap.ok) {
+          return { labelEntries, obstacleBoxes, minFontPx, errorReason: `zone "${z.id}" label: ${lWrap.reason}` };
+        }
+        const fitted = fitFontSize({
+          text: z.label,
+          maxWidthPx: Math.max(120, zBox.width - 16),
+          maxLines: 2,
+          baseFontPx: bodyBaseFontPx,
+          minFontPx: 20,
+          charWidthFactor: 0.48,
+        });
+        minFontPx = Math.min(minFontPx, fitted);
+        const isThin = Boolean(z.rect && z.rect.h < 32);
+        const anchorY = isThin
+          ? z.rect!.y < 36
+            ? zBox.y + zBox.height + Math.round(16 * geometry.scaleY)
+            : Math.max(geometry.workspaceBox.y + 18, zBox.y - Math.round(16 * geometry.scaleY))
+          : zBox.y + Math.min(zBox.height / 2, 42);
+        const box = estimateWrappedLabelBox({
+          text: z.label,
+          anchorX: zBox.x + zBox.width / 2,
+          anchorY,
+          fontPx: svgLabelFontPx(20),
+          maxCharsPerLine: 22,
+        });
+        labelEntries.push({ id: `zone:${z.id}`, box });
+      }
+      if (z.stampBadge && z.rect) {
+        const badgeW = Math.max(88, Math.round(z.stampBadge.length * 8.6 + 24));
+        const fitsInsideWidth = z.rect.w >= badgeW + 24 && z.rect.h >= (z.label ? 90 : 48);
+        const rawCx = fitsInsideWidth
+          ? z.rect.x + z.rect.w - badgeW / 2 - 14
+          : z.rect.x + z.rect.w / 2;
+        const rawCy = fitsInsideWidth
+          ? z.label
+            ? z.rect.y + z.rect.h - 24
+            : z.rect.y + 24
+          : z.rect.y + z.rect.h + 22 <= MOTION_DIAGRAM_WORKSPACE.height - 20
+            ? z.rect.y + z.rect.h + 22
+            : Math.max(22, z.rect.y - 20);
+        const clampedCx = Math.max(badgeW / 2 + 12, Math.min(MOTION_DIAGRAM_WORKSPACE.width - badgeW / 2 - 12, rawCx));
+        const clampedCy = Math.max(22, Math.min(MOTION_DIAGRAM_WORKSPACE.height - 20, rawCy));
+        const stampBox = projectLogicalRect(
+          { x: clampedCx - badgeW / 2, y: clampedCy - 15, w: badgeW, h: 30 },
+          geometry,
+        );
+        labelEntries.push({ id: `stamp:${z.id}`, box: stampBox });
+      }
+    }
+
+    for (const b of diagram.barriers ?? []) {
+      const bBox = projectLogicalRect({ x: b.x, y: b.y, w: b.width, h: b.height }, geometry);
+      for (const sweepBox of computeChamberBarrierSweepBoxes(b, geometry)) {
+        obstacleBoxes.push({
+          sourceId: `barrier:${b.id}`,
+          label: b.label ?? b.id,
+          box: sweepBox,
+          isBarrierOrRotor: true,
+        });
+      }
+      if (b.label) {
+        const bWrap = wrapWordsDeterministic(b.label, isLong ? 20 : 14, 2);
+        if (!bWrap.ok) {
+          return { labelEntries, obstacleBoxes, minFontPx, errorReason: `barrier "${b.id}" label: ${bWrap.reason}` };
+        }
+        const box = estimateWrappedLabelBox({
+          text: b.label,
+          anchorX: bBox.x + bBox.width / 2,
+          anchorY: Math.max(geometry.workspaceBox.y + 30, bBox.y - 28),
+          fontPx: svgLabelFontPx(16),
+          maxCharsPerLine: 20,
+        });
+        labelEntries.push({ id: `barrier:${b.id}`, box });
+      }
+    }
+
+    for (const r of diagram.rotors ?? []) {
+      const center = projectLogicalPoint(r.cx, r.cy, geometry);
+      const rPx = Math.round(r.radius * Math.min(geometry.scaleX, geometry.scaleY));
+      obstacleBoxes.push({
+        sourceId: `rotor:${r.id ?? r.label ?? 'rotor'}`,
+        label: r.label ?? r.id ?? 'rotor',
+        box: {
+          x: center.x - rPx,
+          y: center.y - rPx,
+          width: rPx * 2,
+          height: rPx * 2,
+        },
+        isBarrierOrRotor: true,
+      });
+      if (r.label) {
+        const rWrap = wrapWordsDeterministic(r.label, isLong ? 20 : 14, 2);
+        if (!rWrap.ok) {
+          return { labelEntries, obstacleBoxes, minFontPx, errorReason: `rotor label: ${rWrap.reason}` };
+        }
+        labelEntries.push({
+          id: `rotor:${r.id ?? r.label}`,
+          box: estimateWrappedLabelBox({
+            text: r.label,
+            anchorX: center.x,
+            anchorY: center.y + rPx + 32,
+            fontPx: svgLabelFontPx(16),
+            maxCharsPerLine: 20,
+          }),
+        });
+      }
+    }
+
+    for (let ci = 0; ci < (diagram.callouts ?? []).length; ci += 1) {
+      const c = diagram.callouts![ci];
+      const cWrap = wrapWordsDeterministic(c.text, isLong ? 22 : 16, 2);
+      if (!cWrap.ok) {
+        return { labelEntries, obstacleBoxes, minFontPx, errorReason: `callout[${ci}]: ${cWrap.reason}` };
+      }
+      const pt = projectLogicalPoint(c.x, c.y, geometry);
+      const rawBox = estimateWrappedLabelBox({
+        text: c.text,
+        anchorX: pt.x,
+        anchorY: c.y >= 545 ? geometry.height - 96 : pt.y,
+        fontPx: svgLabelFontPx(17),
+        maxCharsPerLine: 22,
+      });
+      labelEntries.push({ id: `callout:${ci}`, box: rawBox });
+    }
+
+    for (let di = 0; di < (diagram.dimensions ?? []).length; di += 1) {
+      const d = diagram.dimensions![di];
+      const dWrap = wrapWordsDeterministic(d.label, isLong ? 24 : 16, 1);
+      if (!dWrap.ok) {
+        return { labelEntries, obstacleBoxes, minFontPx, errorReason: `dimensions[${di}].label: ${dWrap.reason}` };
+      }
+      const dx = d.x2 - d.x1;
+      const dy = d.y2 - d.y1;
+      const len = Math.max(1, Math.hypot(dx, dy));
+      const nx = -dy / len;
+      const ny = dx / len;
+      const off = d.offsetPx ?? 0;
+      const midPt = projectLogicalPoint((d.x1 + d.x2) / 2 + nx * off, (d.y1 + d.y2) / 2 + ny * off, geometry);
+      const dBox = estimateWrappedLabelBox({
+        text: d.label,
+        anchorX: midPt.x,
+        anchorY: midPt.y,
+        fontPx: svgLabelFontPx(14),
+        maxCharsPerLine: 24,
+        padX: 8,
+        padY: 4,
+      });
+      labelEntries.push({ id: `dimension:${d.id ?? di}`, box: dBox });
+    }
+  } else if (diagram.kind === 'system-flow') {
+    const centers = resolveSystemFlowNodeCenters(diagram.layout, diagram.nodes);
+    const centerMap = new Map(centers.map((c) => [c.id, c]));
+    const nodeW = Math.round((isLong ? 170 : 145) * geometry.scaleX);
+    for (const node of diagram.nodes) {
+      const lWrap = wrapWordsDeterministic(node.label, isLong ? 20 : 14, 2);
+      if (!lWrap.ok) {
+        return { labelEntries, obstacleBoxes, minFontPx, errorReason: `node "${node.id}".label: ${lWrap.reason}` };
+      }
+      const fitted = fitFontSize({
+        text: node.label,
+        maxWidthPx: nodeW - 20,
+        maxLines: 2,
+        baseFontPx: bodyBaseFontPx,
+        minFontPx: 20,
+        charWidthFactor: 0.48,
+      });
+      minFontPx = Math.min(minFontPx, fitted);
+      if (node.sublabel) {
+        const sWrap = wrapWordsDeterministic(node.sublabel, isLong ? 24 : 18, 2);
+        if (!sWrap.ok) {
+          return { labelEntries, obstacleBoxes, minFontPx, errorReason: `node "${node.id}".sublabel: ${sWrap.reason}` };
+        }
+      }
+      const c = centerMap.get(node.id)!;
+      const pt = projectLogicalPoint(c.x, c.y, geometry);
+      const nodeH = Math.round((node.sublabel ? 100 : 78) * geometry.scaleY);
+      labelEntries.push({
+        id: `node:${node.id}`,
+        box: { x: Math.round(pt.x - nodeW / 2), y: Math.round(pt.y - nodeH / 2), width: nodeW, height: nodeH },
+      });
+    }
+    for (let ei = 0; ei < diagram.edges.length; ei += 1) {
+      const edge = diagram.edges[ei];
+      if (!edge.label) continue;
+      const eWrap = wrapWordsDeterministic(edge.label, isLong ? 18 : 14, 2);
+      if (!eWrap.ok) {
+        return { labelEntries, obstacleBoxes, minFontPx, errorReason: `edge[${ei}].label: ${eWrap.reason}` };
+      }
+      const from = centerMap.get(edge.from);
+      const to = centerMap.get(edge.to);
+      if (from && to) {
+        const mid = projectLogicalPoint(
+          (from.x + to.x) / 2,
+          (from.y + to.y) / 2 - (edge.curved ? 54 : 46),
+          geometry,
+        );
+        labelEntries.push({
+          id: `edge:${ei}`,
+          box: estimateWrappedLabelBox({
+            text: edge.label,
+            anchorX: mid.x,
+            anchorY: mid.y,
+            fontPx: bodyBaseFontPx,
+            maxCharsPerLine: 18,
+            padX: 6,
+            padY: 4,
+          }),
+        });
+      }
+    }
+  } else if (diagram.kind === 'dynamic-chart') {
+    if (diagram.mode === 'stacked-threshold' && diagram.columns) {
+      const cols = diagram.columns;
+      const colSpan = geometry.workspaceBox.width / Math.max(1, cols.length);
+      for (let ci = 0; ci < cols.length; ci += 1) {
+        const col = cols[ci];
+        const colWrap = wrapWordsDeterministic(col.label, isLong ? 20 : 14, 2);
+        if (!colWrap.ok) {
+          return { labelEntries, obstacleBoxes, minFontPx, errorReason: `columns[${ci}].label: ${colWrap.reason}` };
+        }
+        const cx = geometry.workspaceBox.x + colSpan * (ci + 0.5);
+        labelEntries.push({
+          id: `col:${ci}`,
+          box: estimateWrappedLabelBox({
+            text: col.label,
+            anchorX: cx,
+            anchorY: geometry.workspaceBox.y + geometry.workspaceBox.height - 34,
+            fontPx: bodyBaseFontPx,
+            maxCharsPerLine: 20,
+          }),
+        });
+        for (let si = 0; si < col.segments.length; si += 1) {
+          const seg = col.segments[si];
+          const sWrap = wrapWordsDeterministic(seg.label, isLong ? 20 : 14, 2);
+          if (!sWrap.ok) {
+            return {
+              labelEntries,
+              obstacleBoxes,
+              minFontPx,
+              errorReason: `columns[${ci}].segments[${si}].label: ${sWrap.reason}`,
+            };
+          }
+        }
+      }
+      if (diagram.threshold) {
+        const tWrap = wrapWordsDeterministic(diagram.threshold.label, isLong ? 22 : 16, 2);
+        if (!tWrap.ok) {
+          return { labelEntries, obstacleBoxes, minFontPx, errorReason: `threshold.label: ${tWrap.reason}` };
+        }
+        const maxSum = Math.max(
+          diagram.threshold.value * 1.15,
+          ...cols.map((c) => c.segments.reduce((s, seg) => s + Math.max(seg.fromValue, seg.toValue), 0)),
+          1,
+        );
+        const chartH = geometry.workspaceBox.height - 110;
+        const tY =
+          geometry.workspaceBox.y + 34 + chartH * (1 - Math.max(0, Math.min(1, diagram.threshold.value / maxSum)));
+        labelEntries.push({
+          id: 'chart-threshold',
+          box: estimateWrappedLabelBox({
+            text: diagram.threshold.label,
+            anchorX: geometry.workspaceBox.x + geometry.workspaceBox.width - 14,
+            anchorY: tY - 28,
+            fontPx: bodyBaseFontPx,
+            maxCharsPerLine: 22,
+            align: 'right',
+          }),
+        });
+      }
+    } else if (diagram.mode === 'animated-curve' && diagram.series) {
+      for (let si = 0; si < diagram.series.length; si += 1) {
+        const s = diagram.series[si];
+        const sWrap = wrapWordsDeterministic(s.label, isLong ? 20 : 14, 2);
+        if (!sWrap.ok) {
+          return { labelEntries, obstacleBoxes, minFontPx, errorReason: `series[${si}].label: ${sWrap.reason}` };
+        }
+        labelEntries.push({
+          id: `series:${si}`,
+          box: estimateWrappedLabelBox({
+            text: s.label,
+            anchorX: geometry.workspaceBox.x + 170 + si * 420,
+            anchorY: geometry.workspaceBox.y + 32,
+            fontPx: bodyBaseFontPx,
+            maxCharsPerLine: 20,
+          }),
+        });
+      }
+      if (diagram.threshold) {
+        const tWrap = wrapWordsDeterministic(diagram.threshold.label, isLong ? 22 : 16, 2);
+        if (!tWrap.ok) {
+          return { labelEntries, obstacleBoxes, minFontPx, errorReason: `threshold.label: ${tWrap.reason}` };
+        }
+      }
+    } else if (diagram.mode === 'counter-gauge' && diagram.counters) {
+      const count = diagram.counters.length;
+      const cellW = geometry.workspaceBox.width / Math.max(1, count);
+      for (let ci = 0; ci < count; ci += 1) {
+        const c = diagram.counters[ci];
+        const cWrap = wrapWordsDeterministic(c.label, isLong ? 20 : 14, 2);
+        if (!cWrap.ok) {
+          return { labelEntries, obstacleBoxes, minFontPx, errorReason: `counters[${ci}].label: ${cWrap.reason}` };
+        }
+        labelEntries.push({
+          id: `counter:${ci}`,
+          box: estimateWrappedLabelBox({
+            text: c.label,
+            anchorX: geometry.workspaceBox.x + cellW * (ci + 0.5),
+            anchorY: geometry.workspaceBox.y + geometry.workspaceBox.height - 54,
+            fontPx: bodyBaseFontPx,
+            maxCharsPerLine: 20,
+          }),
+        });
+      }
+    }
+  } else if (diagram.kind === 'corridor-motion') {
+    const hasSteps = Boolean(diagram.steps?.length);
+    const laneAreaH = hasSteps ? MOTION_DIAGRAM_WORKSPACE.height - 96 : MOTION_DIAGRAM_WORKSPACE.height;
+
+    for (let li = 0; li < diagram.lanes.length; li += 1) {
+      const lane = diagram.lanes[li];
+      const isHoriz = lane.orientation === 'horizontal';
+      const hasEdgeLabels = Boolean(lane.startEdgeLabel || lane.endEdgeLabel);
+      const horizPad = hasEdgeLabels ? 135 : 60;
+      const vertPad = hasEdgeLabels ? 72 : 45;
+      const laneW = isHoriz
+        ? MOTION_DIAGRAM_WORKSPACE.width - horizPad * 2
+        : lane.widthFraction * MOTION_DIAGRAM_WORKSPACE.width;
+      const laneH = isHoriz ? lane.widthFraction * laneAreaH : laneAreaH - vertPad * 2;
+      const laneX = isHoriz
+        ? horizPad
+        : lane.centerFraction * MOTION_DIAGRAM_WORKSPACE.width - laneW / 2;
+      const laneY = isHoriz ? lane.centerFraction * laneAreaH - laneH / 2 : vertPad;
+
+      if (lane.label) {
+        const lWrap = wrapWordsDeterministic(lane.label, isLong ? 22 : 16, 2);
+        if (!lWrap.ok) {
+          return { labelEntries, obstacleBoxes, minFontPx, errorReason: `lanes[${li}].label: ${lWrap.reason}` };
+        }
+        const laneLabelY = isHoriz
+          ? Math.max(22, laneY - 16)
+          : lane.startEdgeLabel
+            ? Math.max(22, laneY - 46)
+            : Math.max(22, laneY - 18);
+        const pt = projectLogicalPoint(laneX + laneW / 2, laneLabelY, geometry);
+        labelEntries.push({
+          id: `lane:${lane.id}`,
+          box: estimateWrappedLabelBox({
+            text: lane.label,
+            anchorX: pt.x,
+            anchorY: pt.y,
+            fontPx: svgLabelFontPx(18),
+            maxCharsPerLine: 22,
+          }),
+        });
+      }
+      if (lane.startEdgeLabel) {
+        const sWrap = wrapWordsDeterministic(lane.startEdgeLabel, isLong ? 18 : 14, 2);
+        if (!sWrap.ok) {
+          return {
+            labelEntries,
+            obstacleBoxes,
+            minFontPx,
+            errorReason: `lanes[${li}].startEdgeLabel: ${sWrap.reason}`,
+          };
+        }
+        const pt = projectLogicalPoint(
+          isHoriz ? laneX - 14 : laneX + laneW / 2,
+          isHoriz ? laneY + laneH / 2 : laneY - 16,
+          geometry,
+        );
+        labelEntries.push({
+          id: `lane-start:${lane.id}`,
+          box: estimateWrappedLabelBox({
+            text: lane.startEdgeLabel,
+            anchorX: pt.x,
+            anchorY: pt.y,
+            fontPx: svgLabelFontPx(15),
+            maxCharsPerLine: 18,
+            align: isHoriz ? 'right' : 'center',
+          }),
+        });
+      }
+      if (lane.endEdgeLabel) {
+        const eWrap = wrapWordsDeterministic(lane.endEdgeLabel, isLong ? 18 : 14, 2);
+        if (!eWrap.ok) {
+          return {
+            labelEntries,
+            obstacleBoxes,
+            minFontPx,
+            errorReason: `lanes[${li}].endEdgeLabel: ${eWrap.reason}`,
+          };
+        }
+        const pt = projectLogicalPoint(
+          isHoriz ? laneX + laneW + 14 : laneX + laneW / 2,
+          isHoriz ? laneY + laneH / 2 : laneY + laneH + 22,
+          geometry,
+        );
+        labelEntries.push({
+          id: `lane-end:${lane.id}`,
+          box: estimateWrappedLabelBox({
+            text: lane.endEdgeLabel,
+            anchorX: pt.x,
+            anchorY: pt.y,
+            fontPx: svgLabelFontPx(15),
+            maxCharsPerLine: 18,
+            align: isHoriz ? 'left' : 'center',
+          }),
+        });
+      }
+    }
+
+    for (let bi = 0; bi < (diagram.blockers ?? []).length; bi += 1) {
+      const blocker = diagram.blockers![bi];
+      if (!blocker.label) continue;
+      const bWrap = wrapWordsDeterministic(blocker.label, isLong ? 20 : 14, 2);
+      if (!bWrap.ok) {
+        return { labelEntries, obstacleBoxes, minFontPx, errorReason: `blockers[${bi}].label: ${bWrap.reason}` };
+      }
+      const lane = diagram.lanes.find((l) => l.id === blocker.laneId) ?? diagram.lanes[0];
+      const isHoriz = lane.orientation === 'horizontal';
+      const hasEdgeLabels = Boolean(lane.startEdgeLabel || lane.endEdgeLabel);
+      const horizPad = hasEdgeLabels ? 135 : 60;
+      const vertPad = hasEdgeLabels ? 72 : 45;
+      const laneW = isHoriz
+        ? MOTION_DIAGRAM_WORKSPACE.width - horizPad * 2
+        : lane.widthFraction * MOTION_DIAGRAM_WORKSPACE.width;
+      const laneH = isHoriz ? lane.widthFraction * laneAreaH : laneAreaH - vertPad * 2;
+      const laneX = isHoriz
+        ? horizPad
+        : lane.centerFraction * MOTION_DIAGRAM_WORKSPACE.width - laneW / 2;
+      const laneY = isHoriz ? lane.centerFraction * laneAreaH - laneH / 2 : vertPad;
+      const bx = isHoriz ? laneX + blocker.positionProgress * laneW : laneX + laneW / 2;
+      const by = isHoriz ? laneY + laneH + 26 : laneY + blocker.positionProgress * laneH + 26;
+      const pt = projectLogicalPoint(bx, by, geometry);
+      labelEntries.push({
+        id: `blocker:${blocker.id}`,
+        box: estimateWrappedLabelBox({
+          text: blocker.label,
+          anchorX: pt.x,
+          anchorY: pt.y,
+          fontPx: svgLabelFontPx(16),
+          maxCharsPerLine: 20,
+        }),
+      });
+    }
+
+    for (let si = 0; si < (diagram.steps ?? []).length; si += 1) {
+      const st = diagram.steps![si];
+      const mWrap = wrapWordsDeterministic(st.marker, 12, 1);
+      if (!mWrap.ok) {
+        return { labelEntries, obstacleBoxes, minFontPx, errorReason: `steps[${si}].marker: ${mWrap.reason}` };
+      }
+      const lWrap = wrapWordsDeterministic(st.label, isLong ? 22 : 16, 2);
+      if (!lWrap.ok) {
+        return { labelEntries, obstacleBoxes, minFontPx, errorReason: `steps[${si}].label: ${lWrap.reason}` };
+      }
+      const stepW = geometry.workspaceBox.width / Math.max(1, diagram.steps!.length);
+      labelEntries.push({
+        id: `step:${si}`,
+        box: estimateWrappedLabelBox({
+          text: st.label,
+          anchorX: geometry.workspaceBox.x + stepW * (si + 0.5),
+          anchorY: geometry.workspaceBox.y + geometry.workspaceBox.height - 34,
+          fontPx: bodyBaseFontPx,
+          maxCharsPerLine: 22,
+        }),
+      });
+    }
+  } else if (diagram.kind === 'sequenced-matrix') {
+    const colChars = isLong ? Math.max(14, Math.floor(46 / diagram.columns.length)) : 16;
+
+    for (let ci = 0; ci < diagram.columns.length; ci += 1) {
+      const col = diagram.columns[ci];
+      const colWrap = wrapWordsDeterministic(col.label, colChars, 2);
+      if (!colWrap.ok) {
+        return { labelEntries, obstacleBoxes, minFontPx, errorReason: `columns[${ci}].label: ${colWrap.reason}` };
+      }
+    }
+    for (let ri = 0; ri < diagram.rows.length; ri += 1) {
+      const row = diagram.rows[ri];
+      const rWrap = wrapWordsDeterministic(row.label, isLong ? 24 : 16, 2);
+      if (!rWrap.ok) {
+        return { labelEntries, obstacleBoxes, minFontPx, errorReason: `rows[${ri}].label: ${rWrap.reason}` };
+      }
+      for (let ci = 0; ci < row.cells.length; ci += 1) {
+        const cell = row.cells[ci];
+        if (cell.text) {
+          const cellWrap = wrapWordsDeterministic(cell.text, isLong ? 28 : 18, 3);
+          if (!cellWrap.ok) {
+            return {
+              labelEntries,
+              obstacleBoxes,
+              minFontPx,
+              errorReason: `rows[${ri}].cells[${ci}].text: ${cellWrap.reason}`,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  return { labelEntries, obstacleBoxes, minFontPx };
+}
+
 export function validateMotionDiagramLayout(
   diagram: MotionDiagramSpec,
   options: {
@@ -685,7 +1362,6 @@ export function validateMotionDiagramLayout(
   // Check A2: Title, Subtitle & Phase wrap + mobile legibility sizes
   const titleFontPx = isLong ? 56 : 44;
   const bodyBaseFontPx = isLong ? 44 : 32;
-  let minFontPx = bodyBaseFontPx;
 
   if (diagram.title) {
     const titleWrap = wrapWordsDeterministic(diagram.title, isLong ? 44 : 22, 2);
@@ -710,9 +1386,12 @@ export function validateMotionDiagramLayout(
   }
 
   const boundingBoxes: CardBox[] = [geometry.mainBox];
-  const labelEntries: LabelBoxEntry[] = [];
   const resolvedAdjustments: MotionDiagramLayoutAdjustment[] = [];
-  const obstacleBoxes: CardBox[] = [];
+  const collected = collectDiagramLabelsAndObstacles(diagram, geometry, options.format);
+  if (collected.errorReason) {
+    return { ok: false, reason: collected.errorReason, wordCount, minReadableSec };
+  }
+  const { labelEntries, obstacleBoxes, minFontPx } = collected;
 
   const checkSafeZoneContainment = (box: CardBox, labelName: string): string | null => {
     if (boxesOverlap(box, zones.topControlBand) || boxesOverlap(box, zones.bottomControlBand)) {
@@ -728,130 +1407,6 @@ export function validateMotionDiagramLayout(
   };
 
   if (diagram.kind === 'chamber-and-barrier') {
-    for (const z of diagram.zones) {
-      const zBox = zonePixelBoundingBox(z, geometry);
-      if (z.tone === 'structure' || z.tone === 'substrate' || z.tone === 'danger') {
-        obstacleBoxes.push({
-          x: zBox.x,
-          y: zBox.y,
-          width: zBox.width,
-          height: Math.min(zBox.height, 48),
-        });
-      }
-      if (z.label) {
-        const lWrap = wrapWordsDeterministic(z.label, isLong ? 22 : 16, 2);
-        if (!lWrap.ok) {
-          return { ok: false, reason: `zone "${z.id}" label: ${lWrap.reason}`, wordCount, minReadableSec };
-        }
-        const fitted = fitFontSize({
-          text: z.label,
-          maxWidthPx: Math.max(120, zBox.width - 16),
-          maxLines: 2,
-          baseFontPx: bodyBaseFontPx,
-          minFontPx: 20,
-          charWidthFactor: 0.48,
-        });
-        minFontPx = Math.min(minFontPx, fitted);
-        const box = estimateWrappedLabelBox({
-          text: z.label,
-          anchorX: zBox.x + zBox.width / 2,
-          anchorY: zBox.y + Math.min(zBox.height / 2, 42),
-          fontPx: fitted,
-          maxCharsPerLine: 22,
-        });
-        labelEntries.push({ id: `zone:${z.id}`, box });
-      }
-    }
-
-    for (const b of diagram.barriers ?? []) {
-      const bBox = projectLogicalRect({ x: b.x, y: b.y, w: b.width, h: b.height }, geometry);
-      obstacleBoxes.push(bBox);
-      if (b.label) {
-        const bWrap = wrapWordsDeterministic(b.label, isLong ? 20 : 14, 2);
-        if (!bWrap.ok) {
-          return { ok: false, reason: `barrier "${b.id}" label: ${bWrap.reason}`, wordCount, minReadableSec };
-        }
-        const box = estimateWrappedLabelBox({
-          text: b.label,
-          anchorX: bBox.x + bBox.width / 2,
-          anchorY: Math.max(geometry.workspaceBox.y + 30, bBox.y - 28),
-          fontPx: bodyBaseFontPx,
-          maxCharsPerLine: 20,
-        });
-        labelEntries.push({ id: `barrier:${b.id}`, box });
-      }
-    }
-
-    for (const r of diagram.rotors ?? []) {
-      const center = projectLogicalPoint(r.cx, r.cy, geometry);
-      const rPx = Math.round(r.radius * Math.min(geometry.scaleX, geometry.scaleY));
-      obstacleBoxes.push({
-        x: center.x - rPx,
-        y: center.y - rPx,
-        width: rPx * 2,
-        height: rPx * 2,
-      });
-      if (r.label) {
-        const rWrap = wrapWordsDeterministic(r.label, isLong ? 20 : 14, 2);
-        if (!rWrap.ok) {
-          return { ok: false, reason: `rotor label: ${rWrap.reason}`, wordCount, minReadableSec };
-        }
-        labelEntries.push({
-          id: `rotor:${r.id ?? r.label}`,
-          box: estimateWrappedLabelBox({
-            text: r.label,
-            anchorX: center.x,
-            anchorY: center.y + rPx + 32,
-            fontPx: bodyBaseFontPx,
-            maxCharsPerLine: 20,
-          }),
-        });
-      }
-    }
-
-    for (let ci = 0; ci < (diagram.callouts ?? []).length; ci += 1) {
-      const c = diagram.callouts![ci];
-      const cWrap = wrapWordsDeterministic(c.text, isLong ? 22 : 16, 2);
-      if (!cWrap.ok) {
-        return { ok: false, reason: `callout[${ci}]: ${cWrap.reason}`, wordCount, minReadableSec };
-      }
-      const pt = projectLogicalPoint(c.x, c.y, geometry);
-      // Labels pushed into the extreme bottom margin (>= 545/562) protrude into bottomControlBand
-      const rawBox = estimateWrappedLabelBox({
-        text: c.text,
-        anchorX: pt.x,
-        anchorY: c.y >= 545 ? geometry.height - 96 : pt.y,
-        fontPx: bodyBaseFontPx,
-        maxCharsPerLine: 22,
-      });
-      labelEntries.push({ id: `callout:${ci}`, box: rawBox });
-    }
-
-    for (let di = 0; di < (diagram.dimensions ?? []).length; di += 1) {
-      const d = diagram.dimensions![di];
-      const dWrap = wrapWordsDeterministic(d.label, isLong ? 24 : 16, 1);
-      if (!dWrap.ok) {
-        return { ok: false, reason: `dimensions[${di}].label: ${dWrap.reason}`, wordCount, minReadableSec };
-      }
-      const dx = d.x2 - d.x1;
-      const dy = d.y2 - d.y1;
-      const len = Math.max(1, Math.hypot(dx, dy));
-      const nx = -dy / len;
-      const ny = dx / len;
-      const off = d.offsetPx ?? 0;
-      const midPt = projectLogicalPoint((d.x1 + d.x2) / 2 + nx * off, (d.y1 + d.y2) / 2 + ny * off, geometry);
-      const dBox = estimateWrappedLabelBox({
-        text: d.label,
-        anchorX: midPt.x,
-        anchorY: midPt.y,
-        fontPx: bodyBaseFontPx,
-        maxCharsPerLine: 24,
-        padX: 8,
-        padY: 4,
-      });
-      labelEntries.push({ id: `dimension:${d.id ?? di}`, box: dBox });
-    }
-
     // Check B: Datum / threshold labels vs structural obstacles with one bounded nudge
     for (const lv of diagram.levels ?? []) {
       if (!lv.threshold) continue;
@@ -889,7 +1444,7 @@ export function validateMotionDiagramLayout(
           maxCharsPerLine: 22,
           align: cand.align,
         });
-        const hitsObstacle = obstacleBoxes.some((obs) => boxesOverlap(box, obs));
+        const hitsObstacle = obstacleBoxes.some((obs) => boxesOverlap(box, obs.box));
         const hitsLabel = labelEntries.some((le) => boxesOverlap(box, le.box));
         const safeErr = checkSafeZoneContainment(box, `threshold "${lv.threshold.label}"`);
         const insideWorkspace =
@@ -930,338 +1485,39 @@ export function validateMotionDiagramLayout(
       }
       labelEntries.push({ id: `threshold:${lv.id}`, box: placedBox });
     }
-  } else if (diagram.kind === 'system-flow') {
-    const centers = resolveSystemFlowNodeCenters(diagram.layout, diagram.nodes);
-    const centerMap = new Map(centers.map((c) => [c.id, c]));
-    const nodeW = Math.round((isLong ? 170 : 145) * geometry.scaleX);
-
-    for (let i = 0; i < diagram.nodes.length; i += 1) {
-      const node = diagram.nodes[i];
-      const lWrap = wrapWordsDeterministic(node.label, isLong ? 20 : 14, 2);
-      if (!lWrap.ok) {
-        return { ok: false, reason: `node "${node.id}".label: ${lWrap.reason}`, wordCount, minReadableSec };
-      }
-      const fitted = fitFontSize({
-        text: node.label,
-        maxWidthPx: nodeW - 20,
-        maxLines: 2,
-        baseFontPx: bodyBaseFontPx,
-        minFontPx: 20,
-        charWidthFactor: 0.48,
-      });
-      minFontPx = Math.min(minFontPx, fitted);
-
-      if (node.sublabel) {
-        const sWrap = wrapWordsDeterministic(node.sublabel, isLong ? 24 : 18, 2);
-        if (!sWrap.ok) {
-          return { ok: false, reason: `node "${node.id}".sublabel: ${sWrap.reason}`, wordCount, minReadableSec };
-        }
-      }
-      const c = centerMap.get(node.id)!;
-      const pt = projectLogicalPoint(c.x, c.y, geometry);
-      const nodeH = Math.round((node.sublabel ? 100 : 78) * geometry.scaleY);
-      const box: CardBox = {
-        x: Math.round(pt.x - nodeW / 2),
-        y: Math.round(pt.y - nodeH / 2),
-        width: nodeW,
-        height: nodeH,
-      };
-      labelEntries.push({ id: `node:${node.id}`, box });
-    }
-
-    for (let ei = 0; ei < diagram.edges.length; ei += 1) {
-      const edge = diagram.edges[ei];
-      if (!edge.label) continue;
-      const eWrap = wrapWordsDeterministic(edge.label, isLong ? 18 : 14, 2);
-      if (!eWrap.ok) {
-        return { ok: false, reason: `edge[${ei}].label: ${eWrap.reason}`, wordCount, minReadableSec };
-      }
-      const from = centerMap.get(edge.from);
-      const to = centerMap.get(edge.to);
-      if (from && to) {
-        const mid = projectLogicalPoint(
-          (from.x + to.x) / 2,
-          (from.y + to.y) / 2 - (edge.curved ? 54 : 46),
-          geometry,
-        );
-        labelEntries.push({
-          id: `edge:${ei}`,
-          box: estimateWrappedLabelBox({
-            text: edge.label,
-            anchorX: mid.x,
-            anchorY: mid.y,
-            fontPx: bodyBaseFontPx,
-            maxCharsPerLine: 18,
-            padX: 6,
-            padY: 4,
-          }),
-        });
-      }
-    }
-  } else if (diagram.kind === 'dynamic-chart') {
-    if (diagram.mode === 'stacked-threshold' && diagram.columns) {
-      const cols = diagram.columns;
-      const colSpan = geometry.workspaceBox.width / Math.max(1, cols.length);
-      for (let ci = 0; ci < cols.length; ci += 1) {
-        const col = cols[ci];
-        const colWrap = wrapWordsDeterministic(col.label, isLong ? 20 : 14, 2);
-        if (!colWrap.ok) {
-          return { ok: false, reason: `columns[${ci}].label: ${colWrap.reason}`, wordCount, minReadableSec };
-        }
-        const cx = geometry.workspaceBox.x + colSpan * (ci + 0.5);
-        labelEntries.push({
-          id: `col:${ci}`,
-          box: estimateWrappedLabelBox({
-            text: col.label,
-            anchorX: cx,
-            anchorY: geometry.workspaceBox.y + geometry.workspaceBox.height - 34,
-            fontPx: bodyBaseFontPx,
-            maxCharsPerLine: 20,
-          }),
-        });
-        for (let si = 0; si < col.segments.length; si += 1) {
-          const seg = col.segments[si];
-          const sWrap = wrapWordsDeterministic(seg.label, isLong ? 20 : 14, 2);
-          if (!sWrap.ok) {
-            return {
-              ok: false,
-              reason: `columns[${ci}].segments[${si}].label: ${sWrap.reason}`,
-              wordCount,
-              minReadableSec,
-            };
-          }
-        }
-      }
-      if (diagram.threshold) {
-        const tWrap = wrapWordsDeterministic(diagram.threshold.label, isLong ? 22 : 16, 2);
-        if (!tWrap.ok) {
-          return { ok: false, reason: `threshold.label: ${tWrap.reason}`, wordCount, minReadableSec };
-        }
-        const maxSum = Math.max(
-          diagram.threshold.value * 1.15,
-          ...cols.map((c) => c.segments.reduce((s, seg) => s + Math.max(seg.fromValue, seg.toValue), 0)),
-          1,
-        );
-        const chartH = geometry.workspaceBox.height - 110;
-        const tY =
-          geometry.workspaceBox.y + 34 + chartH * (1 - Math.max(0, Math.min(1, diagram.threshold.value / maxSum)));
-        const tBox = estimateWrappedLabelBox({
-          text: diagram.threshold.label,
-          anchorX: geometry.workspaceBox.x + geometry.workspaceBox.width - 14,
-          anchorY: tY - 28,
-          fontPx: bodyBaseFontPx,
-          maxCharsPerLine: 22,
-          align: 'right',
-        });
-        labelEntries.push({ id: 'chart-threshold', box: tBox });
-      }
-    } else if (diagram.mode === 'animated-curve' && diagram.series) {
-      for (let si = 0; si < diagram.series.length; si += 1) {
-        const s = diagram.series[si];
-        const sWrap = wrapWordsDeterministic(s.label, isLong ? 20 : 14, 2);
-        if (!sWrap.ok) {
-          return { ok: false, reason: `series[${si}].label: ${sWrap.reason}`, wordCount, minReadableSec };
-        }
-        labelEntries.push({
-          id: `series:${si}`,
-          box: estimateWrappedLabelBox({
-            text: s.label,
-            anchorX: geometry.workspaceBox.x + 170 + si * 420,
-            anchorY: geometry.workspaceBox.y + 32,
-            fontPx: bodyBaseFontPx,
-            maxCharsPerLine: 20,
-          }),
-        });
-      }
-      if (diagram.threshold) {
-        const tWrap = wrapWordsDeterministic(diagram.threshold.label, isLong ? 22 : 16, 2);
-        if (!tWrap.ok) {
-          return { ok: false, reason: `threshold.label: ${tWrap.reason}`, wordCount, minReadableSec };
-        }
-      }
-    } else if (diagram.mode === 'counter-gauge' && diagram.counters) {
-      const count = diagram.counters.length;
-      const cellW = geometry.workspaceBox.width / Math.max(1, count);
-      for (let ci = 0; ci < count; ci += 1) {
-        const c = diagram.counters[ci];
-        const cWrap = wrapWordsDeterministic(c.label, isLong ? 20 : 14, 2);
-        if (!cWrap.ok) {
-          return { ok: false, reason: `counters[${ci}].label: ${cWrap.reason}`, wordCount, minReadableSec };
-        }
-        labelEntries.push({
-          id: `counter:${ci}`,
-          box: estimateWrappedLabelBox({
-            text: c.label,
-            anchorX: geometry.workspaceBox.x + cellW * (ci + 0.5),
-            anchorY: geometry.workspaceBox.y + geometry.workspaceBox.height - 54,
-            fontPx: bodyBaseFontPx,
-            maxCharsPerLine: 20,
-          }),
-        });
-      }
-    }
-  } else if (diagram.kind === 'corridor-motion') {
-    for (let li = 0; li < diagram.lanes.length; li += 1) {
-      const lane = diagram.lanes[li];
-      const laneCenterX =
-        lane.orientation === 'vertical'
-          ? geometry.workspaceBox.x + lane.centerFraction * geometry.workspaceBox.width
-          : geometry.workspaceBox.x + geometry.workspaceBox.width / 2;
-      const laneCenterY =
-        lane.orientation === 'horizontal'
-          ? geometry.workspaceBox.y + lane.centerFraction * geometry.workspaceBox.height
-          : geometry.workspaceBox.y + geometry.workspaceBox.height / 2;
-
-      if (lane.label) {
-        const lWrap = wrapWordsDeterministic(lane.label, isLong ? 22 : 16, 2);
-        if (!lWrap.ok) {
-          return { ok: false, reason: `lanes[${li}].label: ${lWrap.reason}`, wordCount, minReadableSec };
-        }
-        labelEntries.push({
-          id: `lane:${lane.id}`,
-          box: estimateWrappedLabelBox({
-            text: lane.label,
-            anchorX: laneCenterX,
-            anchorY: Math.max(
-              geometry.workspaceBox.y + 30,
-              laneCenterY - (lane.widthFraction * geometry.workspaceBox.height) / 2 - 34,
-            ),
-            fontPx: bodyBaseFontPx,
-            maxCharsPerLine: 22,
-          }),
-        });
-      }
-      if (lane.startEdgeLabel) {
-        const sWrap = wrapWordsDeterministic(lane.startEdgeLabel, isLong ? 18 : 14, 2);
-        if (!sWrap.ok) {
-          return { ok: false, reason: `lanes[${li}].startEdgeLabel: ${sWrap.reason}`, wordCount, minReadableSec };
-        }
-        labelEntries.push({
-          id: `lane-start:${lane.id}`,
-          box: estimateWrappedLabelBox({
-            text: lane.startEdgeLabel,
-            anchorX: lane.orientation === 'horizontal' ? geometry.workspaceBox.x + 12 : laneCenterX,
-            anchorY: lane.orientation === 'horizontal' ? laneCenterY : geometry.workspaceBox.y + 30,
-            fontPx: bodyBaseFontPx,
-            maxCharsPerLine: 18,
-            align: lane.orientation === 'horizontal' ? 'left' : 'center',
-          }),
-        });
-      }
-      if (lane.endEdgeLabel) {
-        const eWrap = wrapWordsDeterministic(lane.endEdgeLabel, isLong ? 18 : 14, 2);
-        if (!eWrap.ok) {
-          return { ok: false, reason: `lanes[${li}].endEdgeLabel: ${eWrap.reason}`, wordCount, minReadableSec };
-        }
-        labelEntries.push({
-          id: `lane-end:${lane.id}`,
-          box: estimateWrappedLabelBox({
-            text: lane.endEdgeLabel,
-            anchorX:
-              lane.orientation === 'horizontal'
-                ? geometry.workspaceBox.x + geometry.workspaceBox.width - 12
-                : laneCenterX,
-            anchorY:
-              lane.orientation === 'horizontal'
-                ? laneCenterY
-                : geometry.workspaceBox.y + geometry.workspaceBox.height - (diagram.steps?.length ? 110 : 34),
-            fontPx: bodyBaseFontPx,
-            maxCharsPerLine: 18,
-            align: lane.orientation === 'horizontal' ? 'right' : 'center',
-          }),
-        });
-      }
-    }
-
-    for (let bi = 0; bi < (diagram.blockers ?? []).length; bi += 1) {
-      const blocker = diagram.blockers![bi];
-      if (!blocker.label) continue;
-      const bWrap = wrapWordsDeterministic(blocker.label, isLong ? 20 : 14, 2);
-      if (!bWrap.ok) {
-        return { ok: false, reason: `blockers[${bi}].label: ${bWrap.reason}`, wordCount, minReadableSec };
-      }
-      const lane = diagram.lanes.find((l) => l.id === blocker.laneId) ?? diagram.lanes[0];
-      const bx =
-        lane.orientation === 'horizontal'
-          ? geometry.workspaceBox.x + blocker.positionProgress * geometry.workspaceBox.width
-          : geometry.workspaceBox.x + lane.centerFraction * geometry.workspaceBox.width;
-      const by =
-        lane.orientation === 'horizontal'
-          ? geometry.workspaceBox.y + lane.centerFraction * geometry.workspaceBox.height + (lane.widthFraction * geometry.workspaceBox.height) / 2 + 34
-          : geometry.workspaceBox.y + blocker.positionProgress * geometry.workspaceBox.height;
-      labelEntries.push({
-        id: `blocker:${blocker.id}`,
-        box: estimateWrappedLabelBox({
-          text: blocker.label,
-          anchorX: bx,
-          anchorY: by,
-          fontPx: bodyBaseFontPx,
-          maxCharsPerLine: 20,
-        }),
-      });
-    }
-
-    for (let si = 0; si < (diagram.steps ?? []).length; si += 1) {
-      const st = diagram.steps![si];
-      const mWrap = wrapWordsDeterministic(st.marker, 12, 1);
-      if (!mWrap.ok) {
-        return { ok: false, reason: `steps[${si}].marker: ${mWrap.reason}`, wordCount, minReadableSec };
-      }
-      const lWrap = wrapWordsDeterministic(st.label, isLong ? 22 : 16, 2);
-      if (!lWrap.ok) {
-        return { ok: false, reason: `steps[${si}].label: ${lWrap.reason}`, wordCount, minReadableSec };
-      }
-      const stepW = geometry.workspaceBox.width / Math.max(1, diagram.steps!.length);
-      labelEntries.push({
-        id: `step:${si}`,
-        box: estimateWrappedLabelBox({
-          text: st.label,
-          anchorX: geometry.workspaceBox.x + stepW * (si + 0.5),
-          anchorY: geometry.workspaceBox.y + geometry.workspaceBox.height - 34,
-          fontPx: bodyBaseFontPx,
-          maxCharsPerLine: 22,
-        }),
-      });
-    }
-  } else if (diagram.kind === 'sequenced-matrix') {
-    const colChars = isLong ? Math.max(14, Math.floor(46 / diagram.columns.length)) : 16;
-
-    for (let ci = 0; ci < diagram.columns.length; ci += 1) {
-      const col = diagram.columns[ci];
-      const colWrap = wrapWordsDeterministic(col.label, colChars, 2);
-      if (!colWrap.ok) {
-        return { ok: false, reason: `columns[${ci}].label: ${colWrap.reason}`, wordCount, minReadableSec };
-      }
-    }
-    for (let ri = 0; ri < diagram.rows.length; ri += 1) {
-      const row = diagram.rows[ri];
-      const rWrap = wrapWordsDeterministic(row.label, isLong ? 24 : 16, 2);
-      if (!rWrap.ok) {
-        return { ok: false, reason: `rows[${ri}].label: ${rWrap.reason}`, wordCount, minReadableSec };
-      }
-      for (let ci = 0; ci < row.cells.length; ci += 1) {
-        const cell = row.cells[ci];
-        if (cell.text) {
-          const cellWrap = wrapWordsDeterministic(cell.text, isLong ? 28 : 18, 3);
-          if (!cellWrap.ok) {
-            return {
-              ok: false,
-              reason: `rows[${ri}].cells[${ci}].text: ${cellWrap.reason}`,
-              wordCount,
-              minReadableSec,
-            };
-          }
-        }
-      }
-    }
   }
 
-  // Check C: Safe-zone containment + pairwise label overlap check
+  // Check C: Safe-zone containment, obstacle collision sweep, & pairwise label overlap check
   for (const entry of labelEntries) {
     boundingBoxes.push(entry.box);
     const safeErr = checkSafeZoneContainment(entry.box, entry.id);
     if (safeErr) {
       return { ok: false, reason: safeErr, wordCount, minReadableSec };
+    }
+    for (const obs of obstacleBoxes) {
+      if (obs.sourceId === entry.id) continue;
+      if (obs.isBarrierOrRotor) {
+        if (boxesOverlap(entry.box, obs.box)) {
+          return {
+            ok: false,
+            reason: `Overlapping motion-diagram label "${entry.id}" and obstacle "${obs.label}"`,
+            wordCount,
+            minReadableSec,
+          };
+        }
+      } else if (
+        obs.isStructureZone &&
+        (entry.id.startsWith('callout:') || entry.id.startsWith('dimension:'))
+      ) {
+        if (boxesOverlap(entry.box, obs.box)) {
+          return {
+            ok: false,
+            reason: `Overlapping motion-diagram label "${entry.id}" and structure "${obs.label}"`,
+            wordCount,
+            minReadableSec,
+          };
+        }
+      }
     }
   }
 
@@ -1339,13 +1595,21 @@ export function validateMotionDiagramLayout(
             h: clampedTo.w / wsRatio,
           };
     const toBoxPx = projectLogicalRect(visibleLogicalTo, geometry);
+    const clipMarginX = Math.round(18 * geometry.scaleX);
+    const clipMarginY = Math.round(8 * geometry.scaleY);
     for (const entry of labelEntries) {
-      if (boxesOverlap(entry.box, toBoxPx)) {
+      const padded = {
+        x: entry.box.x - clipMarginX,
+        y: entry.box.y - clipMarginY,
+        width: entry.box.width + clipMarginX * 2,
+        height: entry.box.height + clipMarginY * 2,
+      };
+      if (boxesOverlap(padded, toBoxPx)) {
         const clipped =
-          entry.box.x < toBoxPx.x - 4 ||
-          entry.box.x + entry.box.width > toBoxPx.x + toBoxPx.width + 4 ||
-          entry.box.y < toBoxPx.y - 4 ||
-          entry.box.y + entry.box.height > toBoxPx.y + toBoxPx.height + 4;
+          padded.x < toBoxPx.x ||
+          padded.x + padded.width > toBoxPx.x + toBoxPx.width ||
+          padded.y < toBoxPx.y ||
+          padded.y + padded.height > toBoxPx.y + toBoxPx.height;
         if (clipped) {
           return {
             ok: false,

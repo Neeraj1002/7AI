@@ -389,8 +389,63 @@ export function analyzeEpisodeRetention(
     candidateHookLessons.push({ text: summarizeHookStructure(bible), category: 'hook' });
   }
   const blockingDefects = latestVerdict?.defects.filter((d) => d.severity === 'blocking') ?? [];
+  const strategyByBeatId = new Map<string, string>();
+  for (const b of bible.visualPlan?.beats ?? []) {
+    strategyByBeatId.set(b.beatId, b.visualStrategy);
+  }
+  for (const s of bible.renderedAssets?.shotAssets ?? []) {
+    strategyByBeatId.set(s.beatId, s.strategy);
+  }
+
+  const mechanicalFlowCategories = new Set<string>([
+    'visual_physics_error',
+    'reversed_flow_direction',
+  ]);
+  const countsByStrategy = new Map<string, number>();
+  for (const d of blockingDefects) {
+    if (!mechanicalFlowCategories.has(d.category)) continue;
+    const strategy =
+      (d.beatId ? strategyByBeatId.get(d.beatId) : undefined) ??
+      (d.repairTarget === 'video_clip' ? 'generative-video' : 'ai-still');
+    if (strategy === 'ai-still' || strategy === 'generative-video') {
+      countsByStrategy.set(strategy, (countsByStrategy.get(strategy) ?? 0) + 1);
+    }
+  }
+  const totalMechanicalOrFlow = [...countsByStrategy.values()].reduce((sum, n) => sum + n, 0);
+  const aggregatedCategories = new Set<string>();
+  if (totalMechanicalOrFlow >= 2) {
+    let emittedPerStrategy = false;
+    for (const [strategy, count] of countsByStrategy) {
+      if (count >= 2) {
+        emittedPerStrategy = true;
+        candidateHazardLessons.push({
+          text:
+            `Recurring '${strategy}' mechanical-state or directional-flow failures (${count}x) in Critic checks: route operational states (open/closed, raised/lowered, retracted/sealed) and directional flow beats to 'motion-diagram' rather than '${strategy}'.`.slice(
+              0,
+              280,
+            ),
+          category: 'visual_mix',
+        });
+      }
+    }
+    if (!emittedPerStrategy) {
+      const strategies = [...countsByStrategy.keys()].sort().join('/');
+      candidateHazardLessons.push({
+        text:
+          `Recurring '${strategies}' mechanical-state or directional-flow failures (${totalMechanicalOrFlow}x) in Critic checks: route operational states (open/closed, raised/lowered, retracted/sealed) and directional flow beats to 'motion-diagram'.`.slice(
+            0,
+            280,
+          ),
+        category: 'visual_mix',
+      });
+    }
+    aggregatedCategories.add('visual_physics_error');
+    aggregatedCategories.add('reversed_flow_direction');
+  }
+
   const seenCats = new Set<string>();
   for (const d of blockingDefects) {
+    if (aggregatedCategories.has(d.category)) continue;
     if (seenCats.has(d.category)) continue;
     seenCats.add(d.category);
     candidateHazardLessons.push({

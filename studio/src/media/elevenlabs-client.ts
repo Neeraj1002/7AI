@@ -110,7 +110,10 @@ export function mapElevenLabsHttpError(
   context.statusCode = status;
   context.providerErrorMessage = snippet;
 
-  if (status === 402 || (status === 400 && isQuotaMessage(snippet)) || (status === 429 && isQuotaMessage(snippet))) {
+  if (
+    status === 402 ||
+    ((status === 400 || status === 401 || status === 429) && isQuotaMessage(snippet))
+  ) {
     context.recoveryKind = 'provider_capacity';
     context.providerErrorCode = 'insufficient_quota';
     return new NonTransientStageError(

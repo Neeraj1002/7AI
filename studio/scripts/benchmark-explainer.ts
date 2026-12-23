@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { EditorialCardSpec } from '../src/editorial-cards';
-import type { VisualSkinKey } from '../src/motion-diagrams/skins';
+import { resolveStudioVisualSkin, type VisualSkinKey } from '../src/motion-diagrams/skins';
 
 export const BENCHMARK_STAGES = [
   'intake',
@@ -109,6 +109,9 @@ type CliOptions = {
   recordScorecard?: string;
   founderConfirmed: boolean;
   noRepair: boolean;
+  noAudioRepair: boolean;
+  repairBeats?: string[];
+  maxRepairLoops?: number;
   stub: boolean;
   renderer?: 'ffmpeg' | 'remotion';
   visualSkin?: VisualSkinKey;
@@ -271,6 +274,7 @@ function parseCliArgs(argv: string[]): CliOptions {
     channelId: 'north-star-explainer',
     founderConfirmed: false,
     noRepair: false,
+    noAudioRepair: false,
     stub: false,
     renderOnly: false,
     repairExisting: false,
@@ -303,6 +307,10 @@ function parseCliArgs(argv: string[]): CliOptions {
     }
     if (arg === '--no-repair') {
       opts.noRepair = true;
+      continue;
+    }
+    if (arg === '--no-audio-repair') {
+      opts.noAudioRepair = true;
       continue;
     }
     if (arg === '--founder-confirmed') {
@@ -403,6 +411,24 @@ function parseCliArgs(argv: string[]): CliOptions {
       i += 1;
       continue;
     }
+    if (arg === '--repair-beats') {
+      if (!next) throw new Error('--repair-beats requires a comma-separated list of beat IDs');
+      opts.repairBeats = next
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      i += 1;
+      continue;
+    }
+    if (arg === '--max-repair-loops') {
+      const val = Number(next);
+      if (!Number.isInteger(val) || val < 1 || val > 5) {
+        throw new Error(`Invalid --max-repair-loops value: ${next}`);
+      }
+      opts.maxRepairLoops = val;
+      i += 1;
+      continue;
+    }
     if (arg === '--profile') {
       if (!next) throw new Error('--profile requires a JSON file path');
       opts.profile = next;
@@ -444,6 +470,9 @@ Options:
   --render-only          Zero-API-spend replay: re-render saved narration, stills, and plan from --manifest
   --burn-captions        Optional burnt-in captions overlay (Remotion renderer only)
   --no-repair            Disable automatic bounded surgical repair loop after video_review
+  --no-audio-repair      Skip audio_line repair defects ($0 TTS spend) during surgical repair
+  --repair-beats <ids>   Restrict surgical repair to comma-separated beat IDs (e.g. 0:0,0:19)
+  --max-repair-loops N   Max surgical repair iterations (default: 2)
   --channel-id <id>      ChannelMemory store key (default: north-star-explainer)
   --record-scorecard <p> Record a Watch Scorecard JSON (file path or inline JSON) into ChannelMemory and exit
   --founder-confirmed    Mark recorded scorecard lessons as founder-confirmed (promotes tentative -> active)
@@ -2079,7 +2108,8 @@ async function run(): Promise<void> {
                 durationSeconds: Math.max(1.5, item.endSec - item.startSec),
               })
             : null;
-          const diagram = checkedDiagram ? checkedDiagram.diagram : null;
+          const lockedSkinTone = resolveStudioVisualSkin(config.visualSkin).baseTone;
+          const diagram = checkedDiagram ? { ...checkedDiagram.diagram, tone: lockedSkinTone } : null;
           const diagramLayout = checkedDiagram ? checkedDiagram.layout : null;
           const compositeMode = card ? resolveCardCompositeMode(card) : undefined;
           const visualKind =
@@ -2303,7 +2333,7 @@ async function run(): Promise<void> {
           ...(resolvedSfxCues.length > 0 && { sfxCues: resolvedSfxCues }),
           speechWords: input.validatedWords,
           palette: config.visualCardPalette ?? undefined,
-          visualSkin: config.visualSkin ?? undefined,
+          visualSkin: config.visualSkin ?? resolveStudioVisualSkin(config.visualSkin).key,
           captions: {
             enabled: opts.burnCaptions,
             cues: srtCues,
@@ -2879,7 +2909,7 @@ async function run(): Promise<void> {
           ...(resolvedSfxCues.length > 0 && { sfxCues: resolvedSfxCues }),
           speechWords: words,
           palette: config.visualCardPalette ?? undefined,
-          visualSkin: config.visualSkin ?? undefined,
+          visualSkin: config.visualSkin ?? resolveStudioVisualSkin(config.visualSkin).key,
           captions: {
             enabled: opts.burnCaptions,
             cues: srtCues,
@@ -3390,7 +3420,9 @@ async function run(): Promise<void> {
               };
             },
             {
-              maxRepairLoops: 2,
+              maxRepairLoops: opts.maxRepairLoops ?? (opts.repairBeats ? 1 : 2),
+              ...(opts.noAudioRepair && { noAudioRepair: true }),
+              ...(opts.repairBeats && opts.repairBeats.length > 0 && { targetBeatIds: opts.repairBeats }),
               maxRunCostUsd: opts.maxUsd,
               priorSpentUsd: opts.repairExisting ? 0 : sumCostBreakdown(costBreakdown),
               initialRenderResult: {

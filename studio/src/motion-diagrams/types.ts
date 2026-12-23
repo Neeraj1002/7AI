@@ -141,6 +141,7 @@ export const ChamberBarrierSchema = z.object({
   startAt: z.number().finite().min(0).max(1),
   endAt: z.number().finite().min(0).max(1),
   slattedCount: z.number().int().min(1).max(12).optional(),
+  maxDegrees: z.number().finite().min(1).max(90).optional(),
   tone: z.enum(MOTION_DIAGRAM_SEMANTIC_TONES),
 });
 export type ChamberBarrier = z.infer<typeof ChamberBarrierSchema>;

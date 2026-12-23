@@ -242,7 +242,7 @@ export const LLM_REGISTRY: Record<Purpose, RegistryEntry> = {
     model: "claude-sonnet-5-5",
     label: "Visual Director",
     maxOutputTokens: 32_000,
-    reasoning: "adaptive",
+    reasoning: { effort: "medium" },
     cacheSystem: true,
   },
 

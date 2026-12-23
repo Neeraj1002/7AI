@@ -367,7 +367,7 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
     expect(path.basename(downgradeRes.shotAssets[0].filePath!)).toMatch(/^fallback-/);
   });
 
-  it('defaults 180s bible generative-video budget to ~16s (4 x 4s clips) when maxGenerativeVideoSeconds is unset', async () => {
+  it('defaults 180s bible generative-video budget to ~9s (2 x 4s clips) when maxGenerativeVideoSeconds is unset', async () => {
     const dir = await makeTempDir('ar-budget180-');
     const bible = makeBibleWithVisualPlan();
     bible.targetSeconds = 180;
@@ -419,10 +419,10 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
       },
     });
 
-    expect(res.generativeVideoSecondsUsed).toBe(16);
-    expect(res.shotAssets.filter((s) => s.strategy === 'generative-video')).toHaveLength(4);
-    expect(res.shotAssets[4].strategy).toBe('ai-still');
-    expect(res.shotAssets[4].downgradeReason).toBe('generative_video_seconds_cap_exceeded');
+    expect(res.generativeVideoSecondsUsed).toBe(8);
+    expect(res.shotAssets.filter((s) => s.strategy === 'generative-video')).toHaveLength(2);
+    expect(res.shotAssets[2].strategy).toBe('ai-still');
+    expect(res.shotAssets[2].downgradeReason).toBe('generative_video_seconds_cap_exceeded');
   });
 
   it('downgrades stock-clip to ai-still using stillPrompt on purely illustrated styles without calling stock search', async () => {
@@ -468,6 +468,12 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
     expect(generateStillsFn).toHaveBeenCalledTimes(1);
     expect(generateStillsFn.mock.calls[0][0].scenePrompts[0]).toContain(
       'Architectural field diagram of a cargo vessel entering steel floodgates',
+    );
+    expect(generateStillsFn.mock.calls[0][0].scenePrompts[0]).toContain(
+      'never 3D CGI, never photorealistic',
+    );
+    expect(generateStillsFn.mock.calls[0][0].scenePrompts[0]).toContain(
+      'no photorealistic 3D renders, no CGI architectural visualizations',
     );
     expect(res.shotAssets[0].strategy).toBe('ai-still');
     expect(res.shotAssets[0].downgradeReason).toBe('illustrated_style_stock_clip_guard');
@@ -550,5 +556,59 @@ describe('AssetRouter budget caps, SHA-256 caching, and graceful downgrades', ()
     expect(res.shotAssets[0].contentHash).toMatch(/^[0-9a-f]{64}$/);
     expect(res.shotAssets[1].strategy).toBe('ai-still');
     expect(res.shotAssets[1].downgradeReason).toContain('motion_diagram_layout_invalid');
+  });
+
+  it('strips lower-third/slate/naming/built/quoted banner phrases from over-still editorial-card background prompts', async () => {
+    const dir = await makeTempDir('ar-over-still-strip-');
+    const bible = makeBibleWithVisualPlan();
+    bible.visualPlan!.beats = [
+      {
+        beatId: '3:7',
+        chapterIndex: 0,
+        clauseText: 'They completed the deep interceptor in 1975.',
+        spokenAnchor: 'completed the deep interceptor',
+        visualStrategy: 'editorial-card',
+        cameraIntent: 'none',
+        transitionOut: 'cut',
+        estimatedDurationSec: 4.5,
+        cardSpec: {
+          kind: 'place-date-lower-third',
+          place: 'Emisor Central',
+          date: 'Completed 1975',
+          position: 'bottom',
+        },
+        stillPrompt:
+          'Ivory-and-slate lower-third slate over a quiet tunnel portal elevation, naming a drainage tunnel and its completion year, built 1975 with "Emisor Central — 1975", with wide clean margins.',
+      },
+    ];
+
+    const generateStillsFn = vi.fn(async (params: { scenePrompts: string[] }) => {
+      const p = path.join(dir, 'over-still-clean.png');
+      await fs.writeFile(p, Buffer.from('PNG_CLEAN'));
+      expect(params.scenePrompts[0]).not.toMatch(/\blower[- ]third slate\b/i);
+      expect(params.scenePrompts[0]).not.toMatch(/\bnaming a drainage\b/i);
+      expect(params.scenePrompts[0]).not.toMatch(/\bbuilt 1975\b/i);
+      expect(params.scenePrompts[0]).not.toContain('"Emisor Central — 1975"');
+      expect(params.scenePrompts[0]).toContain(
+        'no lower-third banners, no text labels, no captions anywhere in the illustration, keep bottom-left area clean negative space',
+      );
+      expect(params.scenePrompts[0]).toContain('Ivory-and-slate');
+      return {
+        imagePaths: [p],
+        promptIndexes: [0],
+        provider: 'openai' as const,
+        model: 'gpt-image-2.5-flare-2026-09-08',
+        costUsd: '0.013000',
+      };
+    });
+
+    const res = await resolveAssetsForVisualPlan(bible, {
+      videoCacheDir: path.join(dir, 'vcache'),
+      stillsCacheDir: path.join(dir, 'scache'),
+      generateStillsFn,
+    });
+
+    expect(generateStillsFn).toHaveBeenCalledTimes(1);
+    expect(res.shotAssets[0].strategy).toBe('editorial-card');
   });
 });

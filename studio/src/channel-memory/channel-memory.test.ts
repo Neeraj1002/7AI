@@ -319,4 +319,64 @@ describe('Retention alignment & ChannelMemory (P3-T2 / ADR-004)', () => {
     expect(toChannelMemorySnapshot(updated).visualMixStats?.motionDiagramPct).toBe(40);
     expect(formatChannelMemoryBlock(updated)).toContain('diagrams=40.0%');
   });
+
+  it('aggregates recurring mechanical/flow Critic defects into a reusable visual_mix lesson', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cm-vmix-'));
+    tmpDirs.push(dir);
+    const store = new JsonChannelMemoryStore(path.join(dir, 'channel-memory.json'));
+    const bible = makeBible('vmix-critic-run');
+    bible.qaReports = {
+      repairHistory: [],
+      multimodalVerdicts: [
+        {
+          verdict: 'surgical_fix',
+          overallPass: false,
+          dimensionScores: {
+            hookPull: 7,
+            retentionPacing: 7,
+            visualCraft: 6,
+            informationDensity: 8,
+            audioPolish: 8,
+          },
+          rationale: 'Multiple ai-still beats showed wrong mechanical state or reversed arrow flow.',
+          defects: [
+            {
+              beatId: '1:0',
+              chapterIndex: 1,
+              timestampSec: 40,
+              category: 'visual_physics_error',
+              severity: 'blocking',
+              repairTarget: 'still',
+              detail: 'Gates rendered raised instead of lowered and sealed.',
+              fixGuidance: 'Show gates closed and sealed.',
+            },
+            {
+              beatId: '1:1',
+              chapterIndex: 1,
+              timestampSec: 60,
+              category: 'reversed_flow_direction',
+              severity: 'blocking',
+              repairTarget: 'still',
+              detail: 'Pump discharge flow arrow points downward back into intake.',
+              fixGuidance: 'Invert arrow upward.',
+            },
+          ],
+          evaluatedAt: '2026-12-22T00:00:00.000Z',
+        },
+      ],
+    };
+
+    const pm = analyzeEpisodeRetention(bible, { views: 0, retentionCurve: null });
+    expect(pm.source).toBe('critic_fallback');
+    expect(pm.candidateHazardLessons).toHaveLength(1);
+    expect(pm.candidateHazardLessons[0].category).toBe('visual_mix');
+    expect(pm.candidateHazardLessons[0].text).toContain("ai-still");
+    expect(pm.candidateHazardLessons[0].text).toContain("motion-diagram");
+
+    const updated = await updateChannelMemory(store, 'ch-vmix', pm, { founderConfirmed: true });
+    expect(updated.dropOffHazards[0].category).toBe('visual_mix');
+    expect(updated.dropOffHazards[0].status).toBe('active');
+    expect(updated.dropOffHazards[0].founderConfirmed).toBe(true);
+    expect(formatChannelMemoryBlock(updated)).toContain("motion-diagram");
+  });
 });

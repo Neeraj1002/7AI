@@ -395,4 +395,150 @@ describe('MotionDiagram contracts, 4-domain stress suite & layout.ts geometry gu
     );
     expect(onArmAnchorRes.ok).toBe(true);
   });
+
+  it('enforces barrier-vs-zone/sweep overlap, thin zone h:4 layout, vertical corridor separation, <=12° horizontal rotate, and DetailLoupe-vs-barrier collision', () => {
+    // 1. Barrier vs zone overlap (mirroring 3:22 vertical Well pipe cutting through "Clay" label)
+    const pipeOverZone = validateMotionDiagramLayout(
+      {
+        kind: 'chamber-and-barrier',
+        title: 'Pumping starts it',
+        zones: [
+          { id: 'clay', label: 'Clay', rect: { x: 80, y: 150, w: 840, h: 190 }, tone: 'substrate' },
+        ],
+        barriers: [
+          { id: 'well', x: 490, y: 110, width: 20, height: 380, motion: 'fixed', fromValue: 1, toValue: 1, startAt: 0, endAt: 0.2, tone: 'structure' },
+        ],
+      },
+      { format: 'long', durationSeconds: 4.0 },
+    );
+    expect(pipeOverZone.ok).toBe(false);
+
+    // 2. Slide-y barrier sweep bounds colliding with dimension / thin zone label (mirroring 2:15)
+    const sweepOverDim = validateMotionDiagramLayout(
+      {
+        kind: 'chamber-and-barrier',
+        zones: [
+          { id: 'rail', label: 'Rail', rect: { x: 150, y: 250, w: 700, h: 20 }, tone: 'structure' },
+        ],
+        barriers: [
+          { id: 'stretch-a', label: 'Stretch A', x: 150, y: 320, width: 340, height: 150, motion: 'slide-y', fromValue: 0, toValue: 0.4, startAt: 0.2, endAt: 0.7, tone: 'substrate' },
+        ],
+        dimensions: [
+          { id: 'offset', x1: 500, y1: 300, x2: 500, y2: 360, label: 'Offset', offsetPx: 20, revealAt: 0.4, tone: 'danger' },
+        ],
+      },
+      { format: 'long', durationSeconds: 4.5 },
+    );
+    expect(sweepOverDim.ok).toBe(false);
+
+    // 3. Vertical corridor-motion lane.label + startEdgeLabel separation (mirroring 1:28)
+    const vertCorridor = validateMotionDiagramLayout(
+      {
+        kind: 'corridor-motion',
+        title: 'Peak rate',
+        lanes: [
+          {
+            id: 'fast',
+            label: 'Fast zone',
+            orientation: 'vertical',
+            centerFraction: 0.5,
+            widthFraction: 0.3,
+            startEdgeLabel: 'Datum',
+            endEdgeLabel: '20-50 cm/yr',
+          },
+        ],
+        bodies: [
+          { id: 'g', label: 'Ground', laneId: 'fast', glyph: 'orb', direction: 'forward', startProgress: 0.05, endProgress: 0.45, tone: 'accent' },
+        ],
+      },
+      { format: 'long', durationSeconds: 4.0 },
+    );
+    expect(vertCorridor.ok).toBe(true);
+
+    // 4. DetailLoupe colliding with animated barrier (mirroring 1:8)
+    const settleDiagram: MotionDiagramSpec = {
+      kind: 'chamber-and-barrier',
+      zones: [
+        { id: 'city', label: 'City', rect: { x: 200, y: 130, w: 600, h: 90 }, tone: 'structure' },
+        { id: 'clay', label: 'Clay', rect: { x: 80, y: 220, w: 840, h: 200 }, tone: 'substrate' },
+      ],
+      barriers: [
+        { id: 'settle', label: 'Collapse', x: 200, y: 130, width: 600, height: 90, motion: 'slide-y', fromValue: 0, toValue: 1, startAt: 0.4, endAt: 0.8, tone: 'danger' },
+      ],
+    };
+    const collidedLoupe = validateDetailLoupeLayout(
+      {
+        anchorX: 0.5,
+        anchorY: 0.6,
+        cxPct: 0.72,
+        cyPct: 0.38,
+        radiusPx: 140,
+        zoomFactor: 2.8,
+        label: 'Structure collapses',
+      },
+      { format: 'long', diagram: settleDiagram },
+    );
+    expect(collidedLoupe.ok).toBe(false);
+    if (!collidedLoupe.ok) {
+      expect(collidedLoupe.reason).toContain('overlaps diagram');
+    }
+
+    // 5. Thin zone h:4 layout + optional maxDegrees schema acceptance
+    const thinAndBeam: MotionDiagramSpec = {
+      kind: 'chamber-and-barrier',
+      title: 'Century drop',
+      zones: [
+        { id: 'datum', label: 'Original level', rect: { x: 80, y: 150, w: 840, h: 4 }, tone: 'neutral' },
+        { id: 'street', label: 'Street today', rect: { x: 80, y: 330, w: 840, h: 150 }, highlightSweep: true, tone: 'structure' },
+      ],
+      barriers: [
+        { id: 'beam', label: 'Tilting beam', x: 150, y: 250, width: 700, height: 24, motion: 'rotate', fromValue: 0, toValue: 1, startAt: 0.2, endAt: 0.8, maxDegrees: 9, tone: 'accent' },
+      ],
+    };
+    expect(MotionDiagramSpecSchema.safeParse(thinAndBeam).success).toBe(true);
+    expect(validateMotionDiagramLayout(thinAndBeam, { format: 'long', durationSeconds: 4.5 }).ok).toBe(true);
+
+    // 6. Narrow-zone stampBadge (B2 2:24) sits cleanly below narrow zone & padded cameraFocus drops near-edge clipping (B2 3:43)
+    const stampNarrow: MotionDiagramSpec = {
+      kind: 'chamber-and-barrier',
+      title: 'Shorter coast to defend',
+      zones: [
+        { id: 'sea', label: 'Sea', rect: { x: 40, y: 60, w: 260, h: 440 }, tone: 'fluid' },
+        { id: 'dam', label: 'Dam', rect: { x: 300, y: 230, w: 50, h: 100 }, stampBadge: 'Short, strong line', tone: 'structure' },
+        { id: 'basin', rect: { x: 350, y: 200, w: 600, h: 160 }, tone: 'ambient' },
+      ],
+    };
+    expect(validateMotionDiagramLayout(stampNarrow, { format: 'long', durationSeconds: 4.5 }).ok).toBe(true);
+
+    const seaEdgeFocus: MotionDiagramSpec = {
+      kind: 'chamber-and-barrier',
+      title: 'Surge arrives',
+      cameraFocus: {
+        fromBox: { x: 0, y: 0, w: 1000, h: 562 },
+        toBox: { x: 260, y: 80, w: 620, h: 348 },
+        startAt: 0.45,
+        endAt: 0.85,
+      },
+      zones: [
+        { id: 'sea', label: 'Sea', rect: { x: 0, y: 200, w: 440, h: 300 }, tone: 'fluid' },
+        { id: 'basin', label: 'Basin', rect: { x: 560, y: 300, w: 440, h: 200 }, tone: 'neutral' },
+      ],
+    };
+    const seaEdgeCheck = validateMotionDiagramWithFallback(seaEdgeFocus, { format: 'long', durationSeconds: 4.5 });
+    expect(seaEdgeCheck.layout.ok).toBe(true);
+    expect(seaEdgeCheck.droppedCameraFocusReason).toContain('cameraFocus');
+
+    // 7. Explicit light VisualSkin locks diagram.tone='dark' (B2 3:32) to light, while dark skin stays dark
+    expect(
+      resolveSkinMotionDiagramTheme({ skin: 'warm-drafting-plate', diagramTone: 'dark' }).theme.tone,
+    ).toBe('light');
+    expect(
+      resolveSkinMotionDiagramTheme({ skin: 'halftone-editorial', diagramTone: 'dark' }).theme.tone,
+    ).toBe('light');
+    expect(
+      resolveSkinMotionDiagramTheme({ skin: 'blueprint-force-slate', diagramTone: 'light' }).theme.tone,
+    ).toBe('dark');
+    // Unset explicit skin preserves standalone dark diagram fixtures for unit tests
+    expect(resolveSkinMotionDiagramTheme({ diagramTone: 'dark' }).theme.tone).toBe('dark');
+  });
 });
