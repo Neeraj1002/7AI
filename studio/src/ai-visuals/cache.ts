@@ -15,6 +15,46 @@ export function stillsCacheDir(runId: string): string {
   return path.join(CACHE_ROOT, runId);
 }
 
+// P4-T4: a cross-run still cache shared by one channel (or the whole workspace when no channel is given).
+// Content-addressed by the same key as the per-run cache, so a hit is the exact image the same model, size,
+// quality, prompt and reference produced before: a retry, a re-plan with unchanged beats, or a recurring
+// series frame costs $0.00. Never removed with a run (removeStillsCache leaves it alone).
+const SHARED_CACHE_ROOT = path.resolve(DATA_DIR, 'ai-visuals-shared-cache');
+const SAFE_SCOPE_RE = /[^a-zA-Z0-9_-]/g;
+
+export function sharedStillsCacheDir(channelId?: string | null): string {
+  const scope = channelId?.trim() ? channelId.trim().replace(SAFE_SCOPE_RE, '_') : 'workspace';
+  return path.join(SHARED_CACHE_ROOT, scope);
+}
+
+// Copies a shared still into the per-run cache (so every later read in this run is a normal per-run hit).
+// Returns true when the per-run file now exists.
+export async function adoptSharedStill(sharedPath: string, runPath: string): Promise<boolean> {
+  if (!(await cachedStillExists(sharedPath))) return false;
+  try {
+    await fs.mkdir(path.dirname(runPath), { recursive: true });
+    await fs.copyFile(sharedPath, runPath);
+    return cachedStillExists(runPath);
+  } catch {
+    return false;
+  }
+}
+
+// Best-effort publish of a freshly paid still into the shared cache (atomic rename; never fails the run).
+export async function publishSharedStill(runPath: string, sharedPath: string): Promise<void> {
+  try {
+    if (await cachedStillExists(sharedPath)) return;
+    await fs.mkdir(path.dirname(sharedPath), { recursive: true });
+    const tmp = `${sharedPath}.${process.pid}.${Date.now()}.partial`;
+    await fs.copyFile(runPath, tmp);
+    await fs.rename(tmp, sharedPath).catch(async () => {
+      await fs.unlink(tmp).catch(() => undefined);
+    });
+  } catch {
+    // A missing shared copy only costs a future cache miss.
+  }
+}
+
 export async function fileSha256(filePath: string): Promise<string> {
   const bytes = await fs.readFile(filePath);
   return crypto.createHash('sha256').update(bytes).digest('hex');

@@ -15,6 +15,7 @@ export async function loadResolvedConfig(
     runOverrideVoice: run.creationOptions?.voice,
     runOverrideVisualSource: run.creationOptions?.visualSource,
     runOverrideAudioLayer: run.creationOptions?.audioLayer,
+    runOverrideTtsModelTier: run.creationOptions?.ttsModelTier,
     runOverrideTargetSeconds: run.creationOptions?.targetDurationSec,
     runOverrideVideoKind: run.creationOptions?.videoKind,
     formatKey: run.creationOptions?.formatKey,

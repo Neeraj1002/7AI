@@ -33,6 +33,7 @@ describe('resolveChannelConfig', () => {
       visualSecondsPerStill: null,
       audioDefaultVoice: DEFAULT_TTS_VOICE,
       audioDefaultMoodTag: null,
+      audioTtsModelTier: null,
       titleGuidance: null,
       packagingGenerateThumbnails: false,
       readerPersona: null,

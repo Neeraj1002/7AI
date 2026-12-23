@@ -7,7 +7,7 @@ import { NonTransientStageError, TransientStageError } from '../run-pipeline/ret
 import { RunCancelledError } from '../run-pipeline/cancellation-registry';
 import { priceStill, resolveImagePricing } from './registry';
 import { STILL_SIZE_PORTRAIT, STILL_QUALITY_DEFAULT, type StillQuality, type StillSize } from './sizes';
-import { stillCacheKey, stillCachePath, cachedStillExists, fileSha256 } from './cache';
+import { stillCacheKey, stillCachePath, cachedStillExists, fileSha256, adoptSharedStill, publishSharedStill } from './cache';
 import type { GenerateStillsParams, GeneratedStillsResult } from './types';
 import { DATA_DIR } from '../config/paths';
 
@@ -292,19 +292,20 @@ export async function generateStillsViaProvider(
       // Sprint 4 Task 9 (R5.4): a still already paid for (an earlier attempt, a restart) costs nothing.
       const sceneQuality = params.perSceneQuality?.[index] ?? params.quality ?? STILL_QUALITY_DEFAULT;
       const repairNonce = params.repairNonces?.[index];
-      const cachePath = params.cacheDir
-        ? stillCachePath(
-            params.cacheDir,
-            stillCacheKey({
-              model: params.model,
-              size,
-              quality: sceneQuality,
-              prompt,
-              ...(referenceImageSha256 && { referenceImageSha256 }),
-              ...(repairNonce && { repairNonce }),
-            }),
-          )
-        : undefined;
+      const cacheKey = stillCacheKey({
+        model: params.model,
+        size,
+        quality: sceneQuality,
+        prompt,
+        ...(referenceImageSha256 && { referenceImageSha256 }),
+        ...(repairNonce && { repairNonce }),
+      });
+      const cachePath = params.cacheDir ? stillCachePath(params.cacheDir, cacheKey) : undefined;
+      // P4-T4: shared cross-run cache — never for a repair (repairNonce) prompt.
+      const sharedPath = params.sharedCacheDir && !repairNonce ? stillCachePath(params.sharedCacheDir, cacheKey) : undefined;
+      if (cachePath && sharedPath && !(await cachedStillExists(cachePath))) {
+        await adoptSharedStill(sharedPath, cachePath);
+      }
       if (cachePath && (await cachedStillExists(cachePath)) &&
         (!params.validateCachedStill || await params.validateCachedStill(cachePath))) {
         imagePaths.push(cachePath);
@@ -373,6 +374,7 @@ export async function generateStillsViaProvider(
       if (ref?.continuityGroup && (!anchorByGroup.has(ref.continuityGroup) || ref.isAnchor)) {
         anchorByGroup.set(ref.continuityGroup, { imagePath, sha256: await fileSha256(imagePath) });
       }
+      if (sharedPath && cachePath) await publishSharedStill(cachePath, sharedPath);
       imagePaths.push(imagePath);
       promptIndexes.push(index);
       const stillCostUsd = priceStill(pricing, response.usage);

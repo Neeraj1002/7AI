@@ -1,3 +1,4 @@
+import { sharedStillsCacheDir } from '../src/ai-visuals/cache';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { EditorialCardSpec } from '../src/editorial-cards';
@@ -116,6 +117,10 @@ type CliOptions = {
   renderer?: 'ffmpeg' | 'remotion';
   visualSkin?: VisualSkinKey;
   ttsProvider?: 'openai' | 'elevenlabs';
+  // P4-T4 (AC1): ElevenLabs TTS model tier override (flash = eleven_flash_v2_5, multilingual = eleven_multilingual_v2).
+  ttsTier?: 'flash' | 'multilingual';
+  // P4-T4 (AC3): opt out of the cross-run shared still cache (forces fresh paid stills for every beat).
+  noSharedCache?: boolean;
   renderOnly: boolean;
   repairExisting: boolean;
   verdictFrom?: string;
@@ -361,6 +366,18 @@ function parseCliArgs(argv: string[]): CliOptions {
       i += 1;
       continue;
     }
+    if (arg === '--tts-tier') {
+      if (next !== 'flash' && next !== 'multilingual') {
+        throw new Error(`Invalid --tts-tier "${next}". Expected: flash | multilingual`);
+      }
+      opts.ttsTier = next;
+      i += 1;
+      continue;
+    }
+    if (arg === '--no-shared-cache') {
+      opts.noSharedCache = true;
+      continue;
+    }
     if (arg === '--brief') {
       if (!next) throw new Error('--brief requires a value (e.g., B1, B2, B3, or path)');
       opts.brief = next;
@@ -467,6 +484,8 @@ Options:
   --renderer <engine>    Video render backend: ffmpeg | remotion (default: ffmpeg, or remotion with --render-only)
   --visual-skin <key>    Visual skin override: warm-drafting-plate | blueprint-force-slate | halftone-editorial | noir-dossier | playful-papercraft
   --tts-provider <name>  Narration provider: openai | elevenlabs (default: elevenlabs if ELEVENLABS_API_KEY is set, else openai)
+  --tts-tier <tier>      ElevenLabs model tier: flash ($0.09/1k chars) | multilingual ($0.18/1k chars) (default: channel profile, else multilingual)
+  --no-shared-cache      Do not reuse or publish stills in the cross-run shared cache
   --render-only          Zero-API-spend replay: re-render saved narration, stills, and plan from --manifest
   --burn-captions        Optional burnt-in captions overlay (Remotion renderer only)
   --no-repair            Disable automatic bounded surgical repair loop after video_review
@@ -1821,6 +1840,7 @@ async function run(): Promise<void> {
       cameraIntent?: string;
       transitionOut?: string;
       focalBox?: { x0: number; y0: number; x1: number; y1: number };
+      videoCropOverride?: { scale: number; anchorX: number; anchorY: number };
       cardSpec?: Record<string, unknown>;
       motionDiagram?: Record<string, unknown>;
       detailLoupe?: Record<string, unknown>;
@@ -1865,8 +1885,13 @@ async function run(): Promise<void> {
       ttsProvider: 'openai' | 'elevenlabs';
       transcriptionProvider: 'openai' | 'elevenlabs';
       voice: string;
+      ttsModelTier?: 'flash' | 'multilingual';
     } | undefined;
     let sourceAudioWorkDir: string | undefined;
+    // P4-T4: TTS tier (CLI > channel profile > registry default) and the cross-run shared still cache.
+    const selectedTtsTier: 'flash' | 'multilingual' | undefined =
+      opts.ttsTier ?? config.audioTtsModelTier ?? undefined;
+    const sharedStillsDir = opts.noSharedCache || opts.stub ? undefined : sharedStillsCacheDir(opts.channelId);
     let renderPathBRef:
       | ((input: {
           renderOnlyMode: boolean;
@@ -2186,6 +2211,8 @@ async function run(): Promise<void> {
                 }
               : {}),
             ...(beat.focalBox && { focalBox: beat.focalBox }),
+            ...((visualKind === 'video-clip' || visualKind === 'stock-clip') &&
+              beat.videoCropOverride && { videoCropOverride: beat.videoCropOverride }),
             move: cameraIntentToFramingMove(item.cameraIntentOverride ?? beat.cameraIntent, beat.focalBox),
             ...(card && { editorialCard: card, cardCompositeMode: compositeMode }),
             ...(diagram && {
@@ -2708,6 +2735,7 @@ async function run(): Promise<void> {
               ttsProvider: selectedTtsProvider,
               transcriptionProvider: selectedTranscriptionProvider,
               voice: config.audioDefaultVoice,
+              ...(selectedTtsTier && { ttsModelTier: selectedTtsTier }),
             };
             summary.outputMp4Path = existingMp4Path;
             checkpoint.video = {
@@ -3003,6 +3031,7 @@ async function run(): Promise<void> {
           presetKey: config.direction.presetKey,
           ttsProvider: audioPlan.ttsProvider,
           transcriptionProvider: audioPlan.transcriptionProvider,
+          ...(selectedTtsTier && { ttsModelTier: selectedTtsTier }),
           passChunkContext: true,
           allowOpenAiFallback: true,
           chapterDirections: audioPlan.chapters.map((c) => ({
@@ -3041,9 +3070,13 @@ async function run(): Promise<void> {
           narration.words,
           narration.durationSeconds,
         );
+        console.log(
+          `[benchmark] narration alignment: ${narration.nativeAlignedChunks ?? 0} chunk(s) ElevenLabs-native ($0), ${narration.sttAlignedChunks ?? 0} chunk(s) via STT; tier=${selectedTtsTier ?? 'default'}`,
+        );
         const assetRes = await resolveAssetsForVisualPlan(bible as never, {
           stub: opts.stub,
           maxRunCostUsd: opts.maxUsd,
+          ...(sharedStillsDir && { sharedStillsCacheDir: sharedStillsDir }),
           priorSpentUsd: sumCostBreakdown(costBreakdown),
           onSpend: async (deltaUsd, kind) => {
             if (opts.stub) return;
@@ -3093,6 +3126,7 @@ async function run(): Promise<void> {
           ttsProvider: audioPlan.ttsProvider === 'elevenlabs' ? 'elevenlabs' : 'openai',
           transcriptionProvider: audioPlan.transcriptionProvider === 'elevenlabs' ? 'elevenlabs' : 'openai',
           voice: audioPlan.voice,
+          ...(selectedTtsTier && { ttsModelTier: selectedTtsTier }),
         };
 
         await renderPathBFromAssets({
@@ -3442,6 +3476,7 @@ async function run(): Promise<void> {
               presetKey: config.direction.presetKey,
               ttsProvider: audioCtx.ttsProvider,
               transcriptionProvider: audioCtx.transcriptionProvider,
+              ...(audioCtx.ttsModelTier && { ttsModelTier: audioCtx.ttsModelTier }),
               audioWorkDir: sourceAudioWorkDir ?? path.join(runDir, 'work', 'narration'),
               audioOutputPath: path.join(runDir, 'work', 'narration-repair.mp3'),
               assetRouterOptions: {

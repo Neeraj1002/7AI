@@ -24,6 +24,10 @@ export type GenerateStillsParams = {
   // Sprint 4 Task 9 (R5.4): when set, a still whose (model, size, quality, prompt) hash is already
   // in this folder is reused at no cost, and each new still is written here as it is paid for.
   cacheDir?: string;
+  // P4-T4: optional cross-run, content-addressed still cache (same keys as cacheDir). On a per-run miss a
+  // still found here is copied into cacheDir at $0.00; each newly paid still is published here too. Never
+  // read or written for a prompt that carries a repairNonce (a repair must regenerate, never reuse).
+  sharedCacheDir?: string;
   // Task 5 visual repair may require full decode/dimension validation before
   // reusing an existing cached image. Other call sites retain legacy behavior.
   validateCachedStill?: (filePath: string) => Promise<boolean>;

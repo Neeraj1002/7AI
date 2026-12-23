@@ -30,6 +30,12 @@ export type VoiceConfig = {
   allowFallbackToOpenAi?: boolean;
 };
 
+export type TranscriptSegment = {
+  text: string;
+  startMs: number;
+  endMs: number;
+};
+
 export type SynthesizeSpeechResult = {
   audioPath: string;
   characterCount: number;
@@ -39,13 +45,17 @@ export type SynthesizeSpeechResult = {
   costBasis?: 'duration' | 'characters';
   provider?: MediaProvider;
   model?: string;
+  // P4-T4: word timings the TTS provider returned with the audio itself (ElevenLabs /with-timestamps),
+  // relative to the RAW audio at `audioPath`. Present only when they passed coverage validation; callers
+  // that re-process the audio (silence trim) must remap them before use. Absent -> transcribe as before.
+  wordTimestamps?: TranscriptSegment[];
+  alignmentSource?: 'elevenlabs-native';
 };
 
-export type TranscriptSegment = {
-  text: string;
-  startMs: number;
-  endMs: number;
-};
+// P4-T4: ElevenLabs TTS model tier. 'multilingual' = eleven_multilingual_v2 (studio quality, the default);
+// 'flash' = eleven_flash_v2_5 (half the credit cost, lower latency).
+export const TTS_MODEL_TIERS = ['multilingual', 'flash'] as const;
+export type TtsModelTier = (typeof TTS_MODEL_TIERS)[number];
 
 export type TranscribeResult = {
   segments: TranscriptSegment[];

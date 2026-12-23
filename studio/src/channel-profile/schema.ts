@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { TTS_VOICE_KEYS } from '../media';
+import { SELECTABLE_VOICE_KEYS, TTS_MODEL_TIERS } from '../media';
 import { VISUAL_SOURCES, AUDIO_LAYERS } from '../agents/video-generation/plan';
 import { findFormat } from '../formats/manifest';
 import { DIRECTION_PRESET_KEYS } from '../channel-direction/presets';
@@ -60,8 +60,11 @@ export const ChannelProfileStoryTestsSchema = z
 
 export const ChannelProfileAudioSchema = z
   .object({
-    defaultVoice: z.enum(TTS_VOICE_KEYS).optional(),
+    // P4-T4 (r2): an OpenAI catalog id (unchanged) or a curated ElevenLabs preset (`el-*`).
+    defaultVoice: z.enum(SELECTABLE_VOICE_KEYS).optional(),
     defaultMoodTag: z.enum(AUDIO_LAYERS).optional(),
+    // P4-T4: ElevenLabs TTS tier; unset = 'multilingual' (studio quality). 'flash' halves narration credits.
+    ttsModelTier: z.enum(TTS_MODEL_TIERS).optional(),
   })
   .strict();
 

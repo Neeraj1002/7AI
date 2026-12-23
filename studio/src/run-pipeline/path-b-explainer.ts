@@ -21,6 +21,7 @@ import { insertReviewLog, listReviewLogsForRun, updateReviewLogRationale } from 
 import { insertUsageEvent } from '../models/repositories/usage-event.repository';
 import { getObjectText, isR2Configured, uploadToR2 } from '../storage/r2-client';
 import { resolveAiVisualsPurpose } from '../ai-visuals';
+import { sharedStillsCacheDir } from '../ai-visuals/cache';
 import { pickAudioBedTracks, type MoodTag } from '../audio-bed';
 import { resolveCardCompositeMode, type EditorialCardSpec } from '../editorial-cards';
 import {
@@ -1370,6 +1371,8 @@ async function buildAndRenderFromBible(params: {
           }
         : {}),
       ...(beat.focalBox && { focalBox: beat.focalBox }),
+      ...((visualKind === 'video-clip' || visualKind === 'stock-clip') &&
+        beat.videoCropOverride && { videoCropOverride: beat.videoCropOverride }),
       move: cameraIntentToFramingMove(item.cameraIntentOverride ?? beat.cameraIntent, beat.focalBox),
       ...(card && { editorialCard: card, cardCompositeMode: compositeMode }),
       ...(visualKind === 'motion-diagram' &&
@@ -1712,7 +1715,12 @@ export async function runPathBVideoGenerationStage(runId: string): Promise<Pipel
     const runDir = path.join(DATA_DIR, 'videos', runId);
     const narrationAudioPath = path.join(runDir, `${attemptNumber}.narration.mp3`);
     const narrationWorkDir = path.join(runDir, 'narration-work');
-    const resolvedTtsModel = resolveMediaPurpose('tts', audioPlan.voice, audioPlan.ttsProvider).model;
+    const resolvedTtsModel = resolveMediaPurpose(
+      'tts',
+      audioPlan.voice,
+      audioPlan.ttsProvider,
+      config.audioTtsModelTier,
+    ).model;
     const resolvedSttModel = resolveMediaPurpose('transcription', audioPlan.voice, audioPlan.transcriptionProvider).model;
 
     const narration = await narrateChapters({
@@ -1721,6 +1729,7 @@ export async function runPathBVideoGenerationStage(runId: string): Promise<Pipel
       presetKey: config.direction.presetKey,
       direction: config.direction.parts.persona,
       ttsProvider: audioPlan.ttsProvider,
+      ttsModelTier: config.audioTtsModelTier,
       transcriptionProvider: audioPlan.transcriptionProvider,
       chapterDirections: audioPlan.chapters.map((ch) => ({
         direction: ch.deliveryCue,
@@ -1780,6 +1789,8 @@ export async function runPathBVideoGenerationStage(runId: string): Promise<Pipel
       priorSpentUsd,
       videoCacheDir: path.join(runDir, 'video-clips'),
       stillsCacheDir: path.join(runDir, 'stills'),
+      // P4-T4 (AC3): identical (prompt, model, size, quality, refs) stills are reused across this channel's runs.
+      sharedStillsCacheDir: sharedStillsCacheDir(run.channelId),
       signal,
       onProgress: (p) => {
         void emitHeartbeat(stage.id, { phase: `asset_${p.stage}`, done: p.done, total: p.total }).catch(() => undefined);
@@ -2135,6 +2146,7 @@ export async function runPathBVideoReviewStage(runId: string): Promise<PipelineR
           chapters: gate1Out.chapters,
           chapterTimings,
           voice: config.audioDefaultVoice,
+          ttsModelTier: config.audioTtsModelTier ?? undefined,
           presetKey: config.direction.presetKey,
           audioWorkDir: path.join(runDir, 'narration-work'),
         },

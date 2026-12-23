@@ -1,4 +1,4 @@
-import type { MediaProvider, MediaPurpose } from './types';
+import type { MediaProvider, MediaPurpose, TtsModelTier } from './types';
 import { VOICE_CATALOG, type VoiceCatalogEntry } from './voice-catalog.config';
 
 export type RegistryEntry = {
@@ -60,6 +60,32 @@ const OPENAI_TO_ELEVENLABS_VOICE_MAP: Record<string, string> = {
 };
 
 export const DEFAULT_ELEVENLABS_VOICE_ID = 'nPczCjzI2devNBz1zQrb';
+
+// P4-T4: one owner for "which ElevenLabs model does a tier speak with". Unset -> multilingual (unchanged default).
+export const ELEVENLABS_TTS_MODEL_BY_TIER: Record<TtsModelTier, string> = {
+  multilingual: ELEVENLABS_TTS_MODEL,
+  flash: ELEVENLABS_TTS_FLASH_MODEL,
+};
+
+export function resolveElevenLabsTtsModel(tier?: TtsModelTier | null): string {
+  return ELEVENLABS_TTS_MODEL_BY_TIER[tier ?? 'multilingual'] ?? ELEVENLABS_TTS_MODEL;
+}
+
+// P4-T4: an ElevenLabs catalog voice chosen in the app must still speak when a run falls back to OpenAI
+// (no ELEVENLABS_API_KEY, or an explicit OpenAI fallback). The inverse of OPENAI_TO_ELEVENLABS_VOICE_MAP's
+// primary pairings above, so a voice keeps its register (deep male -> deep male, calm female -> calm female).
+const ELEVENLABS_PRESET_TO_OPENAI_VOICE: Record<string, string> = {
+  'el-brian': 'cedar',
+  'el-george': 'ballad',
+  'el-daniel': 'onyx',
+  'el-chris': 'ash',
+  'el-alice': 'sage',
+  'el-rachel': 'marin',
+};
+
+export function openAiVoiceForElevenLabsPreset(voice: string | null | undefined): string | undefined {
+  return voice ? ELEVENLABS_PRESET_TO_OPENAI_VOICE[voice] : undefined;
+}
 
 export function isRawElevenLabsVoiceId(voice: string | null | undefined): boolean {
   if (!voice) return false;
@@ -163,10 +189,11 @@ export function resolveMediaPurpose(
   purpose: MediaPurpose,
   voiceOrProvider?: string | null,
   explicitProvider?: MediaProvider,
+  ttsModelTier?: TtsModelTier | null,
 ): RegistryEntry {
   if (purpose === 'tts') {
     if (explicitProvider === 'elevenlabs' || (explicitProvider === undefined && isRawElevenLabsVoiceId(voiceOrProvider))) {
-      return { provider: 'elevenlabs', model: ELEVENLABS_TTS_MODEL };
+      return { provider: 'elevenlabs', model: resolveElevenLabsTtsModel(ttsModelTier) };
     }
     if (voiceOrProvider && NEWER_VOICES.has(providerVoiceFor(voiceOrProvider))) {
       return { provider: 'openai', model: TTS_NEWER_MODEL };
@@ -250,18 +277,32 @@ export type TtsVoice = string;
 // hand-maintains its own copy.
 export const TTS_VOICE_KEYS = Object.keys(TTS_VOICES) as [TtsVoice, ...TtsVoice[]];
 
+// P4-T4 (r2): every voice id a channel or run may store — the OpenAI catalog ids (unchanged, so every stored
+// setting still validates) plus the curated ElevenLabs presets (`el-*`). Which ones the app OFFERS depends on
+// whether the server has an ElevenLabs key (options.list); which ones the API ACCEPTS is this full list.
+export const SELECTABLE_VOICE_KEYS = [
+  ...TTS_VOICE_KEYS,
+  ...ELEVENLABS_VOICE_CATALOG.map((v) => v.id).filter((id) => !(id in TTS_VOICES)),
+] as [TtsVoice, ...TtsVoice[]];
+
 export const DEFAULT_TTS_VOICE: TtsVoice = 'alloy';
 
 // The spoken-style direction a catalog voice is sent with, or null (only the newer model takes one).
 export function voiceDirection(voice: string | null | undefined): string | null {
-  return (voice && TTS_VOICES[voice]?.defaultDirection) || null;
+  const id = voice ? (TTS_VOICES[voice] ? voice : openAiVoiceForElevenLabsPreset(voice)) : undefined;
+  return (id && TTS_VOICES[id]?.defaultDirection) || null;
 }
 
-// What the provider is asked to speak for a catalog id (an unknown id passes through unchanged).
+// What the provider is asked to speak for a catalog id (an unknown id passes through unchanged; an `el-*`
+// preset speaking through OpenAI uses its paired OpenAI voice).
 export function providerVoiceFor(voice: string): string;
 export function providerVoiceFor(voice: string | null | undefined): string | undefined;
 export function providerVoiceFor(voice: string | null | undefined): string | undefined {
-  return voice ? TTS_VOICES[voice]?.providerVoiceId ?? voice : undefined;
+  if (!voice) return undefined;
+  const direct = TTS_VOICES[voice]?.providerVoiceId;
+  if (direct) return direct;
+  const paired = openAiVoiceForElevenLabsPreset(voice);
+  return paired ? (TTS_VOICES[paired]?.providerVoiceId ?? paired) : voice;
 }
 
 export function resolveVoice(params: { overrideVoice?: string | null; channelDefaultVoice?: string | null }): string {

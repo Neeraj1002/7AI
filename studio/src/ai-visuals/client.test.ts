@@ -396,3 +396,65 @@ describe('tiered scene quality routing (Sprint 9 Task 9.5)', () => {
     expect(longQualities.filter((q) => q === 'medium')).toHaveLength(MAX_HERO_STILLS_LONG);
   });
 });
+
+describe('shared cross-run still cache (P4-T4)', () => {
+  beforeEach(() => {
+    imagesGenerateMock.mockReset();
+    imagesGenerateMock.mockResolvedValue({ data: [{ b64_json: Buffer.from('fresh png').toString('base64') }] });
+  });
+
+  it('a second run reuses a still the first run paid for, at $0.00 and with no provider call', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'shared-stills-'));
+    const shared = path.join(root, 'shared');
+    try {
+      const first = await generateStillsViaProvider({
+        scenePrompts: ['canal lock gate, side elevation'],
+        model: 'gpt-image-1.5',
+        cacheDir: path.join(root, 'run-a'),
+        sharedCacheDir: shared,
+      });
+      expect(imagesGenerateMock).toHaveBeenCalledTimes(1);
+      expect(Number(first.costUsd)).toBeGreaterThan(0);
+
+      const second = await generateStillsViaProvider({
+        scenePrompts: ['canal lock gate, side elevation'],
+        model: 'gpt-image-1.5',
+        cacheDir: path.join(root, 'run-b'),
+        sharedCacheDir: shared,
+      });
+      expect(imagesGenerateMock).toHaveBeenCalledTimes(1);
+      expect(Number(second.costUsd)).toBe(0);
+      expect(second.cachedCount).toBe(1);
+      // The adopted copy lives in run B's own cache, not as a pointer into the shared folder.
+      expect(second.imagePaths[0].startsWith(path.join(root, 'run-b'))).toBe(true);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('a repair (repairNonce) prompt never reads from, nor publishes to, the shared cache', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'shared-stills-repair-'));
+    const shared = path.join(root, 'shared');
+    try {
+      await generateStillsViaProvider({
+        scenePrompts: ['dam crest at dusk'],
+        model: 'gpt-image-1.5',
+        cacheDir: path.join(root, 'run-a'),
+        sharedCacheDir: shared,
+      });
+      const sharedBefore = await fs.readdir(shared);
+      await generateStillsViaProvider({
+        scenePrompts: ['dam crest at dusk'],
+        model: 'gpt-image-1.5',
+        cacheDir: path.join(root, 'run-b'),
+        sharedCacheDir: shared,
+        repairNonces: ['nonce-1'],
+      });
+      // Regenerated (2 provider calls in total), and the repaired frame was not published for reuse.
+      expect(imagesGenerateMock).toHaveBeenCalledTimes(2);
+      expect(await fs.readdir(shared)).toEqual(sharedBefore);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});

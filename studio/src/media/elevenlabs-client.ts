@@ -191,6 +191,107 @@ export function validateAndNormalizeWordTimestamps(
   return normalized;
 }
 
+// P4-T4: ElevenLabs `/with-timestamps` character alignment. Every field is optional on purpose: a missing or
+// malformed array makes the converter return null, and the caller transcribes instead (Scribe fallback).
+export type ElevenLabsCharacterAlignment = {
+  characters?: unknown;
+  character_start_times_seconds?: unknown;
+  character_end_times_seconds?: unknown;
+};
+
+// Share of the text's spoken words that must come back with timings before native alignment is trusted.
+export const NATIVE_ALIGNMENT_MIN_WORD_COVERAGE = 0.98;
+
+const HAS_SPOKEN_CHAR_RE = /[\p{L}\p{N}]/u;
+
+/** The words a TTS request will speak: whitespace-separated tokens carrying at least one letter or digit. */
+export function countSpokenWords(text: string): number {
+  return text
+    .split(/\s+/)
+    .filter((t) => HAS_SPOKEN_CHAR_RE.test(t)).length;
+}
+
+/**
+ * Converts ElevenLabs character-level alignment into word timestamps (ms, relative to the returned audio).
+ * A word is a maximal run of non-whitespace characters; punctuation stays attached to its word (as Scribe
+ * returns it) and a hyphenated number ("twenty-five") stays one word. Tokens with no letter/digit (a lone
+ * dash or ellipsis) carry no speech and are dropped. Returns null when the arrays are missing, of unequal
+ * length, or carry non-finite times, so the caller can fall back to transcription.
+ */
+export function elevenlabsAlignmentToWordSegments(
+  alignment: ElevenLabsCharacterAlignment | null | undefined,
+): TranscriptSegment[] | null {
+  if (!alignment) return null;
+  const chars = alignment.characters;
+  const starts = alignment.character_start_times_seconds;
+  const ends = alignment.character_end_times_seconds;
+  if (!Array.isArray(chars) || !Array.isArray(starts) || !Array.isArray(ends)) return null;
+  if (chars.length === 0 || chars.length !== starts.length || chars.length !== ends.length) return null;
+
+  const words: TranscriptSegment[] = [];
+  let text = '';
+  let startSec: number | undefined;
+  let endSec: number | undefined;
+  const flush = () => {
+    if (text && HAS_SPOKEN_CHAR_RE.test(text) && startSec !== undefined && endSec !== undefined) {
+      words.push({ text, startMs: startSec * 1000, endMs: Math.max(startSec, endSec) * 1000 });
+    }
+    text = '';
+    startSec = undefined;
+    endSec = undefined;
+  };
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i];
+    const s = Number(starts[i]);
+    const e = Number(ends[i]);
+    if (typeof ch !== 'string' || !Number.isFinite(s) || !Number.isFinite(e)) return null;
+    if (/^\s*$/.test(ch)) {
+      flush();
+      continue;
+    }
+    if (startSec === undefined) startSec = s;
+    endSec = e;
+    text += ch;
+  }
+  flush();
+  return words;
+}
+
+/**
+ * Native alignment is trusted only when it times (almost) every spoken word of the requested text and stays
+ * inside the audio. Returns validated, normalized segments, or null (caller transcribes instead).
+ */
+export function validateNativeWordAlignment(params: {
+  requestText: string;
+  segments: TranscriptSegment[] | null;
+  audioDurationSeconds?: number;
+}): TranscriptSegment[] | null {
+  if (!params.segments || params.segments.length === 0) return null;
+  const expected = countSpokenWords(params.requestText);
+  if (expected === 0) return null;
+  const coverage = params.segments.length / expected;
+  if (coverage < NATIVE_ALIGNMENT_MIN_WORD_COVERAGE || coverage > 1 + (1 - NATIVE_ALIGNMENT_MIN_WORD_COVERAGE)) {
+    return null;
+  }
+  const dur = params.audioDurationSeconds;
+  if (dur !== undefined && Number.isFinite(dur) && dur > 0) {
+    const lastEndMs = params.segments[params.segments.length - 1].endMs;
+    if (lastEndMs > dur * 1000 + 250) return null;
+  }
+  try {
+    const normalized = validateAndNormalizeWordTimestamps(params.segments, dur);
+    return normalized.length > 0 ? normalized : null;
+  } catch {
+    return null;
+  }
+}
+
+type ElevenLabsWithTimestampsResponse = {
+  audio_base64?: unknown;
+  alignment?: ElevenLabsCharacterAlignment | null;
+  normalized_alignment?: ElevenLabsCharacterAlignment | null;
+};
+
 function buildElevenLabsVoiceSettingsPayload(settings?: ElevenLabsVoiceSettings): Record<string, unknown> | undefined {
   if (!settings) return undefined;
   const out: Record<string, unknown> = {};
@@ -232,16 +333,17 @@ export async function synthesizeElevenLabsSpeech(
     ...(params.seed !== undefined && Number.isInteger(params.seed) ? { seed: params.seed } : {}),
   };
 
+  // P4-T4: one call returns the audio AND its character alignment, so a clean run needs no Scribe pass.
   let res: Response;
   try {
     res = await fetchFn(
-      `${ELEVENLABS_API_BASE}/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`,
+      `${ELEVENLABS_API_BASE}/text-to-speech/${encodeURIComponent(voiceId)}/with-timestamps?output_format=mp3_44100_128`,
       {
         method: 'POST',
         headers: {
           'xi-api-key': apiKey,
           'Content-Type': 'application/json',
-          Accept: 'audio/mpeg',
+          Accept: 'application/json',
         },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -259,7 +361,18 @@ export async function synthesizeElevenLabsSpeech(
     throw mapElevenLabsHttpError(res.status, errText, { provider: 'elevenlabs', model, voiceId });
   }
 
-  const audioBuffer = Buffer.from(await res.arrayBuffer());
+  let payload: ElevenLabsWithTimestampsResponse;
+  try {
+    payload = (await res.json()) as ElevenLabsWithTimestampsResponse;
+  } catch (error) {
+    throw new NonTransientStageError('ElevenLabs TTS /with-timestamps returned a non-JSON body', error, {
+      provider: 'elevenlabs',
+      model,
+      voiceId,
+    });
+  }
+  const audioBuffer =
+    typeof payload.audio_base64 === 'string' ? Buffer.from(payload.audio_base64, 'base64') : Buffer.alloc(0);
   if (audioBuffer.length === 0) {
     throw new NonTransientStageError('ElevenLabs TTS returned an empty audio buffer', undefined, {
       provider: 'elevenlabs',
@@ -275,6 +388,28 @@ export async function synthesizeElevenLabsSpeech(
   const pricing = resolveTtsPricing(model);
   const costUsd = (characterCount * pricing.perCharacterUsd).toFixed(6);
 
+  // `alignment` follows the text we sent (so word text matches the script); `normalized_alignment` follows the
+  // provider's normalized text and is used only when `alignment` is absent. Either failing validation -> no
+  // native timings, and the caller transcribes (Scribe) exactly as before.
+  let audioDurationSeconds: number | undefined;
+  try {
+    audioDurationSeconds = await probeAudioSeconds(audioPath);
+  } catch {
+    audioDurationSeconds = undefined;
+  }
+  const wordTimestamps =
+    validateNativeWordAlignment({
+      requestText: params.text,
+      segments: elevenlabsAlignmentToWordSegments(payload.alignment),
+      audioDurationSeconds,
+    }) ??
+    validateNativeWordAlignment({
+      requestText: params.text,
+      segments: elevenlabsAlignmentToWordSegments(payload.normalized_alignment),
+      audioDurationSeconds,
+    }) ??
+    undefined;
+
   return {
     audioPath,
     characterCount,
@@ -282,6 +417,7 @@ export async function synthesizeElevenLabsSpeech(
     costBasis: 'characters',
     provider: 'elevenlabs',
     model,
+    ...(wordTimestamps && { wordTimestamps, alignmentSource: 'elevenlabs-native' as const }),
   };
 }
 

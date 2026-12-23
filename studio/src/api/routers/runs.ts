@@ -51,7 +51,7 @@ import {
   recordManualRetry,
   retryTargetStage,
 } from '../../run-pipeline/manual-retries';
-import { TTS_VOICE_KEYS, assertSupportedVoice } from '../../media';
+import { SELECTABLE_VOICE_KEYS, TTS_MODEL_TIERS, assertSupportedVoice } from '../../media';
 import { VISUAL_SOURCES, AUDIO_LAYERS } from '../../agents/video-generation/plan';
 import { PrivacyStatusSchema, type PrivacyStatus } from '../../agents/publishing';
 import { readPublishingReceipt } from '../../models/repositories/publishing-recovery.repository';
@@ -967,7 +967,7 @@ export const runsRouter = router({
         // edge, not deep in the pipeline). Never passed through
         // parse-brief.ts's LLM call — that's the whole point of this field
         // existing separately from briefText.
-        voice: z.enum(TTS_VOICE_KEYS).optional(),
+        voice: z.enum(SELECTABLE_VOICE_KEYS).optional(),
         // Sprint 2 Task 2 (E2) — same edge-validation posture as voice:
         // rejected here (a structured tRPC input error) if it doesn't match
         // a real visualSource, never passed through as free text for
@@ -977,6 +977,8 @@ export const runsRouter = router({
         // voice/visualSource: rejected here if it doesn't match a real mood
         // tag (or "none"), never passed through as free text.
         audioLayer: z.enum(AUDIO_LAYERS).optional(),
+        // P4-T4: ElevenLabs TTS tier for this run (overrides the channel's audio.ttsModelTier).
+        ttsModelTier: z.enum(TTS_MODEL_TIERS).optional(),
         // Sprint 3 Task 9 (R4) — same edge-validation posture as
         // voice/visualSource/audioLayer above.
         // Sprint 4 Task 9 (R1): a Short is 30/45/60; a long video is whole minutes from 120 to 900.
@@ -1052,6 +1054,7 @@ export const runsRouter = router({
           targetSeconds: request.targetSeconds,
           secondsPerStill: request.secondsPerStill,
           presetKey: request.profile?.direction?.preset,
+          ttsModelTier: input.ttsModelTier ?? request.profile?.audio?.ttsModelTier ?? null,
           ...(effectiveVisualSource && { visualSource: effectiveVisualSource }),
         });
         maxCostUsd = input.maxCostUsd ?? estimate.suggestedMaxUsd;
@@ -1095,6 +1098,7 @@ export const runsRouter = router({
         ...(input.voice && { voice: input.voice }),
         ...(input.visualSource && { visualSource: input.visualSource }),
         ...(input.audioLayer && { audioLayer: input.audioLayer }),
+        ...(input.ttsModelTier && { ttsModelTier: input.ttsModelTier }),
         // A long run stores the resolved length (default 600), so every stage reads one value.
         ...((isLong || input.targetDurationSec) && { targetDurationSec: isLong ? request.targetSeconds : input.targetDurationSec }),
         ...(isLong && { videoKind: 'long' as const }),
@@ -1128,7 +1132,13 @@ export const runsRouter = router({
         videoKind: z.enum(['short', 'long']),
         targetDurationSec: z.number().int().optional(),
         visualSource: z.enum(VISUAL_SOURCES).optional(),
-        options: z.object({ secondsPerStill: z.number().min(1).max(10).optional() }).optional(),
+        options: z
+          .object({
+            secondsPerStill: z.number().min(1).max(10).optional(),
+            // P4-T4: lets New Brief price the chosen ElevenLabs tier before the run is created.
+            ttsModelTier: z.enum(TTS_MODEL_TIERS).optional(),
+          })
+          .optional(),
       }),
     )
     .query(async ({ input, ctx }) => {
@@ -1150,6 +1160,7 @@ export const runsRouter = router({
         targetSeconds: request.targetSeconds,
         secondsPerStill: input.options?.secondsPerStill ?? request.secondsPerStill,
         presetKey: request.profile?.direction?.preset,
+        ttsModelTier: input.options?.ttsModelTier ?? request.profile?.audio?.ttsModelTier ?? null,
         ...(effectiveVisualSource && { visualSource: effectiveVisualSource }),
       });
       let remainingWeeklyUsd: number;
@@ -2092,7 +2103,7 @@ export const runsRouter = router({
     .input(
       z.object({
         runId: z.string().uuid(),
-        voice: z.enum(TTS_VOICE_KEYS).optional(),
+        voice: z.enum(SELECTABLE_VOICE_KEYS).optional(),
         audioLayer: z.enum(AUDIO_LAYERS).optional(),
         visualSource: z.enum(VISUAL_SOURCES).optional(),
         privacyStatus: PrivacyStatusSchema.optional(),

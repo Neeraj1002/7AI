@@ -167,3 +167,11 @@ test('P4-T3: retired Path A settings are kept on save, listed, and clearable', (
   assert.deepEqual(retiredSettings({ ...EMPTY_FORM, defaultSource: 'hybrid' }), []);
   assert.deepEqual(buildProfileData(clearRetiredSettings(legacy)).data, {});
 });
+
+test('P4-T4: audio.ttsModelTier round-trips and blank omits it', () => {
+  const form = profileToForm({ audio: { defaultVoice: 'el-george', ttsModelTier: 'flash' } });
+  assert.equal(form.ttsModelTier, 'flash');
+  assert.deepEqual(buildProfileData(form, {}).data.audio, { defaultVoice: 'el-george', ttsModelTier: 'flash' });
+  assert.deepEqual(buildProfileData({ ...form, ttsModelTier: '' }, {}).data.audio, { defaultVoice: 'el-george' });
+  assert.equal(sectionOfField('ttsModelTier'), 'visual');
+});

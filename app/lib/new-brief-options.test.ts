@@ -139,3 +139,25 @@ describe('New brief option lists & defaults', () => {
     });
   });
 });
+
+describe('P4-T4: narration tier in the create payload', () => {
+  const base = {
+    channelId: 'c1',
+    briefText: 'Brief',
+    sources: [],
+    activeKey: null,
+    formats: [],
+    voice: 'el-brian',
+    visual: 'hybrid',
+    music: null,
+    length: 45 as const,
+    minutes: 10,
+    formatLocksLength: false,
+    maxSpendUsd: 6,
+  };
+  it('sends ttsModelTier for a Video only when one is picked, never for a Short', () => {
+    expect(buildCreateRunPayload({ ...base, kind: 'long', ttsModelTier: 'flash' })).toMatchObject({ ttsModelTier: 'flash', voice: 'el-brian' });
+    expect(buildCreateRunPayload({ ...base, kind: 'long', ttsModelTier: null })).not.toHaveProperty('ttsModelTier');
+    expect(buildCreateRunPayload({ ...base, kind: 'short', ttsModelTier: 'flash' })).not.toHaveProperty('ttsModelTier');
+  });
+});

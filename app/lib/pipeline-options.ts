@@ -7,6 +7,7 @@ type CreateInput = inferRouterInputs<AppRouter>['runs']['create'];
 type Voice = NonNullable<CreateInput['voice']>;
 type VisualSource = NonNullable<CreateInput['visualSource']>;
 type AudioLayer = NonNullable<CreateInput['audioLayer']>;
+type TtsModelTier = NonNullable<CreateInput['ttsModelTier']>;
 
 // Typed against the API's own input so a renamed/removed backend value fails
 // typecheck. Verified against studio TTS_VOICES / VISUAL_SOURCES / MOOD_TAGS
@@ -26,6 +27,12 @@ export const VOICES = [
   { value: 'marin', label: 'Marin' },
   { value: 'cedar', label: 'Cedar' },
 ] as const satisfies readonly { value: Voice; label: string }[];
+
+// P4-T4: ElevenLabs narration tiers (offline fallback; options.list carries the live model ids and prices).
+export const TTS_MODEL_TIERS = [
+  { value: 'multilingual', label: 'Studio (Multilingual)' },
+  { value: 'flash', label: 'Balanced (Flash)' },
+] as const satisfies readonly { value: TtsModelTier; label: string }[];
 
 export const VISUAL_SOURCES = [
   { value: 'hybrid', label: 'AI + Motion' },
@@ -63,7 +70,12 @@ export type Option = { value: string; label: string };
 // loading or fails, so a picker is never empty on a cold app or a flaky
 // connection. App-side label overrides win over the server's own labels only
 // for the two lists whose keys read poorly as-is ("ai-stills", "none").
-export function useOptionLists(): { voices: Option[]; visualSources: Option[]; moodTags: Option[] } {
+export function useOptionLists(): {
+  voices: Option[];
+  visualSources: Option[];
+  moodTags: Option[];
+  ttsModelTiers: Option[];
+} {
   const trpc = useTRPC();
   const { data } = useQuery(trpc.options.list.queryOptions());
   return {
@@ -72,5 +84,8 @@ export function useOptionLists(): { voices: Option[]; visualSources: Option[]; m
       ? data.visualSources.map((v) => ({ value: v, label: VISUAL_SOURCE_LABELS[v] ?? titleCase(v) }))
       : [...VISUAL_SOURCES],
     moodTags: data ? data.moodTags.map((v) => ({ value: v, label: MOOD_LABELS[v] ?? titleCase(v) })) : [...MUSIC_MOODS],
+    ttsModelTiers: data
+      ? data.ttsModelTiers.map((t) => ({ value: t.key, label: `${t.label} · $${t.usdPer1kChars.toFixed(2)}/1k chars` }))
+      : [...TTS_MODEL_TIERS],
   };
 }

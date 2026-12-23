@@ -13,6 +13,7 @@ import {
   type ElevenLabsVoiceSettings,
   type MediaProvider,
   type TranscriptSegment,
+  type TtsModelTier,
 } from '../../media';
 import { resolvePairedQuoteVoice, type VoiceGender } from '../../media/voice-catalog.config';
 import { env } from '../../config/env';
@@ -20,6 +21,11 @@ import { execFileWithAbort } from '../../run-pipeline/abort-exec';
 import { NonTransientStageError, TransientStageError } from '../../run-pipeline/retry-with-backoff';
 import type { ScriptChapter } from '../script-generation/long-form';
 import { expandCommaGroupedNumbersForTts } from './spoken-numbers';
+import {
+  computeSilenceTrimEdits,
+  detectSilences,
+  remapNativeWordsThroughSilenceTrim,
+} from './native-alignment-remap';
 
 const execFileAsync = promisify(execFile);
 
@@ -187,6 +193,9 @@ export type LongNarration = {
   transcriptionSeconds: number;
   transcriptionCostUsd: number;
   cachedChunks: number;
+  // P4-T4: freshly synthesized chunks aligned by the TTS provider's own timings vs. by transcription.
+  nativeAlignedChunks?: number;
+  sttAlignedChunks?: number;
 };
 
 export async function probeAudioDurationSeconds(filePath: string): Promise<number> {
@@ -204,7 +213,15 @@ export async function probeAudioDurationSeconds(filePath: string): Promise<numbe
   return seconds;
 }
 
-type CachedChunk = { characterCount: number; ttsCostUsd: number; words: TranscriptSegment[]; transcriptionSeconds: number; transcriptionCostUsd: number };
+type CachedChunk = {
+  characterCount: number;
+  ttsCostUsd: number;
+  words: TranscriptSegment[];
+  transcriptionSeconds: number;
+  transcriptionCostUsd: number;
+  // P4-T4: where the word timings came from ('stt' when absent, for chunks cached before P4-T4).
+  alignmentSource?: 'elevenlabs-native' | 'stt';
+};
 
 // The effective vocal direction is part of the key: editing a voice's direction or preset
 // changes how it sounds, so cached chunks must not be reused.
@@ -361,11 +378,21 @@ async function synthesizeSegmentAudioChunk(params: {
   allowFallbackToOpenAi?: boolean;
   normalizeToTargetLufs?: boolean;
   trimSilence?: boolean;
+  /** P4-T4: explicit TTS model (ElevenLabs tier); defaults to the registry's model for the provider. */
+  ttsModel?: string;
   signal?: AbortSignal;
   onTtsPaid?: (info: { characterCount: number; ttsCostUsd: number }) => Promise<void> | void;
-}): Promise<{ audioPath: string; characterCount: number; ttsCostUsd: number; key: string; cached: boolean }> {
+}): Promise<{
+  audioPath: string;
+  characterCount: number;
+  ttsCostUsd: number;
+  key: string;
+  cached: boolean;
+  /** P4-T4: provider-native word timings remapped onto the processed chunk at `audioPath`, when validated. */
+  nativeWords?: TranscriptSegment[];
+}> {
   const segTts = resolveMediaPurpose('tts', params.voice, params.provider);
-  const segTtsModel = segTts.model;
+  const segTtsModel = params.ttsModel ?? segTts.model;
   const shouldTrim = params.trimSilence !== false;
   const settingsSig = params.voiceSettings ? JSON.stringify(params.voiceSettings) : undefined;
   const extraParts: Array<string | undefined> = [
@@ -386,9 +413,10 @@ async function synthesizeSegmentAudioChunk(params: {
   );
   const audioPath = path.join(params.workDir, `${key}.mp3`);
   const ttsMetaPath = path.join(params.workDir, `${key}.tts.json`);
-  let ttsMeta: { characterCount: number; ttsCostUsd: number } | undefined;
+  type TtsMeta = { characterCount: number; ttsCostUsd: number; nativeWords?: TranscriptSegment[] };
+  let ttsMeta: TtsMeta | undefined;
   try {
-    ttsMeta = JSON.parse(await fs.readFile(ttsMetaPath, 'utf-8')) as { characterCount: number; ttsCostUsd: number };
+    ttsMeta = JSON.parse(await fs.readFile(ttsMetaPath, 'utf-8')) as TtsMeta;
     await fs.access(audioPath);
   } catch {
     ttsMeta = undefined;
@@ -400,14 +428,18 @@ async function synthesizeSegmentAudioChunk(params: {
         voice: params.voice,
         ...(params.direction ? { direction: params.direction } : {}),
         ...(params.provider ? { provider: params.provider } : {}),
+        ...(params.ttsModel ? { model: params.ttsModel } : {}),
         ...(params.voiceSettings ? { voiceSettings: params.voiceSettings } : {}),
         ...(params.previousText ? { previousText: params.previousText } : {}),
         ...(params.nextText ? { nextText: params.nextText } : {}),
         ...(params.allowFallbackToOpenAi ? { allowFallbackToOpenAi: true } : {}),
       }),
     );
+    let processedAs: 'trimmed' | 'normalized' | 'raw' = 'raw';
     if (params.normalizeToTargetLufs !== false) {
+      processedAs = shouldTrim ? 'trimmed' : 'normalized';
       await normalizeSpeechAudio(tts.audioPath, audioPath, params.signal, { trimSilence: shouldTrim }).catch(async () => {
+        processedAs = 'raw';
         await fs.copyFile(tts.audioPath, audioPath);
       });
     } else {
@@ -415,11 +447,71 @@ async function synthesizeSegmentAudioChunk(params: {
     }
     // MEDIA_STUB keeps the spoken text beside its audio; carry it along so the stub transcription still works.
     await fs.copyFile(`${tts.audioPath}.stub-text.txt`, `${audioPath}.stub-text.txt`).catch(() => undefined);
-    ttsMeta = { characterCount: tts.characterCount, ttsCostUsd: Number(tts.costUsd) };
+    const nativeWords = tts.wordTimestamps?.length
+      ? await remapNativeWordsOntoChunk({
+          rawAudioPath: tts.audioPath,
+          processedAudioPath: audioPath,
+          words: tts.wordTimestamps,
+          trimmed: processedAs === 'trimmed',
+        }).catch(() => null)
+      : null;
+    ttsMeta = {
+      characterCount: tts.characterCount,
+      ttsCostUsd: Number(tts.costUsd),
+      ...(nativeWords && { nativeWords }),
+    };
     await fs.writeFile(ttsMetaPath, JSON.stringify(ttsMeta), 'utf-8');
-    await params.onTtsPaid?.(ttsMeta);
+    await params.onTtsPaid?.({ characterCount: ttsMeta.characterCount, ttsCostUsd: ttsMeta.ttsCostUsd });
   }
-  return { audioPath, characterCount: ttsMeta.characterCount, ttsCostUsd: ttsMeta.ttsCostUsd, key, cached };
+  return {
+    audioPath,
+    characterCount: ttsMeta.characterCount,
+    ttsCostUsd: ttsMeta.ttsCostUsd,
+    key,
+    cached,
+    ...(ttsMeta.nativeWords?.length && { nativeWords: ttsMeta.nativeWords }),
+  };
+}
+
+// P4-T4: puts provider-native word timings (raw TTS audio) onto the processed chunk. Untrimmed processing
+// (loudnorm + resample only) keeps the timeline, so only the duration check applies; a silence-trimmed chunk
+// is remapped through the predicted trim edits. Null on any doubt -> the caller transcribes instead.
+async function remapNativeWordsOntoChunk(params: {
+  rawAudioPath: string;
+  processedAudioPath: string;
+  words: TranscriptSegment[];
+  trimmed: boolean;
+}): Promise<TranscriptSegment[] | null> {
+  const processedSec = await probeAudioDurationSeconds(params.processedAudioPath);
+  if (!params.trimmed) {
+    return remapNativeWordsThroughSilenceTrim({
+      words: params.words,
+      edits: [],
+      rawDurationSec: await probeAudioDurationSeconds(params.rawAudioPath),
+      trimmedDurationSec: processedSec,
+    });
+  }
+  const rawSec = await probeAudioDurationSeconds(params.rawAudioPath);
+  const silences = await detectSilences({
+    audioPath: params.rawAudioPath,
+    thresholdDb: TTS_SILENCE_TRIM_THRESHOLD_DB,
+    minSilenceSec: 0.04,
+    rawDurationSec: rawSec,
+  });
+  const edits = computeSilenceTrimEdits({
+    silences,
+    rawDurationSec: rawSec,
+    trimmedDurationSec: processedSec,
+    maxInternalPauseSec: TTS_MAX_INTERNAL_PAUSE_SEC,
+    clampedPauseSec: TTS_CLAMPED_INTERNAL_PAUSE_SEC,
+  });
+  if (!edits) return null;
+  return remapNativeWordsThroughSilenceTrim({
+    words: params.words,
+    edits,
+    rawDurationSec: rawSec,
+    trimmedDurationSec: processedSec,
+  });
 }
 
 export async function synthesizeSegmentedNarration(params: {
@@ -627,8 +719,15 @@ export async function narrateChapters(params: {
   chapterSceneRoles?: ChapterSceneRoleSummary[];
   chapterDirections?: ChapterNarrationDirectionOverride[];
   ttsProvider?: MediaProvider;
+  /** P4-T4: ElevenLabs model tier ('multilingual' default, 'flash' half price). Ignored for OpenAI. */
+  ttsModelTier?: TtsModelTier | null;
   transcriptionProvider?: MediaProvider;
   transcriptionModel?: string;
+  /**
+   * P4-T4: use the TTS provider's own word timings (ElevenLabs /with-timestamps) when they validate, and
+   * transcribe only as the fallback. Default true. Audio-only repair passes false to re-verify by STT.
+   */
+  preferNativeAlignment?: boolean;
   passChunkContext?: boolean;
   allowOpenAiFallback?: boolean;
   // A folder under the run's own video folder; chunk audio and word timings are cached here.
@@ -646,7 +745,15 @@ export async function narrateChapters(params: {
   const words: TranscriptSegment[] = [];
   const pieces: string[] = [];
   const chapterTimings: ChapterTiming[] = [];
-  const totals = { ttsCharacters: 0, ttsCostUsd: 0, transcriptionSeconds: 0, transcriptionCostUsd: 0, cachedChunks: 0 };
+  const totals = {
+    ttsCharacters: 0,
+    ttsCostUsd: 0,
+    transcriptionSeconds: 0,
+    transcriptionCostUsd: 0,
+    cachedChunks: 0,
+    nativeAlignedChunks: 0,
+    sttAlignedChunks: 0,
+  };
   let cursor = 0;
   const spokenChapters = params.chapters.map((c) => expandCommaGroupedNumbersForTts(c.text));
 
@@ -701,7 +808,7 @@ export async function narrateChapters(params: {
     for (let ki = 0; ki < segmentChunks.length; ki += 1) {
       params.signal?.throwIfAborted();
       const { text, speakerRole, voice: segVoice } = segmentChunks[ki];
-      const segTtsModel = resolveMediaPurpose('tts', segVoice, params.ttsProvider).model;
+      const segTtsModel = resolveMediaPurpose('tts', segVoice, params.ttsProvider, params.ttsModelTier).model;
       const previousText = params.passChunkContext
         ? ki > 0
           ? segmentChunks[ki - 1].text
@@ -762,6 +869,7 @@ export async function narrateChapters(params: {
           nextText,
           repairNonce: chOverride?.repairNonce,
           trimSilence: true,
+          ttsModel: segTtsModel,
           allowFallbackToOpenAi: params.allowOpenAiFallback,
           signal: params.signal,
           onTtsPaid: async (ttsMeta) => {
@@ -783,32 +891,51 @@ export async function narrateChapters(params: {
             `Narration for chapter ${ci + 1} ("${chapter.title}") chunk ${ki + 1} is ${(size / 1024 / 1024).toFixed(1)} MB, over the 25 MB transcription limit. Shorten the chapter.`,
           );
         }
-        const asr = await withChunkRetry(`${label} transcription`, () =>
-          transcribe(audioPath, {
-            ...(params.transcriptionProvider ? { provider: params.transcriptionProvider } : {}),
-            ...(params.transcriptionModel ? { model: params.transcriptionModel } : {}),
-            ...(params.allowOpenAiFallback ? { allowFallbackToOpenAi: true } : {}),
-          }),
-        );
-        const validatedWords = validateAndNormalizeWordTimestamps(asr.segments, asr.audioDurationSeconds);
-        meta = {
-          characterCount: ttsChunk.characterCount,
-          ttsCostUsd: ttsChunk.ttsCostUsd,
-          words: validatedWords,
-          transcriptionSeconds: asr.audioDurationSeconds,
-          transcriptionCostUsd: Number(asr.costUsd),
-        };
-        await fs.writeFile(metaPath, JSON.stringify(meta), 'utf-8');
-        totals.transcriptionSeconds += meta.transcriptionSeconds;
-        totals.transcriptionCostUsd += meta.transcriptionCostUsd;
-        await params.onPaid?.({
-          chapterIndex: ci,
-          chunkIndex: ki,
-          ttsCharacters: 0,
-          ttsCostUsd: 0,
-          transcriptionSeconds: meta.transcriptionSeconds,
-          transcriptionCostUsd: meta.transcriptionCostUsd,
-        });
+        const nativeWords = params.preferNativeAlignment !== false ? ttsChunk.nativeWords : undefined;
+        if (nativeWords && nativeWords.length > 0) {
+          // P4-T4: the TTS call already returned validated word timings for this exact chunk audio —
+          // no Scribe call, $0.00 alignment.
+          const chunkSec = await probeAudioDurationSeconds(audioPath);
+          meta = {
+            characterCount: ttsChunk.characterCount,
+            ttsCostUsd: ttsChunk.ttsCostUsd,
+            words: validateAndNormalizeWordTimestamps(nativeWords, chunkSec),
+            transcriptionSeconds: 0,
+            transcriptionCostUsd: 0,
+            alignmentSource: 'elevenlabs-native',
+          };
+          await fs.writeFile(metaPath, JSON.stringify(meta), 'utf-8');
+          totals.nativeAlignedChunks += 1;
+        } else {
+          const asr = await withChunkRetry(`${label} transcription`, () =>
+            transcribe(audioPath, {
+              ...(params.transcriptionProvider ? { provider: params.transcriptionProvider } : {}),
+              ...(params.transcriptionModel ? { model: params.transcriptionModel } : {}),
+              ...(params.allowOpenAiFallback ? { allowFallbackToOpenAi: true } : {}),
+            }),
+          );
+          const validatedWords = validateAndNormalizeWordTimestamps(asr.segments, asr.audioDurationSeconds);
+          meta = {
+            characterCount: ttsChunk.characterCount,
+            ttsCostUsd: ttsChunk.ttsCostUsd,
+            words: validatedWords,
+            transcriptionSeconds: asr.audioDurationSeconds,
+            transcriptionCostUsd: Number(asr.costUsd),
+            alignmentSource: 'stt',
+          };
+          await fs.writeFile(metaPath, JSON.stringify(meta), 'utf-8');
+          totals.transcriptionSeconds += meta.transcriptionSeconds;
+          totals.transcriptionCostUsd += meta.transcriptionCostUsd;
+          totals.sttAlignedChunks += 1;
+          await params.onPaid?.({
+            chapterIndex: ci,
+            chunkIndex: ki,
+            ttsCharacters: 0,
+            ttsCostUsd: 0,
+            transcriptionSeconds: meta.transcriptionSeconds,
+            transcriptionCostUsd: meta.transcriptionCostUsd,
+          });
+        }
       }
 
       const duration = await probeAudioDurationSeconds(audioPath);

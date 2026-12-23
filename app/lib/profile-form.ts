@@ -20,6 +20,7 @@ export type ProfileForm = {
   negativePrompt: string;
   secondsPerStill: string;
   defaultVoice: string; // '' | a voice key
+  ttsModelTier: string; // '' | 'flash' | 'multilingual' (P4-T4: ElevenLabs narration tier)
   defaultMoodTag: string; // '' | a mood tag
   titleGuidance: string;
   descriptionTemplate: string;
@@ -49,6 +50,7 @@ export const EMPTY_FORM: ProfileForm = {
   negativePrompt: '',
   secondsPerStill: '',
   defaultVoice: '',
+  ttsModelTier: '',
   defaultMoodTag: '',
   titleGuidance: '',
   descriptionTemplate: '',
@@ -131,6 +133,7 @@ export function buildProfileData(f: ProfileForm, loaded?: unknown): BuildResult 
 
   const audio: Record<string, unknown> = {};
   put(audio, 'defaultVoice', f.defaultVoice || undefined);
+  put(audio, 'ttsModelTier', f.ttsModelTier || undefined);
   put(audio, 'defaultMoodTag', f.defaultMoodTag || undefined);
 
   const packaging: Record<string, unknown> = {};
@@ -184,6 +187,7 @@ export function profileToForm(raw: unknown): ProfileForm {
     negativePrompt: str(v.negativePrompt),
     secondsPerStill: numStr(v.secondsPerStill),
     defaultVoice: str(a.defaultVoice),
+    ttsModelTier: str(a.ttsModelTier),
     defaultMoodTag: str(a.defaultMoodTag),
     titleGuidance: str(p.titleGuidance),
     descriptionTemplate: str(p.descriptionTemplate),
@@ -211,6 +215,7 @@ const PATH_TO_FIELD: Record<string, ProfileFieldKey> = {
   'visual.negativePrompt': 'negativePrompt',
   'visual.secondsPerStill': 'secondsPerStill',
   'audio.defaultVoice': 'defaultVoice',
+  'audio.ttsModelTier': 'ttsModelTier',
   'audio.defaultMoodTag': 'defaultMoodTag',
   'packaging.titleGuidance': 'titleGuidance',
   'packaging.descriptionTemplate': 'descriptionTemplate',
@@ -271,7 +276,7 @@ export type ProfileSection = 'narrative' | 'visual' | 'packaging' | 'advanced';
 
 const SECTION_FIELDS: Record<ProfileSection, ProfileFieldKey[]> = {
   narrative: ['guide'],
-  visual: ['visualSkin', 'artStyle', 'styleTwist', 'defaultVoice'],
+  visual: ['visualSkin', 'artStyle', 'styleTwist', 'defaultVoice', 'ttsModelTier'],
   packaging: ['categoryId', 'defaultLanguage', 'selfDeclaredMadeForKids', 'generateThumbnails'],
   advanced: [
     'offeredFormatKeys',

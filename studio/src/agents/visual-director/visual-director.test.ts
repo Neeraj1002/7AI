@@ -5,7 +5,15 @@ import { describe, expect, it, vi } from 'vitest';
 import type { callLLM, LLMResponse } from '../../llm';
 import { NonTransientStageError } from '../../run-pipeline/retry-with-backoff';
 import type { ProductionBible } from '../../types/production-bible';
-import { buildStubVisualPlan, planVisualsForBible, splitChapterTextForVisualBatch, splitIntoSemanticClauses } from './index';
+import {
+  buildStubVisualPlan,
+  halveVisualBatchOnCutoff,
+  MAX_WORDS_PER_VISUAL_BATCH,
+  planVisualsForBible,
+  splitChapterTextForVisualBatch,
+  splitIntoSemanticClauses,
+} from './index';
+import { LLMCutOffError } from '../../llm';
 import { buildStoryArchitectSystemPrompt, buildVisualDirectorSystemPrompt } from '../../prompts/system-prompts';
 
 function makeApprovedBible(overrides?: Partial<ProductionBible>): ProductionBible {
@@ -914,9 +922,9 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
     expect(res.visualPlan.beats[1].detailLoupe).toBeUndefined();
   });
 
-  it('splits long 600s chapters (>210 words) at sentence boundaries into rolling ContinuityBible sub-batches', async () => {
+  it('splits chapters longer than one batch (P4-T4: > 480 words) at sentence boundaries into rolling ContinuityBible sub-batches', async () => {
     const longChapterText = Array.from(
-      { length: 24 },
+      { length: 40 },
       (_, idx) => `Sentence ${idx + 1} explains how groundwater pumping lowers clay pore pressure across ten distinct structural layers.`,
     ).join(' ');
     const batches = splitChapterTextForVisualBatch(longChapterText);
@@ -1098,3 +1106,78 @@ describe('VisualDirector clause alignment, ContinuityBible & budget rules', () =
     }
   });
 });
+
+describe('P4-T4 VisualDirector batch consolidation and cut-off halving', () => {
+  const sentence = (i: number) =>
+    `Sentence ${i} traces how the lock chamber fills from culverts beneath the floor of the basin.`;
+  const textOf = (n: number) => Array.from({ length: n }, (_, i) => sentence(i + 1)).join(' ');
+
+  it('keeps a standard 350–450-word 600 s chapter in ONE batch (was ~2–3 at 195 words)', () => {
+    const chapter = textOf(26); // ~416 words
+    expect(chapter.split(/\s+/).length).toBeGreaterThan(350);
+    expect(chapter.split(/\s+/).length).toBeLessThan(MAX_WORDS_PER_VISUAL_BATCH);
+    expect(splitChapterTextForVisualBatch(chapter)).toEqual([chapter]);
+  });
+
+  it('halves a cut-off batch at the sentence boundary nearest its middle, and refuses tiny parts', () => {
+    const halves = halveVisualBatchOnCutoff(textOf(26))!;
+    expect(halves).toHaveLength(2);
+    expect(`${halves[0]} ${halves[1]}`).toBe(textOf(26));
+    expect(Math.abs(halves[0].split(/\s+/).length - halves[1].split(/\s+/).length)).toBeLessThanOrEqual(16);
+    expect(halveVisualBatchOnCutoff('Too short to split. Really.')).toBeNull();
+  });
+
+  it('retries ONLY the cut-off part as two halves and keeps beat ids sequential', async () => {
+    const chapter = textOf(26);
+    const bible = makeApprovedBible({
+      targetSeconds: 600,
+      script: {
+        status: 'approved',
+        sanctionedScriptText: chapter,
+        sanctionedChapters: [{ title: 'Filling the Chamber', text: chapter }],
+        drafts: [],
+      },
+    });
+    const sizes: number[] = [];
+    let call = 0;
+    const mockComplete = vi.fn(async (req: { messages: Array<{ content: string }> }) => {
+      call += 1;
+      const msg = req.messages[0]?.content ?? '';
+      sizes.push(msg.length);
+      const reply = {
+        text: JSON.stringify({
+          continuityBible: { paletteTokens: ['warm-ivory'], eraSetting: 'modern', scaleRules: [], recurringEntities: [] },
+          beats: [
+            {
+              clauseText: `Beat from call ${call}.`,
+              spokenAnchor: `Beat from call ${call}`,
+              estimatedDurationSec: 4,
+              pacingIntent: 'standard',
+              visualStrategy: 'ai-still',
+              cameraIntent: 'push-in',
+              transitionOut: 'cut',
+              focalBox: null,
+              continuityRefs: [],
+              cardSpec: null,
+              motionDiagramSpec: null,
+              stillPrompt: 'Lock chamber cross-section.',
+            },
+          ],
+        }),
+        model: 'claude-sonnet-test',
+        usage: { inputTokens: 50, outputTokens: 50 },
+        stopReason: call === 1 ? 'length' : 'stop',
+        costUsd: '0.005000',
+      } as unknown as LLMResponse;
+      if (call === 1) throw new LLMCutOffError('cut off at maxOutputTokens', {}, reply);
+      return reply;
+    });
+    const res = await planVisualsForBible({ bible, planCacheDir: false }, mockComplete as unknown as typeof callLLM);
+    expect(mockComplete).toHaveBeenCalledTimes(3); // 1 cut-off + 2 halves
+    expect(sizes[1]).toBeLessThan(sizes[0]);
+    expect(res.visualPlan.beats.map((b) => b.beatId)).toEqual(['0:0', '0:1']);
+    // The cut-off call is still recorded for the spend ledger.
+    expect(res.calls).toHaveLength(3);
+  });
+});
+

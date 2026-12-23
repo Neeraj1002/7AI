@@ -104,6 +104,13 @@ export const SceneLayer: React.FC<{
             width: '100%',
             height: '100%',
             objectFit: 'cover',
+            // P4-T4 (AC4): $0 corner-crop recovery; the scene's AbsoluteFill clips the overflow.
+            ...(scene.videoCropOverride && scene.videoCropOverride.scale > 1
+              ? {
+                  transform: `scale(${Math.min(1.25, scene.videoCropOverride.scale)})`,
+                  transformOrigin: `${(scene.videoCropOverride.anchorX * 100).toFixed(1)}% ${(scene.videoCropOverride.anchorY * 100).toFixed(1)}%`,
+                }
+              : {}),
             // Warm editorial harmonize for stock clips so transitions to ivory diagrams feel cohesive
             filter:
               scene.visualKind === 'stock-clip'

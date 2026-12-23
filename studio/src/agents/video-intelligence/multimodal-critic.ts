@@ -38,6 +38,7 @@ import {
 import { runAudioQa, probeVolumeStats, type AudioDefect } from './audio-qa';
 import { runTechnicalEvidenceChecks, type EvidenceSceneMapping } from './evidence';
 import { hardFailureReason, measureQualityMetrics } from './quality-metrics';
+import { auditPreCriticLayoutHygiene } from './pre-critic-hygiene';
 
 const execFileAsync = promisify(execFile);
 
@@ -598,6 +599,39 @@ export async function runMultimodalDeterministicGate(
         detail: clipPacingPassed
           ? `${checkedClips} video-clip scene(s) within 0.70x playback stretch range`
           : clipViolations[0],
+      });
+    }
+  }
+
+  // P4-T4 (AC5): $0 layout hygiene over what was routed to render, before any paid Gemini upload.
+  if (!options.skipRenderSpecChecks && bible.visualPlan && (bible.renderedAssets?.shotAssets?.length ?? 0) > 0) {
+    const hygiene = auditPreCriticLayoutHygiene(bible, { sceneMapping: options.sceneMapping, checkFiles: true });
+    checks.push({ name: 'layout_hygiene', passed: hygiene.passed, detail: hygiene.detail });
+    blockingDefects.push(...hygiene.defects);
+  }
+
+  // P4-T4 (AC5): the render must carry the whole narration (a truncated mux wastes a Critic pass).
+  if (
+    !options.skipRenderSpecChecks &&
+    typeof options.narrationSeconds === 'number' &&
+    options.narrationSeconds > 0 &&
+    durationSec > 0
+  ) {
+    const covers = durationSec + 0.25 >= options.narrationSeconds;
+    checks.push({
+      name: 'narration_duration_sanity',
+      passed: covers,
+      detail: covers
+        ? `Video ${durationSec.toFixed(2)}s covers narration ${options.narrationSeconds.toFixed(2)}s`
+        : `Video ${durationSec.toFixed(2)}s ends before narration ${options.narrationSeconds.toFixed(2)}s`,
+    });
+    if (!covers) {
+      blockingDefects.push({
+        category: 'narration_truncated',
+        severity: 'blocking',
+        repairTarget: 'pacing',
+        timestampSec: Math.max(0, durationSec - 0.5),
+        detail: `Rendered video (${durationSec.toFixed(2)}s) is shorter than its narration (${options.narrationSeconds.toFixed(2)}s).`,
       });
     }
   }

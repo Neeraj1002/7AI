@@ -8,6 +8,8 @@ import {
   generateSfxViaProvider,
   probeSpeechProvider,
   validateAndNormalizeWordTimestamps,
+  countSpokenWords,
+  validateNativeWordAlignment,
 } from './client';
 import { stubSynthesizeSpeech, stubTranscribe, stubGenerateSfx } from './stub';
 import { resolveMediaPurpose } from './registry';
@@ -35,10 +37,16 @@ export type {
   SfxPromptKind,
   SfxGenerateParams,
   SfxGenerateResult,
+  TtsModelTier,
 } from './types';
+export { TTS_MODEL_TIERS } from './types';
 export {
   TTS_VOICES,
   TTS_VOICE_KEYS,
+  SELECTABLE_VOICE_KEYS,
+  ELEVENLABS_TTS_MODEL_BY_TIER,
+  resolveElevenLabsTtsModel,
+  openAiVoiceForElevenLabsPreset,
   DEFAULT_TTS_VOICE,
   ELEVENLABS_VOICE_CATALOG,
   DEFAULT_ELEVENLABS_VOICE_ID,
@@ -69,7 +77,7 @@ export {
 } from './registry';
 export { PRESET_DELIVERY_CUES, resolveNarrationDirection } from './delivery';
 export { probeAudioSeconds, probeAudioLoudnessAndPeak, type AudioLoudnessStats } from './probe';
-export { validateAndNormalizeWordTimestamps };
+export { validateAndNormalizeWordTimestamps, countSpokenWords, validateNativeWordAlignment };
 
 export async function synthesizeSpeech(
   text: string,

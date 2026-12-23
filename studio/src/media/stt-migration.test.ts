@@ -96,7 +96,13 @@ describe('ElevenLabs TTS, Scribe STT, and SHA-256 SFX adapters', () => {
   });
 
   it('sends previous_text, next_text, voice_settings, and resolved voiceId to ElevenLabs TTS', async () => {
-    const fetchFn = vi.fn(async () => new Response(Buffer.from('mp3-audio-payload'), { status: 200 }));
+    const fetchFn = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({ audio_base64: Buffer.from('mp3-audio-payload').toString('base64') }),
+          { status: 200 },
+        ),
+    );
     const res = await synthesizeElevenLabsSpeech(
       {
         text: 'Gravity pulls the clay downward every year.',
@@ -116,7 +122,9 @@ describe('ElevenLabs TTS, Scribe STT, and SHA-256 SFX adapters', () => {
 
     expect(fetchFn).toHaveBeenCalledTimes(1);
     const [url, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toContain(`/text-to-speech/${resolveElevenLabsVoiceId('cedar')}`);
+    expect(url).toContain(`/text-to-speech/${resolveElevenLabsVoiceId('cedar')}/with-timestamps`);
+    // No alignment in the response -> no native timings (caller will transcribe).
+    expect(res.wordTimestamps).toBeUndefined();
     const parsedBody = JSON.parse(String(init.body));
     expect(parsedBody).toMatchObject({
       text: 'Gravity pulls the clay downward every year.',

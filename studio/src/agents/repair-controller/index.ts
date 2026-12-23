@@ -10,7 +10,14 @@ import {
   validateCardLayout,
   type EditorialCardSpec,
 } from '../../editorial-cards';
-import { resolveMediaPurpose, resolveTtsPricing, resolveTranscriptionPricing, type MediaProvider, type TranscriptSegment } from '../../media';
+import {
+  resolveMediaPurpose,
+  resolveTtsPricing,
+  resolveTranscriptionPricing,
+  type MediaProvider,
+  type TranscriptSegment,
+  type TtsModelTier,
+} from '../../media';
 import type {
   CriticRepairTarget,
   MultimodalCriticDefect,
@@ -122,6 +129,8 @@ export type SurgicalRepairConfig = {
   voice?: string;
   presetKey?: string | null;
   ttsProvider?: MediaProvider;
+  /** P4-T4: ElevenLabs TTS tier of the original narration (audio repair must match it). */
+  ttsModelTier?: TtsModelTier | null;
   transcriptionProvider?: MediaProvider;
   chapters?: ScriptChapter[];
   chapterTimings?: RepairChapterTiming[];
@@ -202,6 +211,56 @@ function isVerdictPassing(verdict: MultimodalCriticVerdict): boolean {
   const blockingCount = verdict.defects.filter((d) => d.severity === 'blocking').length;
   if (blockingCount > 0) return false;
   return verdict.overallPass === true || verdict.verdict === 'pass' || verdict.verdict === 'stub_pass';
+}
+
+// P4-T4 (AC4): $0.00 corner-crop recovery for generative-video clips.
+// When every Critic defect on an otherwise-passing Veo/Kling clip is a text artifact (watermark, hallucinated
+// glyphs/lettering) confined to a frame corner or outer edge, punch in on the clip at render time instead of
+// paying for a regeneration. The punch-in scales about the corner opposite the defect so the flagged band leaves
+// the frame: 1.08x removes ~7% of each dimension on that side; one escalation to 1.15x (~13%) is allowed, then the
+// normal paid regen path takes over.
+export const VIDEO_CORNER_CROP_SCALE = 1.08;
+export const VIDEO_CORNER_CROP_ESCALATED_SCALE = 1.15;
+const CROP_TEXT_ARTIFACT_RE =
+  /\b(?:watermarks?|logos?|text|glyphs?|letters?|lettering|characters|typography|captions?|subtitles?|signatures?|stamps?|gibberish|garbled|scribbles?|labels?)\b/i;
+const CROP_EDGE_RE =
+  /\b(?:corners?|edges?|borders?|margins?|periphery|peripheral|frame\s+edge|top|bottom|upper|lower|left|right)\b/i;
+const CROP_NOT_LOCALIZED_RE = /\b(?:cent(?:er|re)|middle|across\s+the\s+(?:frame|image|clip)|whole\s+frame|throughout|subject|foreground)\b/i;
+const CROP_EXCLUDED_CATEGORY_RE =
+  /pacing|style|physics|motion|continuity|missing|layout_hygiene|narration|audio|morph|flicker|anatomy|semantic|mismatch/i;
+
+export function planVideoCornerCrop(
+  beat: VisualPlanBeat,
+  defects: MultimodalCriticDefect[],
+): NonNullable<VisualPlanBeat['videoCropOverride']> | null {
+  if (beat.visualStrategy !== 'generative-video' || defects.length === 0) return null;
+  let top = false;
+  let bottom = false;
+  let left = false;
+  let right = false;
+  for (const d of defects) {
+    if (CROP_EXCLUDED_CATEGORY_RE.test(d.category)) return null;
+    const text = `${d.category} ${d.detail} ${d.fixGuidance ?? ''}`;
+    if (!CROP_TEXT_ARTIFACT_RE.test(text) || !CROP_EDGE_RE.test(text)) return null;
+    if (CROP_NOT_LOCALIZED_RE.test(`${d.detail} ${d.fixGuidance ?? ''}`)) return null;
+    if (/\b(?:top|upper)\b/i.test(text)) top = true;
+    if (/\b(?:bottom|lower)\b/i.test(text)) bottom = true;
+    if (/\bleft\b/i.test(text)) left = true;
+    if (/\bright\b/i.test(text)) right = true;
+  }
+  // Opposite edges flagged at once cannot both be cropped by an anchored punch-in.
+  const anchorY = top && bottom ? null : top ? 1 : bottom ? 0 : 0.5;
+  const anchorX = left && right ? null : left ? 1 : right ? 0 : 0.5;
+  if (anchorX === null || anchorY === null) return null;
+  const prior = beat.videoCropOverride?.scale ?? 1;
+  const scale =
+    prior < VIDEO_CORNER_CROP_SCALE
+      ? VIDEO_CORNER_CROP_SCALE
+      : prior < VIDEO_CORNER_CROP_ESCALATED_SCALE
+        ? VIDEO_CORNER_CROP_ESCALATED_SCALE
+        : null;
+  if (scale === null) return null;
+  return { scale, anchorX, anchorY, reason: 'corner_edge_text_artifact' };
 }
 
 function resolveBeatIndexForDefect(
@@ -551,8 +610,9 @@ function estimateAudioRepairCostUsd(
   ttsProvider: MediaProvider,
   transcriptionProvider: MediaProvider,
   voice?: string,
+  ttsModelTier?: TtsModelTier | null,
 ): number {
-  const ttsPricing = resolveTtsPricing(resolveMediaPurpose('tts', voice, ttsProvider).model);
+  const ttsPricing = resolveTtsPricing(resolveMediaPurpose('tts', voice, ttsProvider, ttsModelTier).model);
   const sttPricing = resolveTranscriptionPricing(
     resolveMediaPurpose('transcription', transcriptionProvider, transcriptionProvider).model,
   );
@@ -702,6 +762,8 @@ async function defaultRepairAudio(params: {
   voice?: string;
   presetKey?: string | null;
   ttsProvider?: MediaProvider;
+  /** P4-T4: same ElevenLabs tier as the original narration, so untouched chapters stay cache hits. */
+  ttsModelTier?: TtsModelTier | null;
   transcriptionProvider?: MediaProvider;
 }): Promise<AudioRepairFnResult> {
   const audioPlan = planAudioDirection({
@@ -750,7 +812,10 @@ async function defaultRepairAudio(params: {
     multiVoice: true,
     presetKey: params.presetKey ?? params.bible.channelProfile.direction?.preset ?? 'explainer',
     ttsProvider: audioPlan.ttsProvider,
+    ...(params.ttsModelTier && { ttsModelTier: params.ttsModelTier }),
     transcriptionProvider: audioPlan.transcriptionProvider,
+    // P4-T4: audio-only repair re-verifies the repaired chapter by transcription (task doc AC1).
+    preferNativeAlignment: false,
     passChunkContext: true,
     allowOpenAiFallback: true,
     chapterDirections,
@@ -1075,11 +1140,21 @@ export async function runSurgicalRepairLoop(
     for (const [beatId, group] of mediaGroups) {
       const beat = candidateBeats[group.beatIdx];
       if (!beat) continue;
+      const cornerCrop = planVideoCornerCrop(beat, group.defects);
+      if (cornerCrop) {
+        // $0.00: keep the paid clip, punch in at render time (no media dispatch, no nonce).
+        beat.videoCropOverride = cornerCrop;
+        touchedBeatIds.push(beatId);
+        actionSummaries.push(`crop video_clip:${beatId} (${cornerCrop.scale.toFixed(2)}x)`);
+        continue;
+      }
       const guidance = group.defects.map((d) => d.fixGuidance ?? d.detail).join(' | ');
       const nonce = makeRepairNonce(candidateBible.runId, round, beatId, guidance);
       repairNoncesByBeatId[beatId] = nonce;
       mediaBeatIds.push(beatId);
       touchedBeatIds.push(beatId);
+      // A regenerated/downgraded asset replaces the clip, so any earlier punch-in no longer applies.
+      delete beat.videoCropOverride;
 
       const isClipPacingIssue = group.defects.some((d) => d.category === 'video_clip_pacing');
       const modelKey = beat.videoModel ?? defaultVideoModel;
@@ -1414,7 +1489,7 @@ export async function runSurgicalRepairLoop(
     const sttProvider: MediaProvider = config.transcriptionProvider ?? ttsProvider;
     const estAudioUsd =
       !stub && hasRealAudioRepair && !config.repairAudioFn
-        ? estimateAudioRepairCostUsd(chapters, affectedChapters, ttsProvider, sttProvider, config.voice)
+        ? estimateAudioRepairCostUsd(chapters, affectedChapters, ttsProvider, sttProvider, config.voice, config.ttsModelTier)
         : 0;
     const estCriticUsd = stub ? 0 : EST_CRITIC_REVERIFY_USD;
     const estRoundUsd = roundUsd(estMediaUsd + estAudioUsd + estCriticUsd);
@@ -1491,6 +1566,7 @@ export async function runSurgicalRepairLoop(
               voice: config.voice,
               presetKey: config.presetKey,
               ttsProvider,
+              ttsModelTier: config.ttsModelTier,
               transcriptionProvider: sttProvider,
             });
 

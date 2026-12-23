@@ -74,6 +74,8 @@ export type ExplainerSceneInput = {
   /** Local disk path (resolved to assetUrl by the Remotion asset server during render). */
   assetPath: string;
   /** Optional explicit video clip path (stock B-roll or B2-3 generative video clip). */
+  /** P4-T4 (AC4): $0 punch-in for generative/stock clips: scale (1–1.25) about the (anchorX, anchorY) origin. */
+  videoCropOverride?: { scale: number; anchorX: number; anchorY: number };
   videoClipPath?: string;
   /** HTTP URL populated at render time by the ephemeral asset server. */
   assetUrl?: string;
